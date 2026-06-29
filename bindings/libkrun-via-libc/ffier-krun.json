@@ -2116,6 +2116,31 @@
           "ffi_name": "krun_vmm_builder_shutdown_support"
         },
         {
+          "name": "restore_from",
+          "doc": [
+            " Restore a single-vCPU HVF guest from a snapshot directory at build time.",
+            " The VM configuration and device order must match the captured guest."
+          ],
+          "receiver": "value",
+          "params": [
+            {
+              "name": "path",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "Self"
+            },
+            "err_type": "VmmError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_vmm_builder_restore_from"
+        },
+        {
           "name": "build",
           "receiver": "value",
           "params": [],

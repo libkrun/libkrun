@@ -52,6 +52,16 @@ Each variant generates a dynamic library with a different name (and ```soname```
 * virtio-rtc (implicit on Linux/riscv64; opt-in on other Linux/KVM hosts via `RtcDevice`)
 * other virtio devices via vhost-user support
 
+## Snapshot and restore (experimental)
+
+> Available on the macOS/HVF backend only, using one vCPU.
+
+Capture a running VM (vCPU, interrupt controller, devices, and memory) to a
+directory with `krun_vmm_handle_snapshot()`, then restore it onto a
+matching VM and resume from the captured point with
+`krun_vmm_builder_restore_from()`. See `include/libkrun.h` for the full API.
+
+
 ## Networking
 
 In `libkrun`, guest networking can use two approaches:

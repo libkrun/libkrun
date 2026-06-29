@@ -102,12 +102,6 @@ impl MMIODeviceManager {
         &self.snapshottables
     }
 
-    /// Register a snapshottable device created outside this manager (e.g. a
-    /// virtio device built in the VMM builder).
-    pub fn add_snapshottable(&mut self, dev: Arc<Mutex<dyn Snapshottable>>) {
-        self.snapshottables.push(dev);
-    }
-
     /// Register an already created MMIO device to be used via MMIO transport.
     pub fn register_mmio_device(
         &mut self,
@@ -118,8 +112,10 @@ impl MMIODeviceManager {
 
         mmio_device.set_irq_line(irq);
 
+        let device = Arc::new(Mutex::new(mmio_device));
+        self.snapshottables.push(device.clone());
         self.bus
-            .insert(Arc::new(Mutex::new(mmio_device)), self.mmio_base, MMIO_LEN)
+            .insert(device, self.mmio_base, MMIO_LEN)
             .map_err(Error::BusError)?;
         let ret = (self.mmio_base, irq);
         self.device_info.push((

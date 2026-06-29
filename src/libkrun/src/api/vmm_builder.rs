@@ -40,6 +40,8 @@ pub struct VmmBuilder<'a> {
     acpi: bool,
     smbios_oem_strings: Vec<String>,
     shutdown_support: bool,
+    #[cfg(target_os = "macos")]
+    restore_from: Option<std::path::PathBuf>,
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(invariant('a)))]
@@ -203,6 +205,22 @@ impl<'a> VmmBuilder<'a> {
     pub fn shutdown_support(mut self, enabled: bool) -> Self {
         self.shutdown_support = enabled;
         self
+    }
+
+    /// Restore a single-vCPU HVF guest from a snapshot directory at build time.
+    /// The VM configuration and device order must match the captured guest.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    pub fn restore_from(mut self, path: &str) -> Result<Self, VmmError> {
+        #[cfg(target_os = "macos")]
+        {
+            self.restore_from = Some(path.into());
+            Ok(self)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (self, path);
+            Err(VmmError::FeatureDisabled())
+        }
     }
 
     pub fn build(self) -> Result<Vmm<'a>, VmmError> {
@@ -569,6 +587,8 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
         #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
         None,
         sender.clone(),
+        #[cfg(target_os = "macos")]
+        builder_cfg.restore_from.as_deref(),
         device_manager,
     )
     .map_err(|e| VmmError::BootError(format!("{e:?}")))?;

@@ -22,3 +22,6 @@ test-prefix
 /.tsi-macos-validation/
 /linux-sysroot
 /freebsd-sysroot
+
+# stray rustc playground artifact
+*.rlib

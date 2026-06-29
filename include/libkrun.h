@@ -646,6 +646,12 @@ typedef void (*krun_vmm_builder_add_smbios_oem_string_fn)(KrunVmmBuilder* handle
  */
 void krun_vmm_builder_shutdown_support(KrunVmmBuilder* handle, bool enabled);
 typedef void (*krun_vmm_builder_shutdown_support_fn)(KrunVmmBuilder* handle, bool enabled);
+/**
+ * Restore a single-vCPU HVF guest from a snapshot directory at build time.
+ * The VM configuration and device order must match the captured guest.
+ */
+KrunResult krun_vmm_builder_restore_from(KrunVmmBuilder* handle, KrunStr path, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_restore_from_fn)(KrunVmmBuilder* handle, KrunStr path, KrunError* err_out);
 KrunVmm krun_vmm_builder_build(KrunVmmBuilder* handle, KrunError* err_out);
 typedef KrunVmm (*krun_vmm_builder_build_fn)(KrunVmmBuilder* handle, KrunError* err_out);
 void krun_vmm_builder_destroy(KrunVmmBuilder handle);

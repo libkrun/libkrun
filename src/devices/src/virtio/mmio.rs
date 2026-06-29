@@ -13,7 +13,9 @@ use super::device::{InterruptHandler, InterruptType, VirtioTransportState};
 use super::*;
 use crate::bus::BusDevice;
 use crate::legacy::IrqChip;
+use crate::snapshot::{DeviceState, Snapshottable};
 use utils::{byte_order, eventfd::EventFd};
+use vm_memory::Bytes;
 use vm_memory::{GuestAddress, GuestMemoryMmap};
 
 //TODO crosvm uses 0 here, but IIRC virtio specified some other vendor id that should be used
@@ -56,6 +58,8 @@ impl Display for CreateMmioTransportError {
 /// and inner virtio device.
 pub struct MmioTransport {
     state: VirtioTransportState,
+    name: String,
+    activated_queues: Vec<QueueSnapshot>,
     shm_region_select: u32,
     interrupt: MmioInterrupt,
     device_interrupt: InterruptTransport,
@@ -193,6 +197,8 @@ impl MmioTransport {
         let device_interrupt = interrupt.device_interrupt();
 
         Ok(MmioTransport {
+            name: device_name,
+            activated_queues: Vec::new(),
             state,
             interrupt,
             device_interrupt,
@@ -253,6 +259,11 @@ impl MmioTransport {
     /// a device status bit. If the driver sets the FAILED bit, the driver MUST later reset
     /// the device before attempting to re-initialize.
     fn set_device_status(&mut self, status: u32) {
+        if status & device_status::DRIVER_OK != 0
+            && let Some(queues) = &self.state.queues
+        {
+            self.activated_queues = queues.iter().map(Queue::snapshot).collect();
+        }
         if self
             .state
             .set_device_status(status, self.device_interrupt.clone(), true)
@@ -411,6 +422,106 @@ impl BusDevice for MmioTransport {
         // constructor.
         // write() is safe to unwrap because the inner syscall is tailored to be safe as well.
         self.interrupt.event().write(1).unwrap();
+        Ok(())
+    }
+}
+
+/// Version of the transport snapshot encoding.
+const TRANSPORT_SNAPSHOT_VERSION: u8 = 1;
+
+/// Resume-critical virtio-mmio negotiation state. The inner device's threads,
+/// fds, and per-port state are rebuilt by re-activation on restore.
+#[derive(bincode::Encode, bincode::Decode)]
+struct TransportState {
+    device_status: u32,
+    acked_features: u64,
+    queues: Vec<Option<QueueSnapshot>>,
+}
+
+impl Snapshottable for MmioTransport {
+    fn id(&self) -> &str {
+        &self.name
+    }
+
+    fn save(&self) -> Result<DeviceState, crate::Error> {
+        // The live queues' running indices are owned by the device's worker
+        // threads, but the vCPUs are frozen and the workers quiesced at snapshot
+        // time, so every consumed buffer has been returned: next_avail ==
+        // next_used == the guest's used-ring index. Recover the addresses from
+        // the activation-time config and the index from guest memory.
+        let queues = self
+            .activated_queues
+            .iter()
+            .map(|qs| {
+                let mut qs = *qs;
+                let used_idx: u16 = self
+                    .state
+                    .mem
+                    .read_obj(GuestAddress(qs.used_ring.wrapping_add(2)))
+                    .unwrap_or(0);
+                qs.next_avail = used_idx;
+                qs.next_used = used_idx;
+                Some(qs)
+            })
+            .collect();
+        let state = TransportState {
+            device_status: self.state.device_status,
+            acked_features: self.locked_device().acked_features(),
+            queues,
+        };
+        let bytes = bincode::encode_to_vec(&state, bincode::config::standard())
+            .map_err(|e| crate::Error::Snapshot(e.to_string()))?;
+        Ok(DeviceState {
+            version: TRANSPORT_SNAPSHOT_VERSION,
+            bytes,
+        })
+    }
+
+    /// Rebuild the negotiated queues and re-activate the device. The guest wrote
+    /// DRIVER_OK before the snapshot and resumes past it, so the transport never
+    /// sees that write again — without re-activating here the device's worker
+    /// threads never start and the guest's queue notifications go unanswered.
+    fn restore(&mut self, state: &DeviceState) -> Result<(), crate::Error> {
+        if state.version != TRANSPORT_SNAPSHOT_VERSION {
+            return Err(crate::Error::Snapshot(format!(
+                "mmio transport: unsupported state version {}",
+                state.version
+            )));
+        }
+        let (ts, _): (TransportState, _) =
+            bincode::decode_from_slice(&state.bytes, bincode::config::standard())
+                .map_err(|e| crate::Error::Snapshot(format!("mmio transport: {e}")))?;
+
+        self.locked_device().set_acked_features(ts.acked_features);
+
+        // Rebuild the queues from saved state (addresses, indices, ready bits)
+        // before activation moves them into the device.
+        let mut queues = VirtioTransportState::create_queues(&self.state.queue_config);
+        for (queue, snapshot) in queues.iter_mut().zip(&ts.queues) {
+            if let Some(snapshot) = snapshot {
+                queue.restore(snapshot);
+            }
+        }
+        // The ring addresses/size come from an untrusted snapshot; the workers
+        // assume validated queues (they `unwrap()` guest-memory access), so a
+        // ready queue that fails validation must fail the restore, not panic
+        // later on the first kick.
+        for queue in queues.iter().filter(|q| q.ready) {
+            if !queue.is_valid(&self.state.mem) {
+                return Err(crate::Error::Snapshot(
+                    "mmio transport: restored queue failed validation".into(),
+                ));
+            }
+        }
+        self.state.queues = Some(queues);
+        self.state.device_status = ts.device_status;
+
+        if (ts.device_status & device_status::DRIVER_OK) != 0
+            && !self.locked_device().is_activated()
+        {
+            self.state.activate(self.device_interrupt.clone());
+            self.locked_device().resume_after_restore();
+        }
         Ok(())
     }
 }
