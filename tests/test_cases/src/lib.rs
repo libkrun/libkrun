@@ -25,6 +25,11 @@ mod test_vm_pause;
 #[cfg(all(unix, any(feature = "guest", target_os = "macos", target_os = "linux")))]
 use test_vm_pause::TestVmPause;
 
+#[cfg(any(feature = "guest", target_os = "macos"))]
+mod test_snapshot;
+#[cfg(any(feature = "guest", target_os = "macos"))]
+use test_snapshot::TestSnapshot;
+
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_acpi_smp;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
@@ -381,6 +386,8 @@ fn unix_test_cases() -> Vec<TestCase> {
         ),
         #[cfg(any(feature = "guest", target_os = "macos", target_os = "linux"))]
         TestCase::new("vm-pause", Box::new(TestVmPause)),
+        #[cfg(any(feature = "guest", target_os = "macos"))]
+        TestCase::new("snapshot-create", Box::new(TestSnapshot { ram_mib: 512 })),
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         TestCase::new(
             "virtio-blk-irq-acpi",

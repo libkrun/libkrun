@@ -669,6 +669,13 @@ typedef void (*krun_vmm_destroy_fn)(KrunVmm handle);
 /* VmmHandle --------------------------------------------------------- */
 
 /**
+ * Queue a snapshot to the given directory, then exit the VM process.
+ * Only macOS/HVF supports capture. Pass zero for flags. Resume after
+ * capture (flag 1) is currently unsupported.
+ */
+KrunResult krun_vmm_handle_snapshot(KrunVmmHandle handle, KrunStr path, uint32_t flags, KrunError* err_out);
+typedef KrunResult (*krun_vmm_handle_snapshot_fn)(KrunVmmHandle handle, KrunStr path, uint32_t flags, KrunError* err_out);
+/**
  * Request a VM pause. Success means the request was queued.
  * The VMM processes it asynchronously and logs any execution failures.
  *

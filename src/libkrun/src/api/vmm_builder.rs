@@ -265,6 +265,29 @@ impl Clone for VmmHandle {
 
 #[cfg_attr(feature = "ffi", ffier::export(send))]
 impl VmmHandle {
+    /// Queue a snapshot to the given directory, then exit the VM process.
+    /// Only macOS/HVF supports capture. Pass zero for flags. Resume after
+    /// capture (flag 1) is currently unsupported.
+    pub fn snapshot(&self, path: &str, flags: u32) -> Result<(), VmmError> {
+        #[cfg(target_os = "macos")]
+        {
+            use crate::vmm::snapshot::SnapshotFlags;
+            let flags = match SnapshotFlags::from_bits(flags) {
+                Some(SnapshotFlags::Exit) => SnapshotFlags::Exit,
+                Some(SnapshotFlags::Resume) => return Err(VmmError::FeatureDisabled()),
+                None => return Err(VmmError::InvalidParam()),
+            };
+            self.vm_ctl_tx
+                .send(VmCtl::Snapshot(path.into(), flags))
+                .map_err(|e| VmmError::Internal(format!("snapshot: {e}")))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, flags);
+            Err(VmmError::FeatureDisabled())
+        }
+    }
+
     /// Request a VM pause. Success means the request was queued.
     /// The VMM processes it asynchronously and logs any execution failures.
     ///

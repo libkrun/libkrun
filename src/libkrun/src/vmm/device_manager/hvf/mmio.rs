@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::{fmt, io};
 
 use devices::DeviceType;
+use devices::Snapshottable;
 use devices::fdt::DeviceInfoForFDT;
 use devices::legacy::IrqChip;
 use kernel::cmdline as kernel_cmdline;
@@ -77,6 +78,7 @@ pub struct MMIODeviceManager {
     mmio_base: u64,
     irqs: IrqAllocator,
     device_info: Vec<(DeviceType, MMIODeviceInfo)>,
+    snapshottables: Vec<Arc<Mutex<dyn Snapshottable>>>,
 }
 
 impl MMIODeviceManager {
@@ -91,7 +93,19 @@ impl MMIODeviceManager {
             irqs,
             bus: devices::Bus::new(),
             device_info: Vec::new(),
+            snapshottables: Vec::new(),
         }
+    }
+
+    /// Devices to capture in a snapshot, in registration order.
+    pub fn snapshottables(&self) -> &[Arc<Mutex<dyn Snapshottable>>] {
+        &self.snapshottables
+    }
+
+    /// Register a snapshottable device created outside this manager (e.g. a
+    /// virtio device built in the VMM builder).
+    pub fn add_snapshottable(&mut self, dev: Arc<Mutex<dyn Snapshottable>>) {
+        self.snapshottables.push(dev);
     }
 
     /// Register an already created MMIO device to be used via MMIO transport.
@@ -173,8 +187,10 @@ impl MMIODeviceManager {
         let rtc_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(Error::EventFd)?;
         let device = devices::legacy::RTC::new(rtc_evt.try_clone().map_err(Error::EventFd)?);
 
+        let device = Arc::new(Mutex::new(device));
+        self.snapshottables.push(device.clone());
         self.bus
-            .insert(Arc::new(Mutex::new(device)), self.mmio_base, MMIO_LEN)
+            .insert(device, self.mmio_base, MMIO_LEN)
             .map_err(Error::BusError)?;
 
         let ret = self.mmio_base;

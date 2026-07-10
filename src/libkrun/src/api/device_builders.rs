@@ -1352,6 +1352,10 @@ impl<'a> AttachDevice<'a> for ConsoleDevice<'a> {
         #[cfg(target_os = "linux")]
         ctx.register_sigwinch(console_dev.lock().unwrap().get_sigwinch_fd())?;
 
+        #[cfg(target_os = "macos")]
+        ctx.vmm
+            .mmio_device_manager
+            .add_snapshottable(console_dev.clone());
         ctx.register(console_dev)?;
 
         for fd in self.tty_fds {

@@ -1241,7 +1241,8 @@ pub fn build_microvm(
         Arc::new(VcpuList::new(cpu_count as u64))
     };
 
-    let vcpus;
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut vcpus;
     let intc: IrqChip;
     // For x86_64 we need to create the interrupt controller before calling `KVM_CREATE_VCPUS`
     // while on aarch64 we need to do it the other way around.
@@ -1387,6 +1388,10 @@ pub fn build_microvm(
         )
         .map_err(StartMicrovmError::Internal)?;
 
+        for vcpu in &mut vcpus {
+            vcpu.set_intc(intc.clone());
+        }
+
         attach_legacy_devices(
             &vm,
             &mut mmio_device_manager,
@@ -1452,6 +1457,8 @@ pub fn build_microvm(
         pci_device_manager,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         vm_ctl_tx,
+        #[cfg(target_os = "macos")]
+        intc: intc.clone(),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         vm_ctl_rx,
         #[cfg(target_os = "macos")]

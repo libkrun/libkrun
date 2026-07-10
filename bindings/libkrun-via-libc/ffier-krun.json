@@ -2179,6 +2179,35 @@
       },
       "methods": [
         {
+          "name": "snapshot",
+          "doc": [
+            " Queue a snapshot to the given directory, then exit the VM process.",
+            " Only macOS/HVF supports capture. Pass zero for flags. Resume after",
+            " capture (flag 1) is currently unsupported."
+          ],
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "path",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            },
+            {
+              "name": "flags",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "VmmError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_vmm_handle_snapshot"
+        },
+        {
           "name": "pause",
           "doc": [
             " Request a VM pause. Success means the request was queued.",
