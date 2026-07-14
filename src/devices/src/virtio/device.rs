@@ -206,24 +206,25 @@ impl VirtioTransportState {
         self.queues = Some(queues);
     }
 
+    pub(crate) fn device_queues(&self, queues: Vec<Queue>) -> Vec<DeviceQueue> {
+        let event_idx = self.locked_device().acked_features() & (1 << VIRTIO_RING_F_EVENT_IDX) != 0;
+        queues
+            .into_iter()
+            .zip(self.queue_evts.iter().cloned())
+            .map(|(mut queue, event)| {
+                queue.set_event_idx(event_idx);
+                DeviceQueue::new(queue, event)
+            })
+            .collect()
+    }
+
     pub(crate) fn activate(&mut self, interrupt: InterruptTransport) {
         let Some(queues) = self.queues.take() else {
             return;
         };
 
-        let mut device_queues: Vec<DeviceQueue> = queues
-            .into_iter()
-            .zip(self.queue_evts.iter().cloned())
-            .map(|(queue, event)| DeviceQueue::new(queue, event))
-            .collect();
-
-        let mut locked_device = self.locked_device();
-        let event_idx_enabled =
-            (locked_device.acked_features() & (1 << VIRTIO_RING_F_EVENT_IDX)) != 0;
-        for device_queue in &mut device_queues {
-            device_queue.queue.set_event_idx(event_idx_enabled);
-        }
-        locked_device
+        let device_queues = self.device_queues(queues);
+        self.locked_device()
             .activate(self.mem.clone(), interrupt, device_queues)
             .expect("Failed to activate device");
     }
@@ -448,12 +449,57 @@ pub trait VirtioDevice: AsAny + Send {
         None
     }
 
-    /// Re-establish worker state after a snapshot restore, once the transport has
-    /// re-activated the device with the restored queues. Default: no-op. A fresh
-    /// boot starts these from guest control-queue messages (e.g. console port
-    /// open); a guest restored at steady state has already sent them and won't
-    /// resend, so devices that spawn per-queue I/O threads must restart them.
-    fn resume_after_restore(&mut self) {}
+    /// Stop this device's workers and hand its live queues back for snapshot.
+    /// The workers own the running queue indices, so the transport cannot read
+    /// them until they stop. Must not drain in-flight work — a worker blocked on
+    /// a stalled host fd would deadlock; stop at a descriptor boundary. The
+    /// default rejects the snapshot.
+    fn pause(&mut self) -> std::result::Result<Vec<DeviceQueue>, PauseError> {
+        Err(PauseError::Unsupported(self.device_name().to_string()))
+    }
+
+    /// Device state beyond the queues (e.g. the console's open ports, which a
+    /// restored guest won't re-announce). Captured after [`VirtioDevice::pause`].
+    fn save_state(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// Load what [`VirtioDevice::save_state`] wrote, before [`VirtioDevice::resume`].
+    fn restore_state(&mut self, _state: &[u8]) -> std::result::Result<(), crate::Error> {
+        Ok(())
+    }
+
+    /// Restart this device with `queues`, in place of [`VirtioDevice::activate`].
+    /// The default re-activates; override when resume differs from a fresh
+    /// activation (the console restarts only the ports the guest had open).
+    fn resume(
+        &mut self,
+        mem: GuestMemoryMmap,
+        interrupt: InterruptTransport,
+        queues: Vec<DeviceQueue>,
+    ) -> ActivateResult {
+        self.activate(mem, interrupt, queues)
+    }
+}
+
+/// Why a device could not be quiesced for a snapshot.
+#[derive(Debug)]
+pub enum PauseError {
+    /// The device has no quiesce support, so it cannot be snapshotted.
+    Unsupported(String),
+    /// The device tried to stop its workers and failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for PauseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            PauseError::Unsupported(name) => {
+                write!(f, "device {name} does not support snapshot quiesce")
+            }
+            PauseError::Failed(e) => write!(f, "device quiesce failed: {e}"),
+        }
+    }
 }
 
 pub trait VmmExitObserver: Send {

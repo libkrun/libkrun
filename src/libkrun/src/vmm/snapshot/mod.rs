@@ -14,9 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use vm_memory::{GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
 
-/// What to do with the guest after a snapshot is captured. Mirrors the typed
-/// `SnapshotFlags` of the proposed 2.0 Rust API (`RunningVmm::snapshot`); the C
-/// shim parses the integer flag into this.
+/// Action to take after snapshot capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotFlags {
     /// Capture, then terminate the process.
@@ -36,7 +34,7 @@ impl SnapshotFlags {
     }
 }
 
-/// Failure modes for save/restore. Maps to negative errno at the C API edge.
+/// Snapshot capture and restore errors.
 #[derive(Debug)]
 pub enum SnapErr {
     /// Underlying I/O on the snapshot files.
@@ -103,9 +101,7 @@ impl Aarch64VcpuState {
     }
 }
 
-/// Serialize guest RAM to the snapshot's `memory.img`. Restore is
-/// construction-time (a `MAP_PRIVATE` mapping of the image), so only capture is
-/// a function here.
+/// Serialize guest RAM to the snapshot’s `memory.img`.
 pub fn write_mem_image(mem: &GuestMemoryMmap, out: &mut dyn Write) -> Result<(), SnapErr> {
     for region in mem.iter() {
         let host = mem

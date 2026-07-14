@@ -1662,6 +1662,34 @@ pub fn build_microvm(
     vmm.start_vcpus(vcpus)
         .map_err(StartMicrovmError::Internal)?;
 
+    // Resume device workers only after the vCPUs restore the GIC (on their own
+    // threads): a worker raises IRQs at once, and the GIC blob would wipe them.
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    if restore_from.is_some() {
+        use crate::vmm::vstate::VcpuResponse;
+        for handle in &vmm.vcpus_handles {
+            match handle.response_receiver().recv() {
+                Ok(VcpuResponse::Restored) => {}
+                Ok(other) => {
+                    return Err(StartMicrovmError::Restore(format!(
+                        "unexpected vcpu response while restoring: {other:?}"
+                    )));
+                }
+                Err(e) => {
+                    return Err(StartMicrovmError::Restore(format!(
+                        "vcpu restore response: {e:?}"
+                    )));
+                }
+            }
+        }
+        for dev in vmm.mmio_device_manager.snapshottables() {
+            dev.lock()
+                .unwrap()
+                .resume()
+                .map_err(|e| StartMicrovmError::Restore(format!("device resume: {e:?}")))?;
+        }
+    }
+
     // Clippy thinks we don't need Arc<Mutex<...
     // but we don't want to change the event_manager interface
     #[allow(clippy::arc_with_non_send_sync)]

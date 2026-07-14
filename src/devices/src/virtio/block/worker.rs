@@ -251,14 +251,15 @@ impl BlockWorker {
         }
     }
 
-    pub fn run(self) -> thread::JoinHandle<()> {
+    /// Returns its queue on stop, so the transport can snapshot the live indices.
+    pub fn run(self) -> thread::JoinHandle<DeviceQueue> {
         thread::Builder::new()
             .name("block worker".into())
             .spawn(|| self.work())
             .unwrap()
     }
 
-    fn work(mut self) {
+    fn work(mut self) -> DeviceQueue {
         let virtq_ev_fd = self.device_queue.event.as_raw_fd();
         let stop_ev_fd = self.stop_fd.as_raw_fd();
         let read_pool_size = if self.parallel_reads {
@@ -327,7 +328,7 @@ impl BlockWorker {
                                     }
                                     self.signal_used_queue();
                                 }
-                                return;
+                                return self.device_queue;
                             }
                             _ => {
                                 log::warn!(

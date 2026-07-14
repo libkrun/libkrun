@@ -10,7 +10,7 @@ use super::super::{
     VirtioDevice,
 };
 use super::{FreePageReclaim, defs, defs::uapi};
-use crate::virtio::InterruptTransport;
+use crate::virtio::{InterruptTransport, PauseError};
 
 // Inflate queue.
 pub(crate) const IFQ_INDEX: usize = 0;
@@ -250,6 +250,18 @@ impl VirtioDevice for Balloon {
         self.device_state = DeviceState::Activated(mem, interrupt);
 
         Ok(())
+    }
+
+    fn pause(&mut self) -> std::result::Result<Vec<DeviceQueue>, PauseError> {
+        // Pending reports still own descriptors. Waiting here would block the
+        // VMM worker that needs this same VM lock to reclaim the pages.
+        #[cfg(target_os = "macos")]
+        if self.reclaim.has_pending_reports() {
+            return Err(PauseError::Failed(
+                "balloon page reclamation in progress".into(),
+            ));
+        }
+        Ok(self.queues.take().unwrap_or_default())
     }
 
     fn is_activated(&self) -> bool {

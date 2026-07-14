@@ -20,6 +20,14 @@ pub struct TestSnapshotResume {
     pub(crate) ram_mib: u32,
 }
 
+/// Snapshots while the guest hammers virtio-fs, so the fs worker is genuinely
+/// busy when it is quiesced. Capture only — restoring a guest that did fs I/O
+/// needs virtio-fs fid state that is not captured yet.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
+pub struct TestSnapshotFsCapture {
+    pub(crate) ram_mib: u32,
+}
+
 #[host]
 mod host {
     use super::*;
@@ -151,6 +159,30 @@ mod host {
         }
     }
 
+    impl Test for TestSnapshotFsCapture {
+        fn should_run(&self) -> ShouldRun {
+            if cfg!(target_os = "macos") {
+                ShouldRun::Yes
+            } else {
+                ShouldRun::No("snapshot is macOS/HVF only")
+            }
+        }
+
+        fn timeout_secs(&self) -> u64 {
+            30
+        }
+
+        fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
+            let root_dir = setup_rootfs(&test_setup)?;
+            let snapshot_dir = test_setup.tmp_dir.join("snapshot");
+            run_vm(&test_setup, self.ram_mib, &root_dir, &snapshot_dir, false)
+        }
+
+        fn check(self: Box<Self>, _stdout: Vec<u8>, test_setup: TestSetup) -> TestOutcome {
+            check_snapshot_dir(&test_setup.tmp_dir.join("snapshot"))
+        }
+    }
+
     impl Test for TestSnapshotResume {
         fn should_run(&self) -> ShouldRun {
             if cfg!(target_os = "macos") {
@@ -239,13 +271,31 @@ mod guest {
             use std::io::Write;
             // Emit heartbeats over a bounded window wide enough that the capture
             // (taken ~5s in, once the guest is at steady state) lands mid-loop.
-            // The capture child is killed (KRUN_SNAPSHOT_EXIT) partway through;
+            // The capture child exits partway through;
             // the restored guest resumes mid-loop, prints the rest, then returns
             // and powers off so the restored VM exits.
             for i in 0..80 {
                 println!("HEARTBEAT {i}");
                 let _ = std::io::stdout().flush();
                 std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+    }
+    impl Test for TestSnapshotFsCapture {
+        fn in_guest(self: Box<Self>) {
+            // Keep the virtio-fs worker busy so the snapshot quiesces it mid-I/O:
+            // a tight write / fsync / read / verify loop with no pause, for longer
+            // than the host waits before capturing. The host snapshots and exits
+            // the process well before this returns.
+            let path = "/snapshot_io_probe";
+            for i in 0..1_000_000u64 {
+                let payload = format!("iter {i}\n");
+                std::fs::write(path, &payload).expect("virtio-fs write failed");
+                let f = std::fs::File::open(path).expect("virtio-fs open failed");
+                f.sync_all().expect("virtio-fs fsync failed");
+                drop(f);
+                let got = std::fs::read_to_string(path).expect("virtio-fs read failed");
+                assert_eq!(got, payload, "virtio-fs read-back mismatch at {i}");
             }
         }
     }

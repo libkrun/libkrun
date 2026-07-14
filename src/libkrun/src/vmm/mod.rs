@@ -362,8 +362,7 @@ impl Vmm {
 
     /// Snapshot the running VM into the directory `path`: vCPU registers, GIC
     /// state, devices, and guest RAM. The vCPUs are frozen for the duration so
-    /// the captured pieces are mutually consistent. This is the equivalent of
-    /// the proposed 2.0 `RunningVmm::snapshot(path, flags)`.
+    /// the captured pieces are mutually consistent.
     ///
     /// `flags` selects the post-capture action: `Exit` returns `Ok` (the caller
     /// terminates the process); `Resume` is not yet implemented.
@@ -427,6 +426,17 @@ impl Vmm {
             };
             writer.section(SectionId::Vcpu, VCPU_SECTION_VERSION, &state.to_bytes());
         }
+        // Quiesce every device first: the vCPUs are frozen but device workers
+        // aren't, and they own the live queue indices. Also stops anything from
+        // writing guest RAM before it's dumped.
+        for dev in self.mmio_device_manager.snapshottables() {
+            let mut dev = dev.lock().unwrap();
+            dev.pause()
+                .map_err(|e| SnapErr::State(format!("device {}: {e:?}", dev.id())))?;
+        }
+
+        // GIC after pause: a worker completing during `pause` raises an IRQ the
+        // blob would otherwise miss, hanging the restored guest.
         let gic = self
             .intc
             .lock()
