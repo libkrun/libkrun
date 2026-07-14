@@ -54,13 +54,55 @@ Each variant generates a dynamic library with a different name (and ```soname```
 
 ## Snapshot and restore (experimental)
 
-> Available on the macOS/HVF backend only, using one vCPU.
+On macOS with HVF, use [examples/snapshot.c](examples/snapshot.c) to save a
+running guest and resume it in a fresh process. Wait until the guest has
+finished booting before requesting capture from a separate thread.
 
-Capture a running VM (vCPU, interrupt controller, devices, and memory) to a
-directory with `krun_vmm_handle_snapshot()`, then restore it onto a
-matching VM and resume from the captured point with
-`krun_vmm_builder_restore_from()`. See `include/libkrun.h` for the full API.
+```c
+krun_vmm_handle_snapshot(handle, KRUN_STR("/path/to/snapshot"), 0, &err);
+```
 
+For restore, configure the same VM with fresh host file descriptors and call
+the following before `krun_vmm_builder_build()`.
+
+```c
+krun_vmm_builder_restore_from(&builder, KRUN_STR("/path/to/snapshot"), &err);
+```
+
+The snapshot directory contains `manifest.json`, `vmstate` and `memory.img`.
+The builder checks the architecture, CPU count, memory size and ordered
+device types against the manifest. Host file descriptors are never saved.
+
+### Limitations
+
+- **macOS/HVF, aarch64 only.** The KVM vCPU and GIC paths are stubs.
+- **Single vCPU.** Restoring a snapshot with more is rejected: the GIC blob must
+  be written once after every redistributor exists, and all vCPUs must share one
+  vtimer offset.
+- **No nested virtualization.** EL2 registers are not captured, so restoring a
+  nested VM is rejected.
+- **Device worker threads are not stopped at capture.** Freezing the vCPUs stops
+  the guest, but a device's workers keep running, so their queue indices are
+  reconstructed rather than read. This holds for an idle guest, which is why the
+  snapshot must be taken at a steady state; a capture taken under active device
+  I/O can restore inconsistently.
+- **Per-device internal state is not captured** beyond the virtio queues. A
+  device holding host-side state across a snapshot (in-flight block requests,
+  vsock connections, virtio-fs open fids) will not have it restored.
+- **Capture exits the process.** Pass zero for flags.
+- Restore copies `memory.img` into guest RAM, so RSS is the full VM size.
+
+### Planned
+
+- Quiescing the devices at capture, so their workers stop and hand back the live
+  queues instead of the indices being reconstructed. That is what makes a
+  snapshot under active I/O sound.
+- Multi-vCPU restore (a GIC barrier across the vCPU threads, one shared vtimer
+  offset).
+- Per-device internal state, and serializing a partially consumed descriptor.
+- Resume execution after capture.
+- `MAP_PRIVATE` of `memory.img` so a restored VM demand-pages instead of copying,
+  which is also what makes cloning many VMs from one snapshot cheap.
 
 ## Networking
 
