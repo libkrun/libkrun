@@ -22,11 +22,27 @@ use vm_memory::{GuestMemoryMmap, GuestMemoryRegion, GuestRegionMmap};
 pub struct QueueConfig {
     /// Maximum size of the queue.
     pub size: u16,
+    /// Notifications must exit to the VMM instead of using ioeventfd.
+    pub synchronous: bool,
+    /// Feature mask required for this queue to be available to the driver.
+    pub required_features: u64,
 }
 
 impl QueueConfig {
     pub const fn new(size: u16) -> Self {
-        Self { size }
+        Self {
+            size,
+            synchronous: false,
+            required_features: 0,
+        }
+    }
+
+    pub const fn new_sync(size: u16, required_features: u64) -> Self {
+        Self {
+            size,
+            synchronous: true,
+            required_features,
+        }
     }
 }
 
@@ -159,9 +175,17 @@ impl VirtioTransportState {
     }
 
     pub(crate) fn queue_max_size(&self, queue_select: u32) -> u16 {
-        self.queue_config
-            .get(queue_select as usize)
-            .map_or(0, |config| config.size)
+        let Some(config) = self.queue_config.get(queue_select as usize) else {
+            return 0;
+        };
+        let required = config.required_features;
+        if required != 0
+            && (self.device_status & device_status::FEATURES_OK == 0
+                || self.locked_device().acked_features() & required != required)
+        {
+            return 0;
+        }
+        config.size
     }
 
     pub(crate) fn with_queue<U, F>(&self, queue_select: u32, default: U, f: F) -> U
@@ -446,6 +470,12 @@ pub trait VirtioDevice: AsAny + Send {
     /// Get base and size of the SHM region
     fn shm_region(&self) -> Option<&VirtioShmRegion> {
         None
+    }
+
+    /// Complete a synchronous queue notification before returning to the guest.
+    /// Return false if this queue cannot be handled synchronously.
+    fn handle_sync(&mut self, _queue_idx: u32) -> bool {
+        false
     }
 }
 

@@ -225,6 +225,14 @@ impl MmioTransport {
         self.state.queue_evts()
     }
 
+    /// Whether queue notifications must exit to the notifying vCPU thread.
+    pub fn queue_is_sync(&self, index: usize) -> bool {
+        self.state
+            .queue_config
+            .get(index)
+            .is_some_and(|config| config.synchronous)
+    }
+
     fn check_device_status(&self, set: u32, clr: u32) -> bool {
         self.state.device_status & (set | clr) == set
     }
@@ -236,7 +244,9 @@ impl MmioTransport {
     fn update_queue_field<F: FnOnce(&mut Queue)>(&mut self, f: F) {
         if self.check_device_status(device_status::FEATURES_OK, device_status::FAILED) {
             // FIXME: check if activated!
-            self.with_queue_mut(f);
+            if self.state.queue_max_size(self.state.queue_select) != 0 {
+                self.with_queue_mut(f);
+            }
         } else {
             warn!(
                 "update virtio queue in invalid state 0x{:x}",
@@ -257,6 +267,7 @@ impl MmioTransport {
             .state
             .set_device_status(status, self.device_interrupt.clone(), true)
         {
+            self.locked_device().set_acked_features(0);
             self.interrupt.reset_status();
         }
     }
@@ -359,11 +370,14 @@ impl BusDevice for MmioTransport {
                     0x38 => self.update_queue_field(|q| q.size = v as u16),
                     0x44 => self.update_queue_field(|q| q.ready = v == 1),
                     0x50 => {
-                        // Queue notification - write to the eventfd for the specified queue.
-                        if let Some(eventfd) = self.state.queue_evts().get(v as usize) {
-                            eventfd.write(1).unwrap();
-                        } else {
-                            warn!("invalid queue index for notification: {v}");
+                        let handled_sync =
+                            self.queue_is_sync(v as usize) && self.locked_device().handle_sync(v);
+                        if !handled_sync {
+                            if let Some(eventfd) = self.state.queue_evts().get(v as usize) {
+                                eventfd.write(1).unwrap();
+                            } else {
+                                warn!("invalid queue index for notification: {v}");
+                            }
                         }
                     }
                     0x64 => {
