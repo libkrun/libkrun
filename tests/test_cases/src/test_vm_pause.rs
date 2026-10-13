@@ -67,6 +67,9 @@ mod host {
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
             let root_dir = setup_rootfs(&test_setup)?;
             let init_config = build_init_config(&test_setup.test_case, &[]);
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let stderr = std::io::stderr();
 
             let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
                 .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
@@ -80,9 +83,6 @@ mod host {
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             payload.append_cmdline("clocksource=kvm-clock");
 
-            let stdin = std::io::stdin();
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
             let mut console_builder = krun::ConsoleDevice::builder();
             console_builder
                 .add_default_console(

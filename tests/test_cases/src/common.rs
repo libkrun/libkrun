@@ -3,7 +3,9 @@
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use std::fs::{self, create_dir};
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
-use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write, pipe};
+use std::io::{
+    self, BufRead, BufReader, PipeReader, PipeWriter, Stderr, Stdin, Stdout, Write, pipe,
+};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 #[cfg(windows)]
@@ -130,9 +132,9 @@ pub fn setup_and_run_with_env(
     test_setup: TestSetup,
     guest_env: &[&str],
 ) -> anyhow::Result<()> {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let stderr = io::stderr();
     let init_config = init_config_builder(&test_setup, guest_env).build();
     let (devices, payload) =
         setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
@@ -167,9 +169,9 @@ pub fn init_config_builder(test_setup: &TestSetup, guest_env: &[&str]) -> krun_i
 pub fn setup_standard_devices<'a>(
     test_setup: &'a TestSetup,
     init_config: &'a krun_init::Config,
-    stdin: &'a std::io::Stdin,
-    stdout: &'a std::io::Stdout,
-    stderr: &'a std::io::Stderr,
+    stdin: &'a Stdin,
+    stdout: &'a Stdout,
+    stderr: &'a Stderr,
 ) -> anyhow::Result<(krun::MmioDeviceManager<'a>, krun::Payload)> {
     setup_standard_devices_from(test_setup, init_config, stdin, stdout, stderr)
 }
@@ -180,9 +182,9 @@ pub fn setup_standard_devices<'a>(
 pub fn setup_standard_devices_from<'a>(
     test_setup: &'a TestSetup,
     init_config: &'a krun_init::Config,
-    stdin: &'a std::io::Stdin,
-    stdout: &'a std::io::Stdout,
-    stderr: &'a std::io::Stderr,
+    stdin: &'a Stdin,
+    stdout: &'a Stdout,
+    stderr: &'a Stderr,
 ) -> anyhow::Result<(krun::MmioDeviceManager<'a>, krun::Payload)> {
     setup_standard_devices_inner(test_setup, init_config, stdin, stdout, stderr, None)
 }
@@ -275,10 +277,10 @@ pub fn build_and_run<'a>(
     ram_mib: u32,
     rootfs: krun::FsDevice<'a>,
     payload: krun::Payload,
+    stdin: &'a Stdin,
+    stdout: &'a Stdout,
+    stderr: &'a Stderr,
 ) -> anyhow::Result<()> {
-    let stdin = std::io::stdin();
-    let stdout = std::io::stdout();
-    let stderr = std::io::stderr();
     let mut console_builder = krun::ConsoleDevice::builder();
     #[cfg(unix)]
     console_builder

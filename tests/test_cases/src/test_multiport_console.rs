@@ -8,6 +8,7 @@ mod host {
     #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
+    use std::io;
     #[cfg(unix)]
     use std::os::fd::AsFd as _;
     #[cfg(windows)]
@@ -20,6 +21,10 @@ mod host {
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
             let root_dir = setup_rootfs(&test_setup)?;
             let init_config = build_init_config(&test_setup.test_case, &[]);
+            let stdout = io::stdout();
+            let port_alpha = ConsoleTestPort::new()?;
+            let port_beta = ConsoleTestPort::new()?;
+            let port_gamma = ConsoleTestPort::new()?;
 
             let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
                 .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
@@ -32,7 +37,6 @@ mod host {
             rootfs.set_overlay(overlay);
 
             // Default console with stdout only (for "OK" output)
-            let stdout = std::io::stdout();
             let mut default_console = krun::ConsoleDevice::builder();
             #[cfg(unix)]
             let output = stdout.as_fd();
@@ -46,9 +50,6 @@ mod host {
                 .map_err(|e| anyhow::anyhow!("build default console: {e:?}"))?;
 
             // Second console with test ports
-            let port_alpha = ConsoleTestPort::new()?;
-            let port_beta = ConsoleTestPort::new()?;
-            let port_gamma = ConsoleTestPort::new()?;
             let mut test_console = krun::ConsoleDevice::builder();
             port_alpha.add_to(&mut test_console, "test-port-alpha", None)?;
             port_beta.add_to(&mut test_console, "test-port-beta", None)?;
