@@ -1488,8 +1488,13 @@ pub fn build_microvm(
     #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
     if !requirements.iter().any(|r| r.replaces_legacy_rtc) {
         let rtc = RtcDevice::new().map_err(StartMicrovmError::AttachDevice)?;
-        let mut ctx =
-            AttachContext::new_mmio(&mut vmm, event_manager, intc.clone(), requirements.len());
+        let mut ctx = AttachContext::new_mmio(
+            &mut vmm,
+            event_manager,
+            intc.clone(),
+            requirements.len(),
+            vcpu_config.vcpu_count,
+        );
         Box::new(rtc)
             .attach(&mut ctx)
             .map_err(StartMicrovmError::AttachDevice)?;
@@ -1505,6 +1510,7 @@ pub fn build_microvm(
             &mut vmm,
             event_manager,
             intc.clone(),
+            vcpu_config.vcpu_count,
             #[cfg(target_os = "macos")]
             Some(_sender.clone()),
         )

@@ -2,7 +2,7 @@
 use crossbeam_channel::Sender;
 use std::cmp;
 use std::io::Write;
-use std::mem::size_of;
+use std::mem::offset_of;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
@@ -16,24 +16,33 @@ use virtio_bindings::{virtio_config::VIRTIO_F_VERSION_1, virtio_ring::VIRTIO_RIN
 use vm_memory::{ByteValued, GuestMemoryMmap, GuestRegionMmap};
 
 use super::super::{
-    ActivateError, ActivateResult, DeviceQueue, DeviceShm, DeviceState, FsError, QueueConfig,
-    VirtioDevice, VirtioShmRegion,
+    ActivateError, ActivateResult, DeviceQueue, DeviceShm, DeviceState, FsError, Queue,
+    QueueConfig, VirtioDevice, VirtioShmRegion,
 };
 use super::ExportTable;
-use super::passthrough;
+use super::augment_fs::AugmentFs;
+use super::descriptor_utils::{Reader, Writer};
+use super::inode_alloc::InodeAllocator;
+use super::null_fs::NullFs;
+use super::passthrough::{self, PassthroughFs};
+use super::read_only::PassthroughFsRo;
+use super::server::Server;
 use super::virtual_entry::VirtualDirEntry;
-use super::worker::FsWorker;
+use super::worker::{FsServer, FsWorker};
 use super::{CachePolicy, PermissionSemantics, defs, defs::uapi};
 use crate::virtio::InterruptTransport;
 
 // The passthrough backends' default attribute timeout.
 const DEFAULT_ATTR_TIMEOUT: Duration = Duration::from_secs(5);
+const SYNC_FEATURE: u64 = 1 << uapi::VIRTIO_FS_F_SYNC;
 
 #[derive(Copy, Clone)]
 #[repr(C, packed)]
 struct VirtioFsConfig {
     tag: [u8; 36],
     num_request_queues: u32,
+    notify_buf_size: u32,
+    num_sync_queues: u32,
 }
 
 impl Default for VirtioFsConfig {
@@ -41,6 +50,8 @@ impl Default for VirtioFsConfig {
         VirtioFsConfig {
             tag: [0; 36],
             num_request_queues: 0,
+            notify_buf_size: 0,
+            num_sync_queues: 0,
         }
     }
 }
@@ -52,6 +63,7 @@ pub struct Fs {
     acked_features: u64,
     device_state: DeviceState,
     config: VirtioFsConfig,
+    queue_configs: Vec<QueueConfig>,
     allow_idmap: bool,
     // Attribute timeout restored when switching back to LinuxComplete.
     cached_attr_timeout: Duration,
@@ -64,6 +76,8 @@ pub struct Fs {
     exit_code: Option<Arc<AtomicI32>>,
     #[cfg(target_os = "macos")]
     map_sender: Option<Sender<WorkerMessage>>,
+    sync_queues: Vec<Queue>,
+    server: Option<Arc<FsServer>>,
 }
 
 impl Fs {
@@ -79,7 +93,7 @@ impl Fs {
         let tag = fs_id.into_bytes();
         let mut config = VirtioFsConfig::default();
         config.tag[..tag.len()].copy_from_slice(tag.as_slice());
-        config.num_request_queues = 1;
+        config.num_request_queues = 1u32.to_le();
 
         let fs_cfg = shared_dir.map(|root_dir| passthrough::Config {
             root_dir,
@@ -93,6 +107,7 @@ impl Fs {
             acked_features: 0,
             device_state: DeviceState::Inactive,
             config,
+            queue_configs: vec![QueueConfig::new(defs::QUEUE_SIZE); defs::REQ_INDEX + 1],
             allow_idmap,
             cached_attr_timeout: DEFAULT_ATTR_TIMEOUT,
             shm_region: None,
@@ -104,11 +119,27 @@ impl Fs {
             exit_code: None,
             #[cfg(target_os = "macos")]
             map_sender: None,
+            sync_queues: Vec::new(),
+            server: None,
         };
         if !fs.set_permission_semantics(semantics) && fs.passthrough_cfg.is_some() {
             return Err(FsError::UnsupportedPermissionSemantics);
         }
         Ok(fs)
+    }
+
+    /// Set the synchronous queue count before creating the MMIO transport.
+    pub fn set_num_sync_queues(&mut self, count: u32) {
+        self.config.num_sync_queues = count.to_le();
+        self.queue_configs.resize(
+            self.first_sync_queue() + count as usize,
+            QueueConfig::new_sync(defs::QUEUE_SIZE, SYNC_FEATURE),
+        );
+        if count != 0 {
+            self.avail_features |= SYNC_FEATURE;
+        } else {
+            self.avail_features &= !SYNC_FEATURE;
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -225,6 +256,82 @@ impl Fs {
     pub fn set_map_sender(&mut self, map_sender: Sender<WorkerMessage>) {
         self.map_sender = Some(map_sender);
     }
+
+    fn first_sync_queue(&self) -> usize {
+        defs::REQ_INDEX + u32::from_le(self.config.num_request_queues) as usize
+    }
+
+    fn sync_enabled(&self) -> bool {
+        self.acked_features & SYNC_FEATURE != 0
+    }
+
+    fn config_bytes(&self) -> &[u8] {
+        let config = self.config.as_slice();
+        if self.avail_features & SYNC_FEATURE != 0 {
+            config
+        } else {
+            &config[..offset_of!(VirtioFsConfig, notify_buf_size)]
+        }
+    }
+
+    fn handle_sync_event(&mut self, queue_index: usize) {
+        debug!("Fs: synchronous queue event: {queue_index}");
+        let mem = match &self.device_state {
+            DeviceState::Activated(mem, _) => mem.clone(),
+            DeviceState::Inactive => unreachable!(),
+        };
+
+        loop {
+            self.sync_queues[queue_index]
+                .disable_notification(&mem)
+                .unwrap();
+
+            self.process_sync_queue(queue_index);
+
+            if !self.sync_queues[queue_index]
+                .enable_notification(&mem)
+                .unwrap()
+            {
+                break;
+            }
+        }
+    }
+
+    fn process_sync_queue(&mut self, queue_index: usize) {
+        let mem = match &self.device_state {
+            DeviceState::Activated(mem, _) => mem.clone(),
+            DeviceState::Inactive => unreachable!(),
+        };
+
+        let queue = &mut self.sync_queues[queue_index];
+        while let Some(head) = queue.pop(&mem) {
+            let reader = Reader::new(&mem, head.clone())
+                .map_err(FsError::QueueReader)
+                .unwrap();
+            let writer = Writer::new(&mem, head.clone())
+                .map_err(FsError::QueueWriter)
+                .unwrap();
+
+            let len = match self.server.as_ref().unwrap().handle_message(
+                reader,
+                writer,
+                self.allow_idmap,
+                self.shm_region.as_ref().map(|shm| &shm.region),
+                #[cfg(target_os = "macos")]
+                &self.map_sender,
+            ) {
+                Ok(len) => len,
+                Err(e) => {
+                    error!("error handling message: {e:?}");
+                    0
+                }
+            };
+
+            if let Err(e) = queue.add_used(&mem, head.index, len as u32) {
+                error!("failed to add used elements to the queue: {e:?}");
+            }
+        }
+    }
 }
 
 impl VirtioDevice for Fs {
@@ -249,15 +356,15 @@ impl VirtioDevice for Fs {
     }
 
     fn queue_config(&self) -> &[QueueConfig] {
-        &defs::QUEUE_CONFIG
+        &self.queue_configs
     }
 
     fn config_len(&self) -> Option<u32> {
-        Some(size_of::<VirtioFsConfig>() as u32)
+        Some(self.config_bytes().len() as u32)
     }
 
     fn read_config(&self, offset: u64, mut data: &mut [u8]) {
-        let config_slice = self.config.as_slice();
+        let config_slice = self.config_bytes();
         let config_len = config_slice.len() as u64;
         if offset >= config_len {
             error!("Failed to read config space");
@@ -288,6 +395,12 @@ impl VirtioDevice for Fs {
             panic!("virtio_fs: worker thread already exists");
         }
 
+        let mut queues = queues;
+        let sync_queues = queues.split_off(self.first_sync_queue());
+        if self.sync_enabled() {
+            self.sync_queues = sync_queues.into_iter().map(|dq| dq.queue).collect();
+        }
+
         // Extract queues and eventfds from DeviceQueues.
         let mut worker_queues = Vec::with_capacity(queues.len());
         let mut queue_evts = Vec::with_capacity(queues.len());
@@ -296,7 +409,44 @@ impl VirtioDevice for Fs {
             queue_evts.push(dq.event);
         }
 
+        let inode_alloc = Arc::new(InodeAllocator::new());
         let virtual_entries = self.virtual_entries.clone();
+        let server = match &self.passthrough_cfg {
+            Some(cfg) if self.read_only => {
+                let inner =
+                    PassthroughFsRo::new(cfg.clone(), inode_alloc.clone()).map_err(|e| {
+                        error!("virtio_fs: failed to create passthrough fs: {e}");
+                        ActivateError::BadActivate
+                    })?;
+                FsServer::ReadOnly(Server::new(AugmentFs::new(
+                    inner,
+                    &inode_alloc,
+                    virtual_entries,
+                    self.exit_code.clone(),
+                )))
+            }
+            Some(cfg) => {
+                let inner = PassthroughFs::new(cfg.clone(), inode_alloc.clone()).map_err(|e| {
+                    error!("virtio_fs: failed to create passthrough fs: {e}");
+                    ActivateError::BadActivate
+                })?;
+                FsServer::ReadWrite(Server::new(AugmentFs::new(
+                    inner,
+                    &inode_alloc,
+                    virtual_entries,
+                    self.exit_code.clone(),
+                )))
+            }
+            None => FsServer::Null(Server::new(AugmentFs::new(
+                NullFs,
+                &inode_alloc,
+                virtual_entries,
+                self.exit_code.clone(),
+            ))),
+        };
+        let server = Arc::new(server);
+        self.server = Some(server.clone());
+
         let worker = FsWorker::new(
             worker_queues,
             queue_evts,
@@ -304,18 +454,11 @@ impl VirtioDevice for Fs {
             mem.clone(),
             self.allow_idmap,
             self.shm_region.clone(),
-            self.passthrough_cfg.clone(),
-            self.read_only,
-            virtual_entries,
+            server,
             self.worker_stopfd.try_clone().unwrap(),
-            self.exit_code.clone(),
             #[cfg(target_os = "macos")]
             self.map_sender.clone(),
-        )
-        .map_err(|e| {
-            error!("virtio_fs: failed to create worker: {}", e);
-            ActivateError::BadActivate
-        })?;
+        );
         self.worker_thread = Some(worker.run());
 
         self.device_state = DeviceState::Activated(mem, interrupt);
@@ -337,7 +480,24 @@ impl VirtioDevice for Fs {
                 error!("error waiting for worker thread: {e:?}");
             }
         }
+        self.sync_queues.clear();
+        self.server = None;
+        self.acked_features = 0;
         self.device_state = DeviceState::Inactive;
+        true
+    }
+
+    fn handle_sync(&mut self, queue_idx: u32) -> bool {
+        if !self.sync_enabled() || !self.is_activated() {
+            return false;
+        }
+        let Some(index) = (queue_idx as usize).checked_sub(self.first_sync_queue()) else {
+            return false;
+        };
+        if !self.sync_queues.get(index).is_some_and(|queue| queue.ready) {
+            return false;
+        }
+        self.handle_sync_event(index);
         true
     }
 }

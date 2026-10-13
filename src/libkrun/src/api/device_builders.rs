@@ -97,6 +97,8 @@ pub struct AttachContext<'ctx, 'vmm> {
     event_manager: &'ctx mut EventManager,
     intc: IrqChip,
     device_index: usize,
+    #[cfg_attr(any(feature = "tee", feature = "aws-nitro"), allow(dead_code))]
+    num_sync_queues: u32,
     register_fn: Box<
         dyn Fn(&mut Vmm, IrqChip, Arc<Mutex<dyn VirtioDevice>>) -> Result<(), ConfigurationError>
             + 'ctx,
@@ -111,6 +113,7 @@ impl<'ctx, 'vmm> AttachContext<'ctx, 'vmm> {
         event_manager: &'ctx mut EventManager,
         intc: IrqChip,
         device_index: usize,
+        vcpu_count: u8,
         #[cfg(target_os = "macos")] map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
         >,
@@ -121,6 +124,7 @@ impl<'ctx, 'vmm> AttachContext<'ctx, 'vmm> {
             event_manager,
             intc,
             device_index,
+            num_sync_queues: u32::from(vcpu_count),
             register_fn: Box::new(|vmm, intc, device| {
                 attach_mmio_device(vmm, intc, device).map_err(|e| {
                     ConfigurationError::Internal(
@@ -150,6 +154,8 @@ impl<'ctx, 'vmm> AttachContext<'ctx, 'vmm> {
             event_manager,
             intc,
             device_index,
+            // PCI notifications do not have an inline queue dispatch path.
+            num_sync_queues: 0,
             register_fn: Box::new(|vmm, intc, device| {
                 attach_pci_device(vmm, intc, device).map_err(|e| {
                     ConfigurationError::Internal(
@@ -369,6 +375,7 @@ mod sealed {
             vmm: &mut Vmm,
             event_manager: &mut EventManager,
             intc: IrqChip,
+            vcpu_count: u8,
             #[cfg(target_os = "macos")] map_sender: Option<
                 crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
             >,
@@ -437,6 +444,7 @@ impl sealed::Sealed for MmioDeviceManager<'_> {
         vmm: &mut Vmm,
         event_manager: &mut EventManager,
         intc: IrqChip,
+        vcpu_count: u8,
         #[cfg(target_os = "macos")] map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
         >,
@@ -447,6 +455,7 @@ impl sealed::Sealed for MmioDeviceManager<'_> {
                 event_manager,
                 intc.clone(),
                 i,
+                vcpu_count,
                 #[cfg(target_os = "macos")]
                 map_sender.clone(),
             );
@@ -517,6 +526,7 @@ impl sealed::Sealed for PciDeviceManager<'_> {
         vmm: &mut Vmm,
         event_manager: &mut EventManager,
         intc: IrqChip,
+        _vcpu_count: u8,
         #[cfg(target_os = "macos")] _map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
         >,
@@ -897,6 +907,7 @@ impl<'vmm> AttachDevice<'vmm> for FsDevice<'vmm> {
                     "LinuxSimplifiedFixedOwner permission semantics need an owner from set_fixed_owner",
                 ));
             }
+            fs.set_num_sync_queues(ctx.num_sync_queues);
             // Resolve overlay entries and opt-in exit-code ioctl
             if let Some(overlay) = self.overlay {
                 if overlay.exit_code_ioctl {
