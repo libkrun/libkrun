@@ -29,10 +29,11 @@ ifeq ($(TDX),1)
     VARIANT = -tdx
     FEATURE_FLAGS := --features tdx
 endif
-# Test targets require the block device (BLK) feature for FreeBSD disk tests
-# and the NET feature for gvproxy-based network tests. The FFI feature (weak
-# linking tests) is enabled by default (see FFI below). Enable BLK/NET
-# automatically unless the user explicitly set them to a value.
+# Test targets require the block device (BLK) feature for FreeBSD disk tests,
+# the NET feature for gvproxy-based network tests and the INPUT feature for
+# virtio-input tests. The FFI feature (weak linking tests) is enabled by
+# default (see FFI below). Enable BLK/NET/INPUT automatically unless the user
+# explicitly set them to a value.
 ifeq ($(BLK),)
     ifneq ($(filter test $(TEST_PREFIX),$(MAKECMDGOALS)),)
         BLK := 1
@@ -41,6 +42,11 @@ endif
 ifeq ($(NET),)
     ifneq ($(filter test $(TEST_PREFIX),$(MAKECMDGOALS)),)
         NET := 1
+    endif
+endif
+ifeq ($(INPUT),)
+    ifneq ($(filter test $(TEST_PREFIX),$(MAKECMDGOALS)),)
+        INPUT := 1
     endif
 endif
 ifeq ($(INIT_BLOB),0)
