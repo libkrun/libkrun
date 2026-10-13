@@ -30,7 +30,7 @@ pub use device_builders::CachePolicy;
 pub use device_builders::FsDevice;
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
 pub use device_builders::FsOverlay;
-#[cfg(feature = "input")]
+#[cfg(all(unix, feature = "input"))]
 pub use device_builders::InputDevice;
 #[cfg(feature = "net")]
 pub use device_builders::NetDevice;
@@ -72,6 +72,22 @@ pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
 #[cfg(feature = "net")]
 pub use devices::virtio::net::device::VirtioNetBackend;
 pub use devices::virtio::port_io;
+
+// Compiled whenever the FFI bridge is built, because the callback vocabulary
+// is part of the exported C ABI; `input` additionally builds the device.
+#[cfg(any(feature = "input", feature = "ffi"))]
+pub use krun_input::InputBackendError;
+// Input devices are not supported on Windows.
+#[cfg(all(unix, any(feature = "input", feature = "ffi")))]
+pub use krun_input::{
+    InputAbsInfo, InputDeviceIds, InputEvent, InputEventType, InputEventsImpl, InputQueryConfig,
+};
+
+// Register the local re-exports so the pinned ffier can collect metadata even
+// when the input traits are unavailable.
+#[cfg(feature = "ffi")]
+#[doc(hidden)]
+pub use krun_input::{__ffier_meta_InputEventsImpl, __ffier_meta_InputQueryConfig};
 
 #[cfg(feature = "ffi")]
 ffier::library_definition!("krun", library_tag = 1,
@@ -129,11 +145,11 @@ ffier::library_definition!("krun", library_tag = 1,
     crate::api::device_builders::GpuDevice = 23,
     #[cfg(feature = "gpu")]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::GpuDevice,
-    #[cfg(feature = "input")]
-    crate::api::device_builders::InputDevice<'_> = 24,
-    #[cfg(feature = "input")]
+    #[cfg(all(unix, feature = "input"))]
+    crate::api::device_builders::InputDevice = 24,
+    #[cfg(all(unix, feature = "input"))]
     crate::api::device_builders::AttachDevice
-        for crate::api::device_builders::InputDevice<'_>,
+        for crate::api::device_builders::InputDevice,
     #[cfg(all(feature = "vhost-user", target_os = "linux"))]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::VhostUserDevice,
     #[cfg(not(feature = "tee"))]
@@ -141,6 +157,21 @@ ffier::library_definition!("krun", library_tag = 1,
     #[cfg(not(feature = "tee"))]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::RngDevice,
     crate::api::device_builders::AttachDevice for crate::api::device_builders::VsockDevice,
+    // On Unix, the ABI includes the input callbacks even without the device.
+    krun_input::InputBackendError = 29,
+    Error for krun_input::InputBackendError,
+    #[cfg(unix)]
+    trait crate::api::InputQueryConfig = 30,
+    #[cfg(unix)]
+    trait crate::api::InputEventsImpl = 31,
+    #[cfg(unix)]
+    value krun_input::InputEvent,
+    #[cfg(unix)]
+    value krun_input::InputDeviceIds,
+    #[cfg(unix)]
+    value krun_input::InputAbsInfo,
+    #[cfg(unix)]
+    enum krun_input::InputEventType,
     trait crate::api::device_builders::AttachDevice = 28,
     trait ffier_builtins::PushStr = 12,
     trait ffier_builtins::Error = 13,
