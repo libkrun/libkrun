@@ -169,6 +169,11 @@ mod test_console_term_size;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_console_term_size::TestConsoleTermSize;
 
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_virtio_input;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_virtio_input::TestVirtioInput;
+
 #[cfg(all(
     any(unix, all(windows, feature = "static-linking")),
     any(feature = "host", target_os = "linux")
@@ -682,6 +687,8 @@ fn unix_test_cases() -> Vec<TestCase> {
             Box::new(TestNet::new_gvproxy_long_path()),
         ),
         TestCase::new("net-vmnet-helper", Box::new(TestNet::new_vmnet_helper())),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new("virtio-input", Box::new(TestVirtioInput)),
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),

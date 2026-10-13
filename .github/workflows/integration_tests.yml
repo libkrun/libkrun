@@ -35,7 +35,7 @@ jobs:
           sudo mv /tmp/gvproxy /usr/local/bin/gvproxy
       
       - name: Build and install libkrun to test prefix
-        run: make test-prefix NET=1 BLK=1 FFI=1
+        run: make test-prefix NET=1 BLK=1 INPUT=1 FFI=1
       
       - name: Clippy (test_cases guest)
         run: |
@@ -50,7 +50,7 @@ jobs:
       - name: Clippy (runner)
         run: |
           cd tests
-          PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner -- -D warnings
+          PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner --features input -- -D warnings
       
       - name: Clippy (guest-agent)
         run: |
@@ -78,10 +78,9 @@ jobs:
         run: curl -sfL -o /tmp/libkrunfw-x86_64.tgz https://github.com/libkrun/libkrunfw/releases/latest/download/libkrunfw-x86_64.tgz && mkdir tmp && tar xf /tmp/libkrunfw-x86_64.tgz -C tmp && sudo mv tmp/lib/x86_64-linux-gnu/* /lib/x86_64-linux-gnu
       
       - name: Integration tests (static)
-        run: KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-static make test FFI=0 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
-
+        run: KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-static make test FFI=0 INPUT=1 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
       - name: Integration tests (FFI)
-        run: KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-ffi make test FFI=1 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
+        run: KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-ffi make test FFI=1 INPUT=1 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
 
       - name: Upload test logs
         if: always()
@@ -130,7 +129,7 @@ jobs:
           sudo mv /tmp/gvproxy /usr/local/bin/gvproxy
       
       - name: Build and install libkrun to test prefix
-        run: make test-prefix NET=1 BLK=1 FFI=1
+        run: make test-prefix NET=1 BLK=1 INPUT=1 FFI=1
       
       - name: Clippy (test_cases guest)
         run: |
@@ -145,7 +144,7 @@ jobs:
       - name: Clippy (runner)
         run: |
           cd tests
-          PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner -- -D warnings
+          PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner --features input -- -D warnings
       
       - name: Clippy (guest-agent)
         run: |
@@ -169,10 +168,9 @@ jobs:
         run: rm -fr /tmp/libkrun-tests-static /tmp/libkrun-tests-ffi
       
       - name: Integration tests (static)
-        run: KRUN_NO_UNSHARE=1 KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-static make test FFI=0 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
-
+        run: KRUN_NO_UNSHARE=1 KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-static make test FFI=0 INPUT=1 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
       - name: Integration tests (FFI)
-        run: KRUN_NO_UNSHARE=1 KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-ffi make test FFI=1 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
+        run: KRUN_NO_UNSHARE=1 KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-ffi make test FFI=1 INPUT=1 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
 
       - name: Upload test logs
         if: always()
