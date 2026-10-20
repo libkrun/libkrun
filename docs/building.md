@@ -79,15 +79,14 @@ cd examples
 make chroot_vm
 ```
 
-Optionally you may build outside of make assuming installed locally:
+Optionally you may build using the locally installed libkrun via the user-owned prefix:
 
 ```bash
 cd examples
-gcc -O2 -g -I"$HOME/.local/include" -L"$HOME/.local/lib64" \
-    -o chroot_vm chroot_vm.c -lkrun -lkrun_init
+make PREFIX="$HOME/.local" chroot_vm
 ```
 
-The `-I` and `-L` flags use headers and libraries installed in `$HOME/.local`, without a system-wide libkrun installation.
+This instructs the compiler and linker to use the user-owned local installation instead of the system-wide installation.
 
 ### Prepare a rootfs
 
@@ -187,6 +186,15 @@ sudo make BLK=1 NET=1 install
 cd examples
 make chroot_vm
 ```
+
+Optionally you may build using the locally installed libkrun via the user-owned prefix:
+
+```bash
+cd examples
+make PREFIX="$HOME/.local" chroot_vm
+```
+
+This instructs the compiler and linker to use the user-owned local installation instead of the system-wide installation.
 
 ### Prepare a rootfs
 
