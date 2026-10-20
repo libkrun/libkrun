@@ -144,24 +144,77 @@ sudo make TDX=1 install
 ### Prerequisites
 
 - macOS 14 (Sonoma) or newer.
-- Working Rust toolchain (`aarch64-apple-darwin`).
+- Working Rust toolchain (`aarch64-apple-darwin`) with the musl cross-target for the guest init binary:
+  ```bash
+  rustup target add aarch64-unknown-linux-musl
+  ```
 - Linux guest init target: `rustup target add aarch64-unknown-linux-musl`.
 - `libkrunfw` for running guests (see [the macOS test setup](../tests/README.md#running-on-macos)).
 - Homebrew packages:
   ```bash
-  brew install lld xz
+  brew install llvm lld xz
   ```
 
-### Compiling & Installing
+### Compiling
 
 ```bash
-# Build libkrun on macOS (the Linux guest init is cross-compiled automatically via clang+lld)
+# Minimal build (no optional devices)
 make BLK=1 NET=1
 
-make BLK=1 NET=1 PREFIX="$HOME/.local" install
+# Debug build
+make debug
 ```
 
+### Installing
+
+```bash
+# Install to a user-owned prefix
+make BLK=1 NET=1
+make BLK=1 NET=1 PREFIX="$HOME/.local" install
+
+# System-wide install
+make BLK=1 NET=1
+sudo make BLK=1 NET=1 install
+```
+
+`make install` does not build the libraries. Build with the same feature options before installing.
+
 ---
+
+### Build the chroot_vm example
+
+```bash
+cd examples
+make chroot_vm
+```
+
+### Prepare a rootfs
+
+Requires [podman](https://podman.io) installation.
+
+```bash
+make rootfs  # extracts a Fedora root filesystem to a local rootfs_fedora directory
+```
+
+### Run the chroot_vm isolated process example
+
+Running the VM also requires [libkrunfw](https://github.com/containers/libkrunfw) to be installed and discoverable by the dynamic linker. If you have installed libkrun and libkrunfw to the default system-wide install use the following:
+
+```bash
+./chroot_vm ./rootfs_fedora /bin/sh
+```
+
+If you have installed into a user-owned prefix location, then using the PREFIX install option should find both libkrun and libkrunfw. It may be necessary to use the `DYLD_LIBRARY_PATH` to find the `lib` directory:
+
+```bash
+DYLD_LIBRARY_PATH="$HOME/.local/lib" ./chroot_vm ./rootfs_fedora /bin/sh
+```
+
+or
+
+```bash
+DYLD_LIBRARY_PATH="/opt/homebrew/opt/libkrunfw/lib" ./chroot_vm ./rootfs_fedora /bin/sh
+```
 
 ## Cross-Compiling FreeBSD Init
 
