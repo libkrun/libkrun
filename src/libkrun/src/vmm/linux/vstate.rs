@@ -25,6 +25,8 @@ use std::os::unix::io::RawFd;
 #[cfg(target_arch = "x86_64")]
 use std::env;
 use std::result;
+#[cfg(target_arch = "x86_64")]
+use std::slice;
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::Barrier;
@@ -55,10 +57,10 @@ use devices::legacy::IOAPIC_EOI_ADDRESS;
 use kvm_bindings::kvm_userspace_memory_region;
 #[cfg(target_arch = "x86_64")]
 use kvm_bindings::{
-    CpuId, KVM_CLOCK_TSC_STABLE, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
-    KVM_MAX_CPUID_ENTRIES, MsrList, Msrs, kvm_clock_data, kvm_debugregs, kvm_irqchip,
-    kvm_lapic_state, kvm_mp_state, kvm_pit_state2, kvm_regs, kvm_sregs, kvm_vcpu_events, kvm_xcrs,
-    kvm_xsave,
+    CpuId, KVM_CLOCK_TSC_STABLE, KVM_EXIT_IO_IN, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER,
+    KVM_IRQCHIP_PIC_SLAVE, KVM_MAX_CPUID_ENTRIES, MsrList, Msrs, kvm_clock_data, kvm_debugregs,
+    kvm_irqchip, kvm_lapic_state, kvm_mp_state, kvm_pit_state2, kvm_regs, kvm_sregs,
+    kvm_vcpu_events, kvm_xcrs, kvm_xsave,
 };
 use kvm_bindings::{KVM_API_VERSION, KVM_SYSTEM_EVENT_RESET, KVM_SYSTEM_EVENT_SHUTDOWN};
 #[cfg(feature = "tee")]
@@ -948,6 +950,17 @@ pub struct VcpuConfig {
     pub invariant_tsc: bool,
 }
 
+#[cfg(target_arch = "x86_64")]
+fn port_io(bus: &devices::Bus, port: u16, input: bool, width: usize, data: &mut [u8]) {
+    for value in data.chunks_exact_mut(width) {
+        if input {
+            bus.read(0, u64::from(port), value);
+        } else {
+            bus.write(0, u64::from(port), value);
+        }
+    }
+}
+
 // Using this for easier explicit type-casting to help IDEs interpret the code.
 type VcpuCell = Cell<Option<*mut Vcpu>>;
 
@@ -1531,13 +1544,27 @@ impl Vcpu {
                     Ok(VcpuEmulation::Handled)
                 }
                 #[cfg(target_arch = "x86_64")]
-                VcpuExit::IoIn(addr, data) => {
-                    self.io_bus.read(0, u64::from(addr), data);
-                    Ok(VcpuEmulation::Handled)
-                }
-                #[cfg(target_arch = "x86_64")]
-                VcpuExit::IoOut(addr, data) => {
-                    self.io_bus.write(0, u64::from(addr), data);
+                VcpuExit::IoIn(..) | VcpuExit::IoOut(..) => {
+                    // VcpuExit flattens repeated port operations into a single byte slice.
+                    let run = self.fd.get_kvm_run();
+                    // SAFETY: KVM_EXIT_IO selects the io member. KVM supplies the packed
+                    // array in this vCPU's mapping, valid until the next KVM_RUN.
+                    let io = unsafe { run.__bindgen_anon_1.io };
+                    let width = usize::from(io.size);
+                    let data = unsafe {
+                        let base = (&raw mut *run).cast::<u8>();
+                        slice::from_raw_parts_mut(
+                            base.add(io.data_offset as usize),
+                            width * io.count as usize,
+                        )
+                    };
+                    port_io(
+                        &self.io_bus,
+                        io.port,
+                        u32::from(io.direction) == KVM_EXIT_IO_IN,
+                        width,
+                        data,
+                    );
                     Ok(VcpuEmulation::Handled)
                 }
                 #[cfg(feature = "tee")]
@@ -1927,6 +1954,32 @@ mod tests {
 
     fn host_page_size() -> usize {
         unsafe { sysconf(_SC_PAGESIZE).try_into().unwrap() }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn repeated_port_io_preserves_width_and_port() {
+        use std::sync::Mutex;
+
+        struct Port(u16);
+        impl devices::BusDevice for Port {
+            fn write(&mut self, _: u64, offset: u64, data: &[u8]) {
+                assert_eq!(offset, 0);
+                self.0 += u16::from_le_bytes(data.try_into().unwrap());
+            }
+            fn read(&mut self, _: u64, offset: u64, data: &mut [u8]) {
+                assert_eq!(offset, 0);
+                data.copy_from_slice(&self.0.to_le_bytes());
+                self.0 += 1;
+            }
+        }
+        let mut bus = devices::Bus::new();
+        bus.insert(Arc::new(Mutex::new(Port(0))), 0xc000, 2)
+            .unwrap();
+        port_io(&bus, 0xc000, false, 2, &mut [1, 0, 2, 0]);
+        let mut data = [0; 4];
+        port_io(&bus, 0xc000, true, 2, &mut data);
+        assert_eq!(data, [3, 0, 4, 0]);
     }
 
     // Auxiliary function being used throughout the tests.
