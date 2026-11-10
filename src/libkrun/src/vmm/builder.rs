@@ -1191,7 +1191,7 @@ pub fn build_microvm(
     ))]
     let pci_device_manager = if pci_enabled {
         #[cfg(target_os = "linux")]
-        let manager = device_manager::pci::PciHostManager::new(irq_allocator.clone());
+        let manager = device_manager::pci::PciHostManager::new(irq_allocator.clone(), None);
         #[cfg(target_os = "windows")]
         let manager =
             device_manager::pci::PciHostManager::new(vm.whp_vm().clone(), irq_allocator.clone());
