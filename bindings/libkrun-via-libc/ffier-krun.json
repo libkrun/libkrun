@@ -409,6 +409,14 @@
         }
       }
     },
+    "VfioDevice": {
+      "kind": {
+        "handle": {
+          "c_name": "KrunVfioDevice"
+        }
+      },
+      "type_tag": 16777245
+    },
     "VhostUserDevice": {
       "kind": {
         "handle": {
@@ -543,6 +551,70 @@
     }
   },
   "exported_types": [
+    {
+      "name": "VfioDevice",
+      "destroy_ffi_name": "krun_vfio_device_destroy",
+      "is_builder_type": false,
+      "thread_safety": {
+        "send": true
+      },
+      "methods": [
+        {
+          "name": "new",
+          "doc": [
+            " Validate a full `dddd:bb:dd.f` PCI address without opening the device.",
+            " Hardware is opened only when the VM is built."
+          ],
+          "receiver": "none",
+          "params": [
+            {
+              "name": "host_bdf",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "VfioDevice"
+            },
+            "err_type": "VmmError",
+            "c_convention": "handle_or_null"
+          },
+          "ffi_name": "krun_vfio_device_new"
+        }
+      ],
+      "cfg": {
+        "kind": "all",
+        "value": [
+          {
+            "kind": "target_os",
+            "value": "linux"
+          },
+          {
+            "kind": "target_arch",
+            "value": "x86_64"
+          },
+          {
+            "kind": "not",
+            "value": {
+              "kind": "any",
+              "value": [
+                {
+                  "kind": "feature",
+                  "value": "tee"
+                },
+                {
+                  "kind": "feature",
+                  "value": "aws-nitro"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
     {
       "name": "MmioDeviceManager",
       "destroy_ffi_name": "krun_mmio_device_manager_destroy",
@@ -4073,6 +4145,46 @@
     }
   ],
   "trait_impls": [
+    {
+      "trait_name": "AttachDevice",
+      "struct_name": "VfioDevice",
+      "lifetimes": [
+        "a"
+      ],
+      "trait_lifetime_args": [
+        "a"
+      ],
+      "methods": [],
+      "cfg": {
+        "kind": "all",
+        "value": [
+          {
+            "kind": "target_os",
+            "value": "linux"
+          },
+          {
+            "kind": "target_arch",
+            "value": "x86_64"
+          },
+          {
+            "kind": "not",
+            "value": {
+              "kind": "any",
+              "value": [
+                {
+                  "kind": "feature",
+                  "value": "tee"
+                },
+                {
+                  "kind": "feature",
+                  "value": "aws-nitro"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
     {
       "trait_name": "DeviceManager",
       "struct_name": "MmioDeviceManager",

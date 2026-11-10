@@ -28,6 +28,8 @@ let vmm = VmmBuilder::new()
 vmm.run();
 ```
 
+The C equivalents are `krun_vfio_device_new()` and `krun_pci_device_manager_add()`.
+
 ## Guest requirements
 
 Enable `CONFIG_ACPI`, `CONFIG_PCI`, `CONFIG_PCI_MMCONFIG`, `CONFIG_PCI_MSI`, and `CONFIG_VIRTIO_PCI` in the guest kernel. Supply the device driver and firmware. The guest discovers the function at a PCI address assigned by libkrun.
