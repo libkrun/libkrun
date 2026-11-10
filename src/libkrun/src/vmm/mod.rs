@@ -18,6 +18,8 @@ pub mod resources;
 /// Signal handling utilities.
 #[cfg(target_os = "linux")]
 pub mod signal_handler;
+#[cfg(vfio)]
+pub(crate) mod vfio;
 /// Wrappers over structures used to configure the VMM.
 pub mod vmm_config;
 
@@ -44,6 +46,8 @@ use std::fmt::{Display, Formatter};
 use std::io;
 #[cfg(not(target_os = "windows"))]
 use std::os::unix::io::AsRawFd;
+#[cfg(vfio)]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -157,6 +161,15 @@ impl Display for Error {
 /// Shorthand result type for internal VMM commands.
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(vfio)]
+fn final_exit_code(exit_code: i32, fatal_error: &OnceLock<String>) -> i32 {
+    if fatal_error.get().is_some() {
+        i32::from(FC_EXIT_CODE_GENERIC_ERROR)
+    } else {
+        exit_code
+    }
+}
+
 /// Contains the state and associated methods required for the Firecracker VMM.
 pub struct Vmm {
     // Guest VM core resources.
@@ -174,6 +187,8 @@ pub struct Vmm {
     pub(crate) vm: Vm,
     pub(crate) exit_observers: Vec<Arc<Mutex<dyn VmmExitObserver>>>,
     pub(crate) exit_code: Arc<AtomicI32>,
+    #[cfg(vfio)]
+    pub(crate) fatal_error: Arc<OnceLock<String>>,
 
     // Guest VM devices.
     pub(crate) mmio_device_manager: MMIODeviceManager,
@@ -539,6 +554,10 @@ impl Vmm {
                 .expect("Poisoned mutex for exit observer")
                 .on_vmm_exit();
         }
+
+        // Device failures take precedence even if guest init reported success during shutdown.
+        #[cfg(vfio)]
+        let exit_code = final_exit_code(exit_code, &self.fatal_error);
 
         // Exit from Firecracker using the provided exit code. Safe because we're terminating
         // the process anyway.
