@@ -34,4 +34,4 @@ The C equivalents are `krun_vfio_device_new()` and `krun_pci_device_manager_add(
 
 Enable `CONFIG_ACPI`, `CONFIG_PCI`, `CONFIG_PCI_MMCONFIG`, `CONFIG_PCI_MSI`, and `CONFIG_VIRTIO_PCI` in the guest kernel. Supply the device driver and firmware. The guest discovers the function at a PCI address assigned by libkrun.
 
-libkrun supports INTx and single-vector MSI. The guest has no access to the expansion ROM, function-level reset, or extended capabilities such as SR-IOV and resizable BARs.
+The guest can use INTx, single-vector MSI, or MSI-X when the device supports them. MSI-X requires enough host vectors for the full table. The guest has no access to the expansion ROM, function-level reset, or extended capabilities such as SR-IOV and resizable BARs.
