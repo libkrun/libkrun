@@ -854,14 +854,14 @@ impl<'vmm> AttachDevice<'vmm> for FsDevice<'vmm> {
 #[cfg(not(target_os = "windows"))]
 pub struct ConsoleDevice<'vmm> {
     pub(crate) ports: Vec<PortDescription>,
-    pub(crate) tty_fds: Vec<BorrowedFd<'static>>,
+    pub(crate) tty_fds: Vec<BorrowedFd<'vmm>>,
     _lifetime: PhantomData<&'vmm ()>,
 }
 
 #[cfg(target_os = "windows")]
 pub struct ConsoleDevice<'vmm> {
     pub(crate) ports: Vec<PortDescription>,
-    pub(crate) tty_fds: Vec<BorrowedHandle<'static>>,
+    pub(crate) tty_fds: Vec<BorrowedHandle<'vmm>>,
     _lifetime: PhantomData<&'vmm ()>,
 }
 
@@ -881,14 +881,14 @@ pub struct TermSize {
 #[cfg(not(target_os = "windows"))]
 pub struct ConsoleBuilder<'vmm> {
     ports: Vec<PortDescription>,
-    tty_fds: Vec<BorrowedFd<'static>>,
+    tty_fds: Vec<BorrowedFd<'vmm>>,
     _lifetime: PhantomData<&'vmm ()>,
 }
 
 #[cfg(target_os = "windows")]
 pub struct ConsoleBuilder<'vmm> {
     ports: Vec<PortDescription>,
-    tty_fds: Vec<BorrowedHandle<'static>>,
+    tty_fds: Vec<BorrowedHandle<'vmm>>,
     _lifetime: PhantomData<&'vmm ()>,
 }
 
@@ -1051,13 +1051,7 @@ impl<'vmm> ConsoleBuilder<'vmm> {
         let terminal: Option<Box<dyn devices::virtio::port_io::PortTerminalProperties>> =
             if let Some(tfd) = term_fd {
                 let raw_fd = tfd.as_raw_fd();
-                // SAFETY: The caller guarantees via `'vmm` that the borrowed file descriptor outlasts
-                // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-                // so the host file descriptor is valid for the remainder of the process.
-                // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-                let static_fd =
-                    unsafe { std::mem::transmute::<BorrowedFd<'vmm>, BorrowedFd<'static>>(tfd) };
-                self.tty_fds.push(static_fd);
+                self.tty_fds.push(tfd);
                 Some(port_io::term_fd(raw_fd).map_err(|e| {
                     log::error!("term fd: {e}");
                     VmmError::BadFd()
@@ -1205,14 +1199,7 @@ impl<'vmm> ConsoleBuilder<'vmm> {
         if stdin_is_tty && let Some(tfd) = stdin {
             // Raw input mode applies to the console input buffer, not the
             // screen-buffer handle used above to determine window size.
-            // SAFETY: The caller guarantees via `'vmm` that the borrowed handle outlasts
-            // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-            // so the host handle is valid for the remainder of the process.
-            // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-            let static_fd = unsafe {
-                std::mem::transmute::<BorrowedHandle<'vmm>, BorrowedHandle<'static>>(tfd)
-            };
-            self.tty_fds.push(static_fd);
+            self.tty_fds.push(tfd);
         }
 
         // Port 0: default console (hvc0)
@@ -1281,13 +1268,7 @@ impl<'vmm> ConsoleBuilder<'vmm> {
         };
 
         if is_term {
-            // SAFETY: The caller guarantees via `'vmm` that the borrowed file descriptor outlasts
-            // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-            // so the host file descriptor is valid for the remainder of the process.
-            // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-            let static_fd =
-                unsafe { std::mem::transmute::<BorrowedFd<'vmm>, BorrowedFd<'static>>(tty_fd) };
-            self.tty_fds.push(static_fd);
+            self.tty_fds.push(tty_fd);
         }
 
         self.ports.push(PortDescription {
@@ -1328,14 +1309,7 @@ impl<'vmm> ConsoleBuilder<'vmm> {
         };
 
         if is_term {
-            // SAFETY: The caller guarantees via `'vmm` that the borrowed handle outlasts
-            // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-            // so the host file descriptor is valid for the remainder of the process.
-            // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-            let static_fd = unsafe {
-                std::mem::transmute::<BorrowedHandle<'vmm>, BorrowedHandle<'static>>(tty_fd)
-            };
-            self.tty_fds.push(static_fd);
+            self.tty_fds.push(tty_fd);
         }
 
         self.ports.push(PortDescription {
