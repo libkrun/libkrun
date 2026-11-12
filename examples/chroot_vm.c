@@ -393,6 +393,7 @@ int main(int argc, char *const argv[])
     KrunError krun_err;
     struct cmdline cmdline;
     struct rlimit rlim;
+    bool use_vhost_user;
 
     if (!parse_cmdline(argc, argv, &cmdline)) {
         putchar('\n');
@@ -405,13 +406,15 @@ int main(int argc, char *const argv[])
         return 0;
     }
 
-    if (cmdline.transport_mode == TRANSPORT_MODE_PCI && any_vhost_user_socket(&cmdline)) {
+    use_vhost_user = any_vhost_user_socket(&cmdline);
+
+    if (cmdline.transport_mode == TRANSPORT_MODE_PCI && use_vhost_user) {
         fprintf(stderr, "PCI transport does not currently support vhost-user devices\n");
         return -1;
     }
 
 #if !defined(__linux__)
-    if (any_vhost_user_socket(&cmdline)) {
+    if (use_vhost_user) {
         fprintf(stderr, "vhost-user devices are only supported on Linux\n");
         return -1;
     }
