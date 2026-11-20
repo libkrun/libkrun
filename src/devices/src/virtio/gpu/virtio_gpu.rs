@@ -3,12 +3,11 @@ use std::collections::BTreeMap;
 use std::env;
 #[cfg(target_os = "linux")]
 use std::ffi::OsString;
-use std::io::IoSliceMut;
-use std::os::fd::OwnedFd;
-#[cfg(target_os = "linux")]
-use std::os::fd::{AsFd, AsRawFd};
+use std::io::{self, IoSliceMut};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
+use std::result;
 use std::sync::{Arc, Mutex};
 
 use super::super::Queue as VirtQueue;
@@ -25,23 +24,14 @@ use krun_display::{
     DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendInstance, Rect, ResourceFormat,
 };
 use libc::c_void;
-#[cfg(any(
-    all(target_os = "linux", feature = "virgl_resource_map2"),
-    target_os = "macos"
-))]
-use rutabaga_gfx::RUTABAGA_HANDLE_TYPE_MEM_DMABUF;
-#[cfg(all(not(feature = "virgl_resource_map2"), target_os = "linux"))]
-use rutabaga_gfx::RUTABAGA_HANDLE_TYPE_MEM_OPAQUE_FD;
-#[cfg(all(feature = "virgl_resource_map2", target_os = "linux"))]
-use rutabaga_gfx::RUTABAGA_HANDLE_TYPE_MEM_SHM;
+use nix::sys::stat::fstat;
 #[cfg(target_os = "linux")]
+use rutabaga_gfx::{RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_PATH_TYPE_GPU, RutabagaPath};
 use rutabaga_gfx::{
-    RUTABAGA_CAPSET_CROSS_DOMAIN, RUTABAGA_MAP_ACCESS_MASK, RUTABAGA_MAP_ACCESS_READ,
-    RUTABAGA_MAP_ACCESS_RW, RUTABAGA_MAP_ACCESS_WRITE, RUTABAGA_PATH_TYPE_GPU, RutabagaPath,
-};
-use rutabaga_gfx::{
-    RUTABAGA_CAPSET_VENUS, RUTABAGA_MAP_CACHE_MASK, ResourceCreate3D, ResourceCreateBlob, Rutabaga,
-    RutabagaBuilder, RutabagaComponentType, RutabagaDescriptor, RutabagaFence,
+    RUTABAGA_CAPSET_VENUS, RUTABAGA_HANDLE_TYPE_MEM_DMABUF, RUTABAGA_HANDLE_TYPE_MEM_SHM,
+    RUTABAGA_MAP_ACCESS_MASK, RUTABAGA_MAP_ACCESS_READ, RUTABAGA_MAP_ACCESS_RW,
+    RUTABAGA_MAP_ACCESS_WRITE, RUTABAGA_MAP_CACHE_MASK, ResourceCreate3D, ResourceCreateBlob,
+    Rutabaga, RutabagaBuilder, RutabagaComponentType, RutabagaDescriptor, RutabagaFence,
     RutabagaFenceHandler, RutabagaIovec, RutabagaResult, Transfer3D, VirtioFsLookup,
 };
 #[cfg(target_os = "macos")]
@@ -902,13 +892,7 @@ impl VirtioGpu {
         Ok(self.result_from_query(resource_id))
     }
 
-    /// Uses the hypervisor to map the rutabaga blob resource.
-    ///
-    /// When sandboxing is disabled, external_blob is unset and opaque fds are mapped by
-    /// rutabaga as ExternalMapping.
-    /// When sandboxing is enabled, external_blob is set and opaque fds must be mapped in the
-    /// hypervisor process by Vulkano using metadata provided by Rutabaga::vulkan_info().
-    #[cfg(all(not(feature = "virgl_resource_map2"), target_os = "linux"))]
+    /// Maps the blob resource into the guest's shared memory region.
     pub fn resource_map_blob(
         &mut self,
         resource_id: u32,
@@ -919,68 +903,9 @@ impl VirtioGpu {
             .resources
             .get_mut(&resource_id)
             .ok_or(ErrInvalidResourceId)?;
-
-        let map_info = self.rutabaga.map_info(resource_id).map_err(|_| ErrUnspec)?;
-
-        if let Ok(export) = self.rutabaga.export_blob(resource_id)
-            && let Some(mesa_handle) = export.as_mesa_handle()
-        {
-            if mesa_handle.handle_type != RUTABAGA_HANDLE_TYPE_MEM_OPAQUE_FD {
-                let prot = match map_info & RUTABAGA_MAP_ACCESS_MASK {
-                    RUTABAGA_MAP_ACCESS_READ => libc::PROT_READ,
-                    RUTABAGA_MAP_ACCESS_WRITE => libc::PROT_WRITE,
-                    RUTABAGA_MAP_ACCESS_RW => libc::PROT_READ | libc::PROT_WRITE,
-                    _ => return Err(ErrUnspec),
-                };
-
-                let addr = checked_blob_map_addr(
-                    shm_region.host_addr,
-                    offset,
-                    resource.size,
-                    shm_region.size as u64,
-                )
-                .ok_or(ErrUnspec)?;
-                debug!(
-                    "mapping: host_addr={:x}, addr={:x}, size={}",
-                    shm_region.host_addr, addr, resource.size
-                );
-                let ret = unsafe {
-                    libc::mmap(
-                        addr as *mut libc::c_void,
-                        resource.size as usize,
-                        prot,
-                        libc::MAP_SHARED | libc::MAP_FIXED,
-                        mesa_handle.os_handle.as_fd().as_raw_fd(),
-                        0 as libc::off_t,
-                    )
-                };
-                if ret == libc::MAP_FAILED {
-                    return Err(ErrUnspec);
-                }
-            } else {
-                return Err(ErrUnspec);
-            }
-        } else {
-            return Err(ErrUnspec);
+        if resource.shmem_offset.is_some() {
+            return Err(ErrInvalidParameter);
         }
-
-        resource.shmem_offset = Some(offset);
-        // Access flags not a part of the virtio-gpu spec.
-        Ok(OkMapInfo {
-            map_info: map_info & RUTABAGA_MAP_CACHE_MASK,
-        })
-    }
-    #[cfg(all(feature = "virgl_resource_map2", target_os = "linux"))]
-    pub fn resource_map_blob(
-        &mut self,
-        resource_id: u32,
-        shm_region: &VirtioShmRegion,
-        offset: u64,
-    ) -> VirtioGpuResult {
-        let resource = self
-            .resources
-            .get_mut(&resource_id)
-            .ok_or(ErrInvalidResourceId)?;
 
         let map_info = self.rutabaga.map_info(resource_id).map_err(|_| ErrUnspec)?;
 
@@ -998,97 +923,83 @@ impl VirtioGpu {
             shm_region.size as u64,
         )
         .ok_or(ErrUnspec)?;
+        // Checked before anything is placed, so a failure can't leak a placement.
+        #[cfg(target_os = "macos")]
+        let guest_addr = checked_blob_map_addr(
+            shm_region.guest_addr,
+            offset,
+            resource.size,
+            shm_region.size as u64,
+        )
+        .ok_or(ErrUnspec)?;
 
-        if let Ok(export) = self.rutabaga.export_blob(resource_id) {
-            if let Some(mesa_handle) = export.as_mesa_handle() {
-                if mesa_handle.handle_type == RUTABAGA_HANDLE_TYPE_MEM_SHM
-                    || mesa_handle.handle_type == RUTABAGA_HANDLE_TYPE_MEM_DMABUF
-                {
-                    let ret = unsafe {
-                        libc::mmap(
-                            addr as *mut libc::c_void,
-                            resource.size as usize,
-                            prot,
-                            libc::MAP_SHARED | libc::MAP_FIXED,
-                            mesa_handle.os_handle.as_fd().as_raw_fd(),
-                            0 as libc::off_t,
-                        )
-                    };
-                    if ret == libc::MAP_FAILED {
-                        error!(
-                            "failed to mmap resource in shm region(handle_type={:#x})",
-                            mesa_handle.handle_type
-                        );
-                        return Err(ErrUnspec);
-                    }
-                } else {
-                    self.rutabaga.resource_map(
-                        resource_id,
-                        addr,
-                        resource.size,
-                        prot,
-                        libc::MAP_SHARED | libc::MAP_FIXED,
-                    )?;
-                }
-            } else {
+        debug!(
+            "mapping resource {resource_id}: addr={addr:x}, size={}",
+            resource.size
+        );
+
+        let export = self
+            .rutabaga
+            .export_blob(resource_id)
+            .map_err(|_| ErrUnspec)?;
+        let Some(mesa_handle) = export.as_mesa_handle() else {
+            return Err(ErrUnspec);
+        };
+
+        if !matches!(
+            mesa_handle.handle_type,
+            RUTABAGA_HANDLE_TYPE_MEM_DMABUF | RUTABAGA_HANDLE_TYPE_MEM_SHM
+        ) {
+            return Err(ErrUnspec);
+        }
+
+        #[cfg(target_os = "linux")]
+        let fd = mesa_handle.os_handle.as_fd();
+        #[cfg(target_os = "macos")]
+        let fd = match &mesa_handle.os_handle {
+            RutabagaDescriptor::Fd(fd) => fd.as_fd(),
+            _ => return Err(ErrUnspec),
+        };
+
+        // map_placed maps read/write and can use the native buffer's full size.
+        // Check the backing size before letting the renderer place it in the window.
+        let placed = prot == (libc::PROT_READ | libc::PROT_WRITE)
+            && fstat(fd).is_ok_and(|stat| u64::try_from(stat.st_size) == Ok(resource.size))
+            && self.rutabaga.map_placed(resource_id, addr).is_ok();
+        if !placed {
+            let ret = unsafe {
+                libc::mmap(
+                    addr as *mut libc::c_void,
+                    resource.size as usize,
+                    prot,
+                    libc::MAP_SHARED | libc::MAP_FIXED,
+                    fd.as_raw_fd(),
+                    0 as libc::off_t,
+                )
+            };
+            if ret == libc::MAP_FAILED {
+                error!(
+                    "failed to mmap resource in shm region(handle_type={:#x})",
+                    mesa_handle.handle_type
+                );
                 return Err(ErrUnspec);
             }
         }
-
-        resource.shmem_offset = Some(offset);
-        // Access flags not a part of the virtio-gpu spec.
-        Ok(OkMapInfo {
-            map_info: map_info & RUTABAGA_MAP_CACHE_MASK,
-        })
-    }
-    #[cfg(target_os = "macos")]
-    pub fn resource_map_blob(
-        &mut self,
-        resource_id: u32,
-        shm_region: &VirtioShmRegion,
-        offset: u64,
-    ) -> VirtioGpuResult {
-        let resource = self
-            .resources
-            .get_mut(&resource_id)
-            .ok_or(ErrInvalidResourceId)?;
-
-        let map_info = self.rutabaga.map_info(resource_id).map_err(|_| ErrUnspec)?;
-        let map_ptr = self.rutabaga.map(resource_id).map_err(|_| ErrUnspec)?.ptr;
-
-        if let Ok(export) = self.rutabaga.export_blob(resource_id)
-            && let Some(mesa_handle) = export.as_mesa_handle()
+        #[cfg(target_os = "macos")]
         {
-            if mesa_handle.handle_type == RUTABAGA_HANDLE_TYPE_MEM_DMABUF {
-                let guest_addr = checked_blob_map_addr(
-                    shm_region.guest_addr,
-                    offset,
+            let (reply_sender, reply_receiver) = unbounded();
+            self.map_sender
+                .send(WorkerMessage::GpuAddMapping(
+                    reply_sender,
+                    addr,
+                    guest_addr,
                     resource.size,
-                    shm_region.size as u64,
-                )
-                .ok_or(ErrUnspec)?;
-                debug!(
-                    "mapping: map_ptr={:x}, guest_addr={:x}, size={}",
-                    map_ptr, guest_addr, resource.size
-                );
-
-                let (reply_sender, reply_receiver) = unbounded();
-                self.map_sender
-                    .send(WorkerMessage::GpuAddMapping(
-                        reply_sender,
-                        map_ptr,
-                        guest_addr,
-                        resource.size,
-                    ))
-                    .unwrap();
-                if !reply_receiver.recv().unwrap() {
-                    return Err(ErrUnspec);
-                }
-            } else {
+                ))
+                .unwrap();
+            if !reply_receiver.recv().unwrap() {
+                let _ = Self::release_blob_placement(addr, resource.size);
                 return Err(ErrUnspec);
             }
-        } else {
-            return Err(ErrUnspec);
         }
 
         resource.shmem_offset = Some(offset);
@@ -1099,7 +1010,6 @@ impl VirtioGpu {
     }
 
     /// Uses the hypervisor to unmap the blob resource.
-    #[cfg(target_os = "linux")]
     pub fn resource_unmap_blob(
         &mut self,
         resource_id: u32,
@@ -1110,72 +1020,59 @@ impl VirtioGpu {
             .get_mut(&resource_id)
             .ok_or(ErrInvalidResourceId)?;
 
-        // The guest unmaps a blob it asked to map even when the mapping
-        // failed, and there's nothing in the window to take back.
-        let Some(shmem_offset) = resource.shmem_offset else {
+        // A later map at this offset can replace a placement that cleanup couldn't release.
+        let Some(offset) = resource.shmem_offset.take() else {
             return Ok(OkNoData);
         };
 
-        let addr = shm_region.host_addr + shmem_offset;
+        debug!(
+            "unmapping resource {resource_id}: offset={offset:x}, size={}",
+            resource.size
+        );
 
-        let ret = unsafe {
-            libc::mmap(
-                addr as *mut libc::c_void,
-                resource.size as usize,
-                libc::PROT_NONE,
-                libc::MAP_ANONYMOUS | libc::MAP_PRIVATE | libc::MAP_FIXED,
-                -1,
-                0_i64,
-            )
-        };
-        if ret == libc::MAP_FAILED {
-            error!("failed to unmap blob resource");
-            return Err(ErrUnspec);
+        let addr = shm_region.host_addr + offset;
+        #[cfg(target_os = "macos")]
+        {
+            let guest_addr = shm_region.guest_addr + offset;
+            let (reply_sender, reply_receiver) = unbounded();
+            self.map_sender
+                .send(WorkerMessage::GpuRemoveMapping(
+                    reply_sender,
+                    guest_addr,
+                    resource.size,
+                ))
+                .unwrap();
+            if !reply_receiver.recv().unwrap() {
+                error!("failed to remove guest mapping for resource {resource_id}");
+                return Err(ErrUnspec);
+            }
         }
 
-        resource.shmem_offset = None;
+        Self::release_blob_placement(addr, resource.size)?;
 
         Ok(OkNoData)
     }
-    #[cfg(target_os = "macos")]
-    pub fn resource_unmap_blob(
-        &mut self,
-        resource_id: u32,
-        shm_region: &VirtioShmRegion,
-    ) -> VirtioGpuResult {
-        let resource = self
-            .resources
-            .get_mut(&resource_id)
-            .ok_or(ErrInvalidResourceId)?;
 
-        debug!("resource_unmap_blob");
-        // The guest unmaps a blob it asked to map even when the mapping
-        // failed, and there's nothing in the window to take back.
-        let Some(shmem_offset) = resource.shmem_offset else {
-            return Ok(OkNoData);
+    fn release_blob_placement(addr: u64, size: u64) -> result::Result<(), GpuResponse> {
+        // map_placed leaves ownership with the caller. Keep the range reserved for future blobs.
+        let ret = unsafe {
+            libc::mmap(
+                addr as *mut libc::c_void,
+                size as usize,
+                libc::PROT_NONE,
+                libc::MAP_ANONYMOUS | libc::MAP_PRIVATE | libc::MAP_FIXED,
+                -1,
+                0,
+            )
         };
-
-        let guest_addr = shm_region.guest_addr + shmem_offset;
-        debug!(
-            "unmapping: guest_addr={:x}, size={}",
-            guest_addr, resource.size
-        );
-
-        let (reply_sender, reply_receiver) = unbounded();
-        self.map_sender
-            .send(WorkerMessage::GpuRemoveMapping(
-                reply_sender,
-                guest_addr,
-                resource.size,
-            ))
-            .unwrap();
-        if !reply_receiver.recv().unwrap() {
+        if ret == libc::MAP_FAILED {
+            error!(
+                "failed to release blob mapping at {addr:x}: {}",
+                io::Error::last_os_error()
+            );
             return Err(ErrUnspec);
         }
-
-        resource.shmem_offset = None;
-
-        Ok(OkNoData)
+        Ok(())
     }
 }
 
@@ -1191,6 +1088,136 @@ fn checked_blob_map_addr(base: u64, offset: u64, size: u64, shm_size: u64) -> Op
 #[cfg(test)]
 mod test {
     use crate::virtio::gpu::protocol::VIRTIO_GPU_MAX_SCANOUTS;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn blob_can_remap_after_unmap_failure() {
+        use super::VirtioGpu;
+        use crate::display::NoopDisplayBackend;
+        use crate::virtio::VirtioShmRegion;
+        use crate::virtio::gpu::protocol::GpuResponse::{
+            ErrInvalidParameter, ErrUnspec, OkMapInfo, OkNoData,
+        };
+        use crossbeam_channel::unbounded;
+        use krun_display::IntoDisplayBackend;
+        use rutabaga_gfx::{
+            RUTABAGA_BLOB_FLAG_USE_MAPPABLE, RUTABAGA_BLOB_FLAG_USE_SHAREABLE,
+            RUTABAGA_BLOB_MEM_HOST3D, RUTABAGA_CAPSET_CROSS_DOMAIN, ResourceCreateBlob,
+            RutabagaBuilder, RutabagaFenceHandler,
+        };
+        use std::thread;
+        use utils::worker_message::WorkerMessage;
+        use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
+
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+        let offset = page_size as u64;
+        let guest_base = GuestAddress(0);
+        let memory = GuestMemoryMmap::<()>::from_ranges(&[(guest_base, 2 * page_size)]).unwrap();
+        let mut shm_region = VirtioShmRegion {
+            host_addr: memory.get_host_address(guest_base).unwrap() as u64,
+            guest_addr: 0,
+            size: 2 * page_size,
+        };
+        let (map_sender, map_receiver) = unbounded();
+        let mut gpu = VirtioGpu {
+            rutabaga: RutabagaBuilder::new(
+                1 << RUTABAGA_CAPSET_CROSS_DOMAIN,
+                RutabagaFenceHandler::new(|_| {}),
+            )
+            .set_use_shareable_ring_blob(true)
+            .build()
+            .unwrap(),
+            resources: Default::default(),
+            fence_state: Default::default(),
+            map_sender,
+            scanouts: Default::default(),
+            displays: Box::new([]),
+            display_backend: NoopDisplayBackend::into_display_backend(None)
+                .create_instance()
+                .unwrap(),
+        };
+        gpu.rutabaga
+            .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
+            .unwrap();
+        gpu.resource_create_blob(
+            1,
+            1,
+            ResourceCreateBlob {
+                blob_mem: RUTABAGA_BLOB_MEM_HOST3D,
+                blob_flags: RUTABAGA_BLOB_FLAG_USE_MAPPABLE | RUTABAGA_BLOB_FLAG_USE_SHAREABLE,
+                blob_id: 0,
+                size: page_size as u64,
+            },
+            Vec::new(),
+            &memory,
+        )
+        .unwrap();
+
+        let worker = thread::spawn(move || {
+            let complete_map = || {
+                let WorkerMessage::GpuAddMapping(reply, _, guest_addr, size) =
+                    map_receiver.recv().unwrap()
+                else {
+                    panic!("expected a GPU map request");
+                };
+                assert_eq!(guest_addr, offset);
+                assert_eq!(size, page_size as u64);
+                reply.send(true).unwrap();
+            };
+            let complete_unmap = |success| {
+                let WorkerMessage::GpuRemoveMapping(reply, guest_addr, size) =
+                    map_receiver.recv().unwrap()
+                else {
+                    panic!("expected a GPU unmap request");
+                };
+                assert_eq!(guest_addr, offset);
+                assert_eq!(size, page_size as u64);
+                reply.send(success).unwrap();
+            };
+
+            complete_map();
+            complete_unmap(false);
+            complete_map();
+            complete_unmap(true);
+            complete_map();
+            complete_unmap(true);
+        });
+
+        assert!(matches!(
+            gpu.resource_map_blob(1, &shm_region, offset),
+            Ok(OkMapInfo { .. })
+        ));
+        assert!(matches!(
+            gpu.resource_map_blob(1, &shm_region, 0),
+            Err(ErrInvalidParameter)
+        ));
+        assert!(matches!(
+            gpu.resource_unmap_blob(1, &shm_region),
+            Err(ErrUnspec)
+        ));
+        assert!(matches!(
+            gpu.resource_map_blob(1, &shm_region, offset),
+            Ok(OkMapInfo { .. })
+        ));
+
+        // A misaligned host address makes reservation fail after the worker reports success.
+        shm_region.host_addr += 1;
+        assert!(matches!(
+            gpu.resource_unmap_blob(1, &shm_region),
+            Err(ErrUnspec)
+        ));
+        shm_region.host_addr -= 1;
+        assert!(matches!(
+            gpu.resource_map_blob(1, &shm_region, offset),
+            Ok(OkMapInfo { .. })
+        ));
+        assert!(matches!(
+            gpu.resource_unmap_blob(1, &shm_region),
+            Ok(OkNoData)
+        ));
+        assert!(gpu.resources[&1].shmem_offset.is_none());
+        worker.join().unwrap();
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
