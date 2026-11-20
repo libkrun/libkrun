@@ -31,6 +31,17 @@ pub struct MuxerThread {
     unix_ipc_port_map: HashMap<u32, (PathBuf, bool)>,
 }
 
+// Replacing a live proxy would close its connection. The 32-bit port
+// space is much larger than the number of open sockets.
+fn draw_reverse_port(rng: &mut ThreadRng, mut occupied: impl FnMut(u32) -> bool) -> u32 {
+    loop {
+        let candidate: u32 = rng.random_range(1024..u32::MAX);
+        if !occupied(candidate) {
+            return candidate;
+        }
+    }
+}
+
 impl MuxerThread {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -133,8 +144,11 @@ impl MuxerThread {
         let mut should_signal = update.signal_queue;
 
         if let Some((peer_port, accept_fd, family, proxy_type)) = update.new_proxy {
-            let local_port: u32 = thread_rng.random_range(1024..u32::MAX);
-            let new_id: u64 = ((peer_port as u64) << 32) | (local_port as u64);
+            let mut proxies = self.proxy_map.write().unwrap();
+            let proxy_id = |port: u32| (u64::from(peer_port) << 32) | u64::from(port);
+            let local_port =
+                draw_reverse_port(thread_rng, |port| proxies.contains_key(&proxy_id(port)));
+            let new_id = proxy_id(local_port);
             let new_proxy: Box<dyn Proxy> = match proxy_type {
                 NewProxyType::Tcp => Box::new(TsiStreamProxy::new_reverse(
                     new_id,
@@ -159,13 +173,10 @@ impl MuxerThread {
                     self.rxq.clone(),
                 )),
             };
-            self.proxy_map
-                .write()
-                .unwrap()
-                .insert(new_id, Mutex::new(new_proxy));
-            if let Some(proxy) = self.proxy_map.read().unwrap().get(&new_id) {
+            proxies.insert(new_id, Mutex::new(new_proxy));
+            if let Some(proxy) = proxies.get(&new_id) {
                 proxy.lock().unwrap().push_op_request();
-            };
+            }
             should_signal = true;
         }
 
@@ -238,5 +249,21 @@ impl MuxerThread {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_port_draw_retries_past_occupied_ids() {
+        let mut attempts = 0;
+        let port = draw_reverse_port(&mut rng(), |_| {
+            attempts += 1;
+            attempts == 1
+        });
+        assert_eq!(attempts, 2);
+        assert!((1024..u32::MAX).contains(&port));
     }
 }
