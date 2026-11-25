@@ -55,6 +55,9 @@ use test_pjdfstest::TestPjdfstest;
 mod test_virtiofs_misc;
 use test_virtiofs_misc::TestVirtioFsMisc;
 
+mod test_virtiofs_append;
+use test_virtiofs_append::TestVirtiofsAppend;
+
 pub enum TestOutcome {
     Pass,
     Fail(String),
@@ -129,6 +132,7 @@ pub fn test_cases() -> Vec<TestCase> {
         TestCase::new("augmentfs", Box::new(TestAugmentFs)),
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
+        TestCase::new("virtiofs-append", Box::new(TestVirtiofsAppend)),
         TestCase::new("pjdfstest", Box::new(TestPjdfstest)),
         TestCase::new("perf-net-passt-tx", Box::new(TestNetPerf::new_passt_tx())),
         TestCase::new("perf-net-passt-rx", Box::new(TestNetPerf::new_passt_rx())),
