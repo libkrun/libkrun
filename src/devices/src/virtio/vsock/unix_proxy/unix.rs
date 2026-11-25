@@ -206,7 +206,8 @@ pub(crate) fn sendmsg(proxy: &mut super::UnixProxy, pkt: &VsockPacket) -> ProxyU
                 proxy.push_reset();
                 proxy.status = ProxyStatus::Closed;
                 update.polling = Some((proxy.id, proxy.fd.as_raw_fd(), EventSet::empty()));
-                update.remove_proxy = ProxyRemoval::Deferred;
+                // A later guest reset can free this port pair for reuse before the reaper runs.
+                update.remove_proxy = ProxyRemoval::Immediate;
                 update.signal_queue = true;
                 return update;
             }
@@ -291,17 +292,8 @@ pub(crate) fn release(proxy: &mut super::UnixProxy) -> ProxyUpdate {
         proxy.id, proxy.tx_cnt, proxy.last_tx_cnt_sent
     );
 
-    // A connection that never reached Connected carries no data and is not
-    // registered for polling yet, so there is nothing to reserve its id for.
-    // Keeping it would leave the accepted host socket open, and its peer
-    // blocked, until the reaper reclaims the proxy.
-    let remove_proxy = match proxy.status {
-        ProxyStatus::ReverseInit | ProxyStatus::Connecting => ProxyRemoval::Immediate,
-        _ => ProxyRemoval::Deferred,
-    };
-
     ProxyUpdate {
-        remove_proxy,
+        remove_proxy: ProxyRemoval::Immediate,
         ..Default::default()
     }
 }
@@ -324,7 +316,7 @@ pub(crate) fn process_event(proxy: &mut super::UnixProxy, evset: EventSet) -> Pr
         proxy.status = ProxyStatus::Closed;
         update.polling = Some((proxy.id, proxy.fd.as_raw_fd(), EventSet::empty()));
         update.signal_queue = true;
-        update.remove_proxy = ProxyRemoval::Deferred;
+        update.remove_proxy = ProxyRemoval::Immediate;
 
         return update;
     }
@@ -336,16 +328,6 @@ pub(crate) fn process_event(proxy: &mut super::UnixProxy, evset: EventSet) -> Pr
             update.signal_queue = signal_queue;
             update.rx_starved = proxy.rx_starved;
 
-            if wait_credit && proxy.status != ProxyStatus::WaitingCreditUpdate {
-                proxy.status = ProxyStatus::WaitingCreditUpdate;
-                let rx = MuxerRx::CreditRequest {
-                    local_port: proxy.local_port,
-                    peer_port: proxy.peer_port,
-                    fwd_cnt: proxy.tx_cnt.0,
-                };
-                update.push_credit_req = Some(rx);
-            }
-
             if proxy.status == ProxyStatus::Closed {
                 debug!(
                     "process_event: endpoint closed, sending reset: id={}",
@@ -355,9 +337,21 @@ pub(crate) fn process_event(proxy: &mut super::UnixProxy, evset: EventSet) -> Pr
                 proxy.push_reset();
                 update.signal_queue = true;
                 update.polling = Some((proxy.id, proxy.fd.as_raw_fd(), EventSet::empty()));
-                update.remove_proxy = ProxyRemoval::Deferred;
+                update.remove_proxy = ProxyRemoval::Immediate;
                 return update;
-            } else if proxy.host_read_closed
+            }
+
+            if wait_credit {
+                proxy.status = ProxyStatus::WaitingCreditUpdate;
+                let rx = MuxerRx::CreditRequest {
+                    local_port: proxy.local_port,
+                    peer_port: proxy.peer_port,
+                    fwd_cnt: proxy.tx_cnt.0,
+                };
+                update.push_credit_req = Some(rx);
+            }
+
+            if proxy.host_read_closed
                 || proxy.status == ProxyStatus::WaitingCreditUpdate
                 || proxy.rx_starved
             {
@@ -531,6 +525,7 @@ mod tests {
     use super::*;
     use crate::virtio::queue::VIRTQ_DESC_F_WRITE;
     use crate::virtio::queue::tests::VirtQueue;
+    use crate::virtio::vsock::defs::uapi;
     use crate::virtio::vsock::muxer_rxq::MuxerRxQ;
     use crate::virtio::vsock::packet::VSOCK_PKT_HDR_SIZE;
     use crate::virtio::vsock::proxy::Proxy;
@@ -589,6 +584,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&payload, b"load");
+    }
+
+    #[test]
+    fn fatal_read_takes_precedence_over_a_credit_request() {
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap();
+        let ring = VirtQueue::new(GuestAddress(0), &mem, 2);
+        let unconnected = create_socket(1).unwrap();
+        let mut proxy = UnixProxy::new_reverse(
+            1,
+            3,
+            620,
+            1024,
+            unconnected,
+            mem.clone(),
+            Arc::new(Mutex::new(ring.create_queue())),
+            Arc::new(Mutex::new(MuxerRxQ::new())),
+        );
+        proxy.status = ProxyStatus::Connected;
+        proxy.peer_buf_alloc = 256;
+
+        ring.dtable[0].set(0x1000, VSOCK_PKT_HDR_SIZE as u32 - 1, VIRTQ_DESC_F_WRITE, 0);
+        ring.dtable[1].set(
+            0x2000,
+            VSOCK_PKT_HDR_SIZE as u32 + 32,
+            VIRTQ_DESC_F_WRITE,
+            0,
+        );
+        ring.avail.ring[0].set(0);
+        ring.avail.ring[1].set(1);
+        ring.avail.idx.set(2);
+
+        let update = proxy.process_event(EventSet::IN);
+        assert_eq!(proxy.status(), ProxyStatus::Closed);
+        assert!(matches!(update.remove_proxy, ProxyRemoval::Immediate));
+        assert!(update.push_credit_req.is_none());
+        assert_eq!(ring.used.idx.get(), 2);
+        assert_eq!(
+            u16::from_le(mem.read_obj(GuestAddress(0x2000 + 30)).unwrap()),
+            uapi::VSOCK_OP_RST
+        );
     }
 
     #[test]
