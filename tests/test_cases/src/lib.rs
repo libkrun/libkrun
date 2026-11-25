@@ -205,6 +205,11 @@ mod test_virtiofs_fixed_owner;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_fixed_owner::TestVirtiofsFixedOwner;
 
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_virtiofs_append;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_virtiofs_append::TestVirtiofsAppend;
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod test_virtio_pci;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -687,6 +692,8 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-fixed-owner", Box::new(TestVirtiofsFixedOwner)),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new("virtiofs-append", Box::new(TestVirtiofsAppend)),
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         TestCase::new("virtio-pci", Box::new(TestVirtioPci)),
         #[cfg(target_os = "linux")]
