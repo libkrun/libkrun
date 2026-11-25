@@ -320,7 +320,15 @@ fn portable_test_cases() -> Vec<TestCase> {
         #[cfg(any(feature = "host", target_os = "linux", windows))]
         TestCase::new("vsock-guest-connect", Box::new(TestVsockGuestConnect)),
         #[cfg(any(feature = "host", target_os = "linux", windows))]
-        TestCase::new("vsock-guest-reconnect", Box::new(TestVsockGuestReconnect)),
+        TestCase::new(
+            "vsock-guest-reconnect",
+            Box::new(TestVsockGuestReconnect::GuestClose),
+        ),
+        #[cfg(any(feature = "host", target_os = "linux", windows))]
+        TestCase::new(
+            "vsock-guest-reconnect-host-close",
+            Box::new(TestVsockGuestReconnect::HostClose),
+        ),
         #[cfg(any(feature = "host", target_os = "linux", windows))]
         TestCase::new(
             "vsock-host-connect-refused",
