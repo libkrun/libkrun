@@ -5,12 +5,12 @@
 use std::cmp;
 use std::collections::VecDeque;
 use std::fmt::{self, Display};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::mem::{MaybeUninit, size_of};
 use std::ops::Deref;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::fd::AsRawFd;
 use std::ptr::copy_nonoverlapping;
 use std::result;
@@ -292,6 +292,44 @@ impl<'a> Reader<'a> {
                     libc::RWF_APPEND,
                 )
             };
+            if ret < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(ret as usize)
+            }
+        })
+    }
+
+    /// Like `read_to_at`, but appends to the end of `dst`.
+    ///
+    /// Enables `O_APPEND` on `dst` so `writev` appends atomically. Positioned
+    /// writes on macOS still honor their offsets.
+    #[cfg(target_os = "macos")]
+    pub fn append_to(&mut self, dst: &File, count: usize) -> io::Result<usize> {
+        self.buffer.consume(count, |bufs| {
+            let fd = dst.as_raw_fd();
+            // A guest can enable O_APPEND after the host opened the file.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if flags & libc::O_APPEND == 0
+                && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_APPEND) } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+
+            let iovecs: Vec<libc::iovec> = bufs
+                .iter()
+                .map(|s| libc::iovec {
+                    iov_base: s.ptr_guard_mut().as_ptr().cast(),
+                    iov_len: s.len(),
+                })
+                .collect();
+
+            // Safe because only bytes inside the buffers are accessed and the kernel is
+            // expected to handle arbitrary memory for I/O.
+            let ret = unsafe { libc::writev(fd, iovecs.as_ptr(), iovecs.len() as libc::c_int) };
             if ret < 0 {
                 Err(io::Error::last_os_error())
             } else {

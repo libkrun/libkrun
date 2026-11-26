@@ -1825,9 +1825,9 @@ impl FileSystem for PassthroughFs {
         size: u32,
         offset: u64,
         _lock_owner: Option<u64>,
-        _delayed_write: bool,
+        delayed_write: bool,
         kill_priv: bool,
-        _flags: u32,
+        flags: u32,
     ) -> io::Result<usize> {
         let data = self
             .handles
@@ -1838,10 +1838,19 @@ impl FileSystem for PassthroughFs {
             .cloned()
             .ok_or_else(ebadf)?;
 
-        // This is safe because read_to uses pwritev64, so the underlying file descriptor
-        // offset is not affected by this operation.
         let f = data.file.read().unwrap();
-        let result = r.read_to(&f, size as usize, offset);
+        // macOS ignores `O_APPEND` for positioned writes, so the writeback of a shared
+        // mapping lands at its offset like it should. The guest's own appends must land
+        // after anything the host appended in the meantime, though, so send them through
+        // `writev`, which `O_APPEND` does apply to.
+        // With writeback caching the kernel handles `O_APPEND`.
+        let writeback = self.writeback.load(Ordering::Relaxed);
+        let result = if flags & bindings::LINUX_O_APPEND as u32 != 0 && !delayed_write && !writeback
+        {
+            r.append_to(&f, size as usize)
+        } else {
+            r.read_to(&f, size as usize, offset)
+        };
 
         // If write succeeded and kill_priv is set, clear security.capability and suid/sgid
         if result.is_ok() && kill_priv {

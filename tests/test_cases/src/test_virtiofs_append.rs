@@ -45,7 +45,7 @@ mod host {
 
     impl Test for TestVirtiofsAppend {
         fn should_run(&self) -> ShouldRun {
-            ShouldRun::yes_unless_macos("pwrite() on macOS doesn't append to O_APPEND files")
+            ShouldRun::Yes
         }
 
         fn timeout_secs(&self) -> u64 {
@@ -199,10 +199,20 @@ mod guest {
             .create(true)
             .open("/mnt/shared/log")
             .unwrap();
+        let mut append_after_open = OpenOptions::new()
+            .write(true)
+            .open("/mnt/shared/log")
+            .unwrap();
         f.write_all(b"A").unwrap();
         control.write_all(&[1]).unwrap();
         control.read_exact(&mut [0]).unwrap();
-        f.write_all(b"B").unwrap();
+
+        let fd = append_after_open.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        assert!(flags >= 0, "F_GETFL: {}", io::Error::last_os_error());
+        let ret = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_APPEND) };
+        assert_eq!(ret, 0, "F_SETFL: {}", io::Error::last_os_error());
+        append_after_open.write_all(b"B").unwrap();
         control.write_all(&[1]).unwrap();
     }
 
