@@ -43,7 +43,7 @@ impl ZeroCopyReader for ZCReader<'_> {
         self.0.read_to_at(f, count, off)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn append_to(&mut self, f: &File, count: usize) -> io::Result<usize> {
         self.0.append_to(f, count)
     }
