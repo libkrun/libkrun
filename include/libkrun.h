@@ -991,13 +991,31 @@ typedef KrunBalloonDevice (*krun_balloon_device_new_fn)(KrunError* err_out);
  * [`FreePageReportingMode::Replace`] has the VMM replace the reported pages with fresh
  * memory instead, which does release them. This costs a few system calls per report, and
  * the guest's next access to each page faults it in again. It also has the VMM map guest
- * RAM in blocks of 2 MiB, one map entry each, and replace whole blocks only. If it can't
+ * RAM in blocks, one map entry each, and replace whole blocks only. The blocks are 2 MiB
+ * unless [`BalloonDevice::set_reclaim_block_size`] says otherwise. If it can't
  * map RAM like that, the VM starts anyway and uses [`FreePageReportingMode::Default`].
  * Other platforms don't implement [`FreePageReportingMode::Replace`], and use
  * [`FreePageReportingMode::Default`] instead.
  */
 void krun_balloon_device_set_free_page_reporting_mode(KrunBalloonDevice handle, uint32_t mode);
 typedef void (*krun_balloon_device_set_free_page_reporting_mode_fn)(KrunBalloonDevice handle, uint32_t mode);
+
+/**
+ * Set the size in bytes of the blocks that [`FreePageReportingMode::Replace`] maps guest
+ * RAM in and replaces, which is 2 MiB by default. It must be a power of two and a multiple
+ * of the host's page size.
+ *
+ * The VMM only gives back the reports that are made of whole blocks, so the memory that
+ * the guest has free in smaller pieces stays with the VM. A smaller block gives more of it
+ * back, at the cost of one map entry per block, and of more reports. The guest has to
+ * report blocks of this size too: Linux reports 2 MiB blocks unless
+ * `page_reporting.page_reporting_order` on its command line says otherwise, which counts
+ * in guest pages (`4` is 64 KiB with 4 KiB pages).
+ *
+ * Other platforms give back reports of any size, and ignore this.
+ */
+KrunResult krun_balloon_device_set_reclaim_block_size(KrunBalloonDevice handle, uint64_t block_size, KrunError* err_out);
+typedef KrunResult (*krun_balloon_device_set_reclaim_block_size_fn)(KrunBalloonDevice handle, uint64_t block_size, KrunError* err_out);
 
 void krun_balloon_device_destroy(KrunBalloonDevice handle);
 typedef void (*krun_balloon_device_destroy_fn)(KrunBalloonDevice handle);

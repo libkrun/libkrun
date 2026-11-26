@@ -203,9 +203,10 @@ pub struct Vmm {
     vcpu_run_state: VcpuRunState,
     #[cfg(target_os = "macos")]
     pub(crate) paused_at: u64,
-    /// Whether guest RAM is mapped in blocks, see `map_guest_ram_in_blocks()`.
+    /// The size of the blocks that guest RAM is mapped in, see `map_guest_ram_in_blocks()`, if
+    /// it is.
     #[cfg(target_os = "macos")]
-    pub(crate) ram_in_blocks: bool,
+    pub(crate) ram_block_size: Option<u64>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) paused_clock: Option<kvm_clock_data>,
     #[cfg(all(
@@ -599,7 +600,16 @@ impl Vmm {
             reply_sender.send(false).unwrap();
             return;
         }
-        match self.vm.reclaim_memory(&self.guest_memory, guest_addr, len) {
+        // Replacing a part of a VM object wouldn't free its pages.
+        let Some(block_size) = self.ram_block_size else {
+            warn!("Not reclaiming guest memory that isn't mapped in blocks");
+            reply_sender.send(false).unwrap();
+            return;
+        };
+        match self
+            .vm
+            .reclaim_memory(&self.guest_memory, guest_addr, len, block_size)
+        {
             Ok(reclaimed) => reply_sender.send(reclaimed).unwrap(),
             Err(e) => {
                 // The guest's accesses to the hole would be emulated as MMIO and lose data.

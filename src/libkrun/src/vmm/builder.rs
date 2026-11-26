@@ -93,7 +93,7 @@ use kvm_bindings::KVM_MAX_CPUID_ENTRIES;
 use linux_loader::loader::{self, KernelLoader};
 use polly::event_manager::{Error as EventManagerError, EventManager};
 use utils::eventfd::EventFd;
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 use utils::worker_message::RECLAIM_BLOCK_SIZE;
 use utils::worker_message::WorkerMessage;
 use vm_memory::Bytes;
@@ -839,7 +839,10 @@ pub fn build_microvm(
     let gpu_shm_size: Option<usize> = None;
     let use_vhost_user = requirements.iter().any(|r| r.process_shareable_memory);
     #[cfg(target_os = "macos")]
-    let ram_in_blocks = requirements.iter().any(|r| r.replaces_guest_ram);
+    let ram_block_size = requirements
+        .iter()
+        .filter_map(|r| r.guest_ram_block_size)
+        .min();
 
     #[cfg(feature = "tdx")]
     let td_shim_parsed = match &vm_resources.tee_firmware_config {
@@ -877,7 +880,7 @@ pub fn build_microvm(
         use_vhost_user,
         &payload,
         #[cfg(target_os = "macos")]
-        ram_in_blocks,
+        ram_block_size,
         #[cfg(target_os = "linux")]
         vm_resources.transparent_huge_pages,
         #[cfg(feature = "tee")]
@@ -1471,7 +1474,7 @@ pub fn build_microvm(
         #[cfg(target_os = "macos")]
         paused_at: 0,
         #[cfg(target_os = "macos")]
-        ram_in_blocks: payload_config.ram_in_blocks,
+        ram_block_size: payload_config.ram_block_size,
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         paused_clock: None,
         #[cfg(all(
@@ -2079,34 +2082,36 @@ pub struct PayloadConfig {
     pub initrd_config: Option<InitrdConfig>,
     pub kernel_cmdline: Option<String>,
     pub pvh: bool,
-    /// Whether guest RAM is mapped in blocks, see [`map_guest_ram_in_blocks`].
+    /// The size of the blocks that guest RAM is mapped in, see [`map_guest_ram_in_blocks`], if
+    /// it is.
     #[cfg(target_os = "macos")]
-    pub ram_in_blocks: bool,
+    pub ram_block_size: Option<u64>,
 }
 
 /// Maps guest RAM in blocks with `map`, and returns whether it worked. If it didn't, the VM still
 /// has all of its RAM, and the balloon madvise()s the pages of free page reports instead of
-/// replacing them, see `Balloon::set_guest_ram_in_blocks()`.
+/// replacing them, see `Balloon::set_guest_ram_block_size()`.
 #[cfg(target_os = "macos")]
 fn map_ram_in_blocks(
     guest_mem: &GuestMemoryMmap,
     info: &ArchMemoryInfo,
-    map: impl FnOnce(&GuestMemoryMmap, Range<u64>) -> io::Result<()>,
+    block_size: u64,
+    map: impl FnOnce(&GuestMemoryMmap, Range<u64>, u64) -> io::Result<()>,
 ) -> bool {
     let ram = info.ram_start_addr..info.ram_last_addr;
-    match map(guest_mem, ram.clone()) {
+    match map(guest_mem, ram.clone(), block_size) {
         Ok(()) => {
             info!(
-                "guest RAM: mapped in {} blocks of {} MiB",
-                (ram.end - ram.start).div_ceil(RECLAIM_BLOCK_SIZE),
-                RECLAIM_BLOCK_SIZE >> 20
+                "guest RAM: mapped in {} blocks of {} KiB",
+                (ram.end - ram.start).div_ceil(block_size),
+                block_size >> 10
             );
             true
         }
         Err(e) => {
             warn!(
-                "guest RAM: couldn't map it in blocks of {} MiB: {e}",
-                RECLAIM_BLOCK_SIZE >> 20
+                "guest RAM: couldn't map it in blocks of {} KiB: {e}",
+                block_size >> 10
             );
             false
         }
@@ -2128,7 +2133,7 @@ pub fn create_guest_memory(
     gpu_shm_size: Option<usize>,
     use_vhost_user: bool,
     payload: &Payload,
-    #[cfg(target_os = "macos")] ram_in_blocks: bool,
+    #[cfg(target_os = "macos")] ram_block_size: Option<u64>,
     #[cfg(target_os = "linux")] transparent_huge_pages: bool,
     #[cfg(feature = "tee")] firmware_range: Option<(u64, usize)>,
 ) -> std::result::Result<
@@ -2300,8 +2305,14 @@ pub fn create_guest_memory(
 
     // Before anything is written to RAM, which this throws away.
     #[cfg(target_os = "macos")]
-    let ram_in_blocks =
-        ram_in_blocks && map_ram_in_blocks(&guest_mem, &arch_mem_info, map_guest_ram_in_blocks);
+    let ram_block_size = ram_block_size.filter(|&block_size| {
+        map_ram_in_blocks(
+            &guest_mem,
+            &arch_mem_info,
+            block_size,
+            map_guest_ram_in_blocks,
+        )
+    });
 
     let LoadedPayload {
         guest_mem,
@@ -2335,7 +2346,7 @@ pub fn create_guest_memory(
         kernel_cmdline: cmdline,
         pvh,
         #[cfg(target_os = "macos")]
-        ram_in_blocks,
+        ram_block_size,
     };
 
     arch_mem_info.guest_last_addr = shm_manager
@@ -2909,7 +2920,7 @@ pub mod tests {
             false,
             &Payload::Empty,
             #[cfg(target_os = "macos")]
-            false,
+            None,
             #[cfg(target_os = "linux")]
             false,
             #[cfg(feature = "tee")]
@@ -2928,7 +2939,9 @@ pub mod tests {
             Some(1),
             false,
             &Payload::Empty,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(target_os = "macos")]
+            None,
+            #[cfg(target_os = "linux")]
             false,
         )
         .unwrap();
@@ -3003,7 +3016,11 @@ pub mod tests {
     #[cfg(target_os = "macos")]
     fn test_create_guest_memory_maps_ram_in_blocks_only_when_asked() {
         const MIB: u64 = 1 << 20;
-        for (ram_in_blocks, entry_size) in [(true, RECLAIM_BLOCK_SIZE), (false, 64 * MIB)] {
+        for (ram_block_size, entry_size) in [
+            (Some(RECLAIM_BLOCK_SIZE), RECLAIM_BLOCK_SIZE),
+            (Some(MIB / 4), MIB / 4),
+            (None, 64 * MIB),
+        ] {
             let (guest_memory, info, _shm_manager, payload_config) = create_guest_memory(
                 64,
                 None,
@@ -3012,15 +3029,18 @@ pub mod tests {
                 None,
                 false,
                 &Payload::Empty,
-                ram_in_blocks,
+                ram_block_size,
             )
             .unwrap();
-            assert_eq!(payload_config.ram_in_blocks, ram_in_blocks);
+            assert_eq!(payload_config.ram_block_size, ram_block_size);
             assert_eq!(info.ram_last_addr - info.ram_start_addr, 64 * MIB);
             for addr in [info.ram_start_addr, info.ram_last_addr - 1] {
                 let host_addr = guest_memory.get_host_address(GuestAddress(addr)).unwrap();
                 let entry = crate::vmm::macos::vm_map::entry(host_addr as u64);
-                assert_eq!(entry.size, entry_size, "{ram_in_blocks}, guest {addr:#x}");
+                assert_eq!(
+                    entry.size, entry_size,
+                    "{ram_block_size:?}, guest {addr:#x}"
+                );
             }
         }
     }
@@ -3029,17 +3049,26 @@ pub mod tests {
     #[cfg(target_os = "macos")]
     fn test_ram_that_cant_be_mapped_in_blocks_is_reported() {
         let (guest_memory, info, _shm_manager, _payload_config) =
-            create_guest_memory(64, None, None, &[], None, false, &Payload::Empty, false).unwrap();
+            create_guest_memory(64, None, None, &[], None, false, &Payload::Empty, None).unwrap();
 
         let mut asked = None;
-        let in_blocks = map_ram_in_blocks(&guest_memory, &info, |_, ram| {
-            asked = Some(ram);
-            Err(io::Error::from_raw_os_error(libc::ENOMEM))
-        });
+        let in_blocks =
+            map_ram_in_blocks(&guest_memory, &info, RECLAIM_BLOCK_SIZE, |_, ram, size| {
+                asked = Some((ram, size));
+                Err(io::Error::from_raw_os_error(libc::ENOMEM))
+            });
         assert!(!in_blocks);
-        assert_eq!(asked, Some(info.ram_start_addr..info.ram_last_addr));
+        assert_eq!(
+            asked,
+            Some((info.ram_start_addr..info.ram_last_addr, RECLAIM_BLOCK_SIZE))
+        );
 
-        assert!(map_ram_in_blocks(&guest_memory, &info, |_, _| Ok(())));
+        assert!(map_ram_in_blocks(
+            &guest_memory,
+            &info,
+            RECLAIM_BLOCK_SIZE,
+            |_, _, _| Ok(())
+        ));
     }
 
     #[test]

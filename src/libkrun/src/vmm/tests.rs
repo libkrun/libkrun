@@ -86,7 +86,7 @@ fn check_terminal_responses(test_name: &str, control: VmCtl) {
         vm_ctl_rx,
         paused: resume,
         paused_at: unsafe { hvf::mach_absolute_time() },
-        ram_in_blocks: false,
+        ram_block_size: None,
     };
 
     match control {
