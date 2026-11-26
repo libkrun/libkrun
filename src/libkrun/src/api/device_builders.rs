@@ -1482,8 +1482,9 @@ impl BalloonDevice {
     /// memory instead, which does release them. This costs a few system calls per report, and
     /// the guest's next access to each page faults it in again. It also has the VMM map guest
     /// RAM in blocks, one map entry each, and replace whole blocks only. The blocks are 2 MiB
-    /// unless [`BalloonDevice::set_reclaim_block_size`] says otherwise. If it can't
-    /// map RAM like that, the VM starts anyway and uses [`FreePageReportingMode::Default`].
+    /// unless [`BalloonDevice::set_reclaim_block_size`] says otherwise, and the VMM has a Linux
+    /// guest report blocks of that size, see there. If it can't map RAM like that, the VM
+    /// starts anyway and uses [`FreePageReportingMode::Default`].
     /// Other platforms don't implement [`FreePageReportingMode::Replace`], and use
     /// [`FreePageReportingMode::Default`] instead.
     pub fn set_free_page_reporting_mode(&mut self, mode: FreePageReportingMode) {
@@ -1502,10 +1503,13 @@ impl BalloonDevice {
     ///
     /// The VMM only gives back the reports that are made of whole blocks, so the memory that
     /// the guest has free in smaller pieces stays with the VM. A smaller block gives more of it
-    /// back, at the cost of one map entry per block, and of more reports. The guest has to
-    /// report blocks of this size too: Linux reports 2 MiB blocks unless
-    /// `page_reporting.page_reporting_order` on its command line says otherwise, which counts
-    /// in guest pages (`4` is 64 KiB with 4 KiB pages).
+    /// back, at the cost of one map entry per block, and of more reports.
+    ///
+    /// A Linux guest reports blocks of 2 MiB or more unless its command line says otherwise, so
+    /// the VMM adds `page_reporting.page_reporting_order` to the command line, after what the
+    /// embedder set, with the order of the blocks that it mapped RAM in. The order counts in
+    /// guest pages, which the VMM takes to be 4 KiB; a guest with larger pages reports larger
+    /// blocks, which the VMM gives back too.
     ///
     /// Other platforms give back reports of any size, and ignore this.
     pub fn set_reclaim_block_size(&mut self, block_size: u64) -> Result<(), ConfigurationError> {

@@ -904,6 +904,13 @@ pub fn build_microvm(
         kernel_cmdline.insert_str(cmdline.as_str()).unwrap();
     }
 
+    // After what the embedder set, so that the guest reports blocks of the size that its RAM is
+    // really mapped in.
+    #[cfg(target_os = "macos")]
+    if let Some(block_size) = payload_config.ram_block_size {
+        kernel_cmdline.insert_str(free_page_report_param(block_size, GUEST_PAGE_SIZE))?;
+    }
+
     if let Some(kernel_console) = &vm_resources.kernel_console {
         let cmdline = kernel_cmdline.as_str();
         let console_start_idx = cmdline.find("console=").unwrap();
@@ -2077,6 +2084,21 @@ pub fn load_payload(
     }
 }
 
+/// The page size that the guest is taken to have, which is the smallest one that Linux has. A
+/// guest with larger pages reports larger blocks, and those are whole blocks of RAM too.
+#[cfg(target_os = "macos")]
+const GUEST_PAGE_SIZE: u64 = 4096;
+
+/// The kernel parameter that has a Linux guest report its free pages in blocks of `block_size`,
+/// the size of the blocks that its RAM is mapped in: the VMM only gives back the reports that
+/// are made of whole blocks, and Linux reports blocks of 2 MiB or more by default. The order
+/// counts in guest pages.
+#[cfg(target_os = "macos")]
+fn free_page_report_param(block_size: u64, guest_page_size: u64) -> String {
+    let order = (block_size / guest_page_size).max(1).ilog2();
+    format!("page_reporting.page_reporting_order={order}")
+}
+
 pub struct PayloadConfig {
     pub entry_addr: GuestAddress,
     pub initrd_config: Option<InitrdConfig>,
@@ -2892,6 +2914,28 @@ pub mod tests {
 
     use super::*;
     use crate::vmm::vmm_config::kernel_bundle::KernelBundle;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_free_page_report_param_is_the_order_of_a_block_in_guest_pages() {
+        for (block_size, guest_page_size, param) in [
+            (64 << 10, 4 << 10, "page_reporting.page_reporting_order=4"),
+            (2 << 20, 4 << 10, "page_reporting.page_reporting_order=9"),
+            (16 << 10, 4 << 10, "page_reporting.page_reporting_order=2"),
+            (64 << 10, 16 << 10, "page_reporting.page_reporting_order=2"),
+        ] {
+            assert_eq!(free_page_report_param(block_size, guest_page_size), param);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_free_page_report_param_of_a_block_smaller_than_a_guest_page_is_one_page() {
+        assert_eq!(
+            free_page_report_param(16 << 10, 64 << 10),
+            "page_reporting.page_reporting_order=0"
+        );
+    }
 
     #[allow(unused)]
     fn default_guest_memory(
