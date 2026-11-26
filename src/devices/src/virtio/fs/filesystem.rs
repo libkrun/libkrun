@@ -155,7 +155,7 @@ pub trait ZeroCopyReader {
     fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize>;
 
     /// Like `read_to`, but appends to the end of `f`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn append_to(&mut self, f: &File, count: usize) -> io::Result<usize>;
 
     /// Copies exactly `count` bytes of data from `self` into `f` at offset `off`. `off + count`
@@ -222,7 +222,7 @@ impl<R: ZeroCopyReader> ZeroCopyReader for &mut R {
     fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
         (**self).read_to(f, count, off)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn append_to(&mut self, f: &File, count: usize) -> io::Result<usize> {
         (**self).append_to(f, count)
     }

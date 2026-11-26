@@ -71,17 +71,6 @@ pub enum ShouldRun {
     No(&'static str),
 }
 
-impl ShouldRun {
-    /// Returns Yes unless on macOS, in which case returns No with the given reason.
-    pub fn yes_unless_macos(reason: &'static str) -> Self {
-        if cfg!(target_os = "macos") {
-            ShouldRun::No(reason)
-        } else {
-            ShouldRun::Yes
-        }
-    }
-}
-
 pub fn test_cases() -> Vec<TestCase> {
     // Register your test here:
     vec![
