@@ -908,7 +908,10 @@ pub fn build_microvm(
     // really mapped in.
     #[cfg(target_os = "macos")]
     if let Some(block_size) = payload_config.ram_block_size {
-        kernel_cmdline.insert_str(free_page_report_param(block_size, GUEST_PAGE_SIZE))?;
+        kernel_cmdline.insert_str(free_page_report_param(
+            block_size,
+            payload_config.guest_page_size,
+        ))?;
     }
 
     if let Some(kernel_console) = &vm_resources.kernel_console {
@@ -2084,10 +2087,41 @@ pub fn load_payload(
     }
 }
 
-/// The page size that the guest is taken to have, which is the smallest one that Linux has. A
-/// guest with larger pages reports larger blocks, and those are whole blocks of RAM too.
+/// The page size that a guest is taken to have when its kernel doesn't say, which is the
+/// smallest one that Linux has. A guest with larger pages reports larger blocks, and those are
+/// whole blocks of RAM too.
 #[cfg(target_os = "macos")]
-const GUEST_PAGE_SIZE: u64 = 4096;
+const SMALLEST_GUEST_PAGE_SIZE: u64 = 4096;
+
+/// The page size that an arm64 Linux kernel was built for, from the header of its Image, see
+/// Documentation/arch/arm64/booting.rst. `None` if `image` isn't such a kernel, or if its
+/// header doesn't say.
+#[cfg(target_os = "macos")]
+fn arm64_image_page_size(image: &[u8]) -> Option<u64> {
+    const FLAGS: std::ops::Range<usize> = 24..32;
+    const MAGIC: std::ops::Range<usize> = 56..60;
+    if image.get(MAGIC)? != b"ARM\x64" {
+        return None;
+    }
+    let flags = u64::from_le_bytes(image.get(FLAGS)?.try_into().ok()?);
+    match (flags >> 1) & 0b11 {
+        1 => Some(4 << 10),
+        2 => Some(16 << 10),
+        3 => Some(64 << 10),
+        _ => None,
+    }
+}
+
+/// The page size of the guest whose kernel is loaded at `kernel_addr`.
+#[cfg(target_os = "macos")]
+fn guest_page_size(guest_mem: &GuestMemoryMmap, kernel_addr: GuestAddress) -> u64 {
+    let mut header = [0u8; 64];
+    guest_mem
+        .read_slice(&mut header, kernel_addr)
+        .ok()
+        .and_then(|()| arm64_image_page_size(&header))
+        .unwrap_or(SMALLEST_GUEST_PAGE_SIZE)
+}
 
 /// The kernel parameter that has a Linux guest report its free pages in blocks of `block_size`,
 /// the size of the blocks that its RAM is mapped in: the VMM only gives back the reports that
@@ -2108,6 +2142,9 @@ pub struct PayloadConfig {
     /// it is.
     #[cfg(target_os = "macos")]
     pub ram_block_size: Option<u64>,
+    /// The page size of the guest, see [`guest_page_size`].
+    #[cfg(target_os = "macos")]
+    pub guest_page_size: u64,
 }
 
 /// Maps guest RAM in blocks with `map`, and returns whether it worked. If it didn't, the VM still
@@ -2369,6 +2406,8 @@ pub fn create_guest_memory(
         pvh,
         #[cfg(target_os = "macos")]
         ram_block_size,
+        #[cfg(target_os = "macos")]
+        guest_page_size: guest_page_size(&guest_mem, entry_addr),
     };
 
     arch_mem_info.guest_last_addr = shm_manager
@@ -2926,6 +2965,45 @@ pub mod tests {
         ] {
             assert_eq!(free_page_report_param(block_size, guest_page_size), param);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn arm64_image(flags: u64, magic: &[u8; 4]) -> [u8; 64] {
+        let mut image = [0u8; 64];
+        image[24..32].copy_from_slice(&flags.to_le_bytes());
+        image[56..60].copy_from_slice(magic);
+        image
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_arm64_image_page_size_is_the_one_in_the_flags_of_the_header() {
+        // Bit 0 is the endianness, bit 3 the placement: neither changes the page size.
+        for (flags, page_size) in [
+            (0b0010, 4 << 10),
+            (0b0100, 16 << 10),
+            (0b0110, 64 << 10),
+            (0b1011, 4 << 10),
+        ] {
+            assert_eq!(
+                arm64_image_page_size(&arm64_image(flags, b"ARM\x64")),
+                Some(page_size)
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_arm64_image_page_size_is_unknown_for_what_does_not_say() {
+        assert_eq!(
+            arm64_image_page_size(&arm64_image(0b1001, b"ARM\x64")),
+            None
+        );
+        assert_eq!(
+            arm64_image_page_size(&arm64_image(0b0100, b"\x7fELF")),
+            None
+        );
+        assert_eq!(arm64_image_page_size(&[0u8; 59]), None);
     }
 
     #[cfg(target_os = "macos")]

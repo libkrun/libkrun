@@ -1013,8 +1013,9 @@ typedef void (*krun_balloon_device_set_free_page_reporting_mode_fn)(KrunBalloonD
  * A Linux guest reports blocks of 2 MiB or more unless its command line says otherwise, so
  * the VMM adds `page_reporting.page_reporting_order` to the command line, after what the
  * embedder set, with the order of the blocks that it mapped RAM in. The order counts in
- * guest pages, which the VMM takes to be 4 KiB; a guest with larger pages reports larger
- * blocks, which the VMM gives back too.
+ * guest pages: the VMM reads their size from the header of an arm64 kernel Image, and takes
+ * it to be 4 KiB if the kernel doesn't say. A guest whose pages are larger than that
+ * reports larger blocks, which the VMM gives back too.
  *
  * Other platforms give back reports of any size, and ignore this.
  */
