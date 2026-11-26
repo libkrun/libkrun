@@ -32,6 +32,8 @@ pub(super) struct FreePageReclaim {
     /// The size of the blocks that the VMM replaces: only reports made of whole blocks are
     /// reclaimed.
     block_size: u64,
+    /// Whether the guest reported a piece smaller than a block, which the device says once.
+    saw_report_smaller_than_block: bool,
     reclaimer: Option<Reclaimer>,
 }
 
@@ -40,6 +42,7 @@ impl Default for FreePageReclaim {
         Self {
             mode: FreePageReportingMode::default(),
             block_size: RECLAIM_BLOCK_SIZE,
+            saw_report_smaller_than_block: false,
             reclaimer: None,
         }
     }
@@ -98,6 +101,7 @@ impl FreePageReclaim {
         // madvise()d, one that is reclaimed would end up unaligned and only be madvise()d too.
         let (reclaimed, madvised): (Vec<_>, Vec<_>) =
             ranges.into_iter().partition(|range| self.reclaims(range));
+        self.note_reports_smaller_than_block(&madvised);
         for range in coalesce(mem, madvised) {
             discard(&range);
         }
@@ -106,6 +110,28 @@ impl FreePageReclaim {
             .map(|range| range.guest_addr.0..range.guest_end().0)
             .collect();
         self.submit(head, reclaim_ranges)
+    }
+
+    /// Says once that the guest reports pieces smaller than a block, because then the host gets
+    /// little or nothing back, and nothing else shows why: the guest was told another size than
+    /// the one that its RAM is mapped in, on its command line or while it runs.
+    fn note_reports_smaller_than_block(&mut self, madvised: &[FreeRange]) {
+        if self.reclaimer.is_none() || self.saw_report_smaller_than_block {
+            return;
+        }
+        let Some(small) = madvised
+            .iter()
+            .find(|range| range.len != 0 && (range.len as u64) < self.block_size)
+        else {
+            return;
+        };
+        self.saw_report_smaller_than_block = true;
+        warn!(
+            "balloon: the guest reports free memory in pieces of {} bytes, but guest RAM is \
+             mapped in blocks of {} bytes, and only whole blocks are given back to the host; \
+             check page_reporting.page_reporting_order in the guest",
+            small.len, self.block_size
+        );
     }
 
     /// Has the VMM reclaim the ranges of the report `head`. Returns false if there are none, in
@@ -548,6 +574,33 @@ mod tests {
         };
         assert_eq!((guest_addr, len), (0x41_0000, 64 << 10));
         reply_sender.send(true).unwrap();
+    }
+
+    #[test]
+    fn test_a_report_smaller_than_a_block_is_noted() {
+        let mem = guest_memory();
+        let mut dev = TestDevice::new(&mem, Some(FreePageReportingMode::Replace));
+        dev.report(&[(0x40_0000, 1 << 20)]);
+        assert!(dev.balloon.process_frq());
+        assert!(dev.balloon.reclaim.saw_report_smaller_than_block);
+    }
+
+    #[test]
+    fn test_reports_of_whole_or_unaligned_blocks_are_not_noted_as_small() {
+        let mem = guest_memory();
+        let mut dev = TestDevice::new(&mem, Some(FreePageReportingMode::Replace));
+        dev.report(&[(0x40_0000, 2 << 20), (0x80_1000, 2 << 20)]);
+        dev.balloon.process_frq();
+        assert!(!dev.balloon.reclaim.saw_report_smaller_than_block);
+    }
+
+    #[test]
+    fn test_a_small_report_is_not_noted_when_nothing_is_replaced() {
+        let mem = guest_memory();
+        let mut dev = TestDevice::new(&mem, Some(FreePageReportingMode::Default));
+        dev.report(&[(0x40_0000, 1 << 20)]);
+        dev.balloon.process_frq();
+        assert!(!dev.balloon.reclaim.saw_report_smaller_than_block);
     }
 
     #[test]
