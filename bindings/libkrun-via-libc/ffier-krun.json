@@ -3261,7 +3261,8 @@
             " An empty mask selects Rutabaga's CPU-backed 2D backend.",
             " `CROSS_DOMAIN` can be used alone or with either renderer.",
             " Unknown bits or capsets from both renderers return `InvalidParam`.",
-            " Gfxstream capsets require `gpu-gfxstream` and otherwise return `FeatureDisabled`."
+            " Virglrenderer capsets require `gpu-virglrenderer`. Gfxstream capsets require",
+            " `gpu-gfxstream`. Requesting a renderer missing from the build returns `FeatureDisabled`."
           ],
           "receiver": "none",
           "params": [

@@ -69,7 +69,7 @@ static void print_help(char *const name)
         "              --passt-socket=PATH   Instead of starting passt, connect to passt socket at PATH\n"
         "        -g    --gpu                 Add a virtio-gpu device with virgl 3D acceleration and no\n"
         "                                     display backend (headless GPU acceleration; requires\n"
-        "                                     libkrun built with GPU=1)\n"
+        "                                     libkrun built with VIRGLRENDERER=1)\n"
         "              --vhost-user-rng=PATH Use vhost-user RNG backend at socket PATH\n"
         "              --vhost-user-rtc=PATH Use vhost-user RTC backend at socket PATH\n"
         "              --vhost-user-input=PATH Use vhost-user input backend at socket PATH\n"
