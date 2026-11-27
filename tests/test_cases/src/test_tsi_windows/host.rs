@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::io::{AsHandle, AsRawSocket, FromRawSocket, OwnedSocket};
-use std::ptr::{from_ref, null_mut};
+use std::ptr::from_ref;
 use std::thread;
 use std::time::Duration;
 
@@ -11,15 +11,16 @@ use anyhow::{Context, bail};
 
 use super::{GUEST_OK, TestTsiWindows, VSOCK_PORT};
 use crate::common::{build_init_config, guest_agent_path};
+use crate::unix_net::UnixListener;
 use crate::{Test, TestOutcome, TestSetup};
 use krun::{
     ConsoleDevice, FsDevice, FsOverlay, MmioDeviceManager, Payload, TermSize, TsiFlags, VmmBuilder,
     VsockDevice,
 };
 use windows_sys::Win32::Networking::WinSock::{
-    AF_INET, AF_INET6, AF_UNIX, IN_ADDR, IN_ADDR_0, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET,
-    SOCK_STREAM, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_UN, SOCKET, SOCKET_ERROR, WSADATA,
-    WSAGetLastError, WSAStartup, accept, bind, listen, socket,
+    AF_INET, AF_INET6, IN_ADDR, IN_ADDR_0, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET, SOCK_STREAM,
+    SOCKADDR_IN, SOCKADDR_IN6, SOCKET, SOCKET_ERROR, WSADATA, WSAGetLastError, WSAStartup, bind,
+    socket,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -181,36 +182,21 @@ fn run_inet(setup: &TestSetup, ip: IpAddr, mapped: bool) -> anyhow::Result<()> {
 
 fn run_vsock(setup: &TestSetup) -> anyhow::Result<()> {
     let path = env::current_dir()?.join(&setup.tmp_dir).join("peer.sock");
-    let path = path
-        .to_str()
-        .context("Windows AF_UNIX test path must be UTF-8")?;
-    let mut address = SOCKADDR_UN {
-        sun_family: AF_UNIX,
-        ..Default::default()
-    };
-    assert!(
-        path.len() < address.sun_path.len(),
-        "AF_UNIX test path is too long: {path}"
-    );
-    for (slot, byte) in address.sun_path.iter_mut().zip(path.bytes()) {
-        *slot = byte as i8;
-    }
-    let listener = bind_stream(AF_UNIX, &address).expect("bind Windows AF_UNIX listener");
-    assert_ne!(
-        unsafe { listen(listener.as_raw_socket() as SOCKET, 1) },
-        SOCKET_ERROR
-    );
+    let listener = UnixListener::bind(&path).context("bind the AF_UNIX test listener")?;
     thread::spawn(move || {
-        let accepted =
-            unsafe { accept(listener.as_raw_socket() as SOCKET, null_mut(), null_mut()) };
-        let mut stream = TcpStream::from(owned(accepted).expect("accept Windows AF_UNIX stream"));
-        tcp_timeouts(&stream);
+        let (mut stream, _) = listener.accept().expect("accept the AF_UNIX test stream");
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(TIMEOUT)).unwrap();
         read_token(&mut stream, b"ping");
         stream.write_all(b"pong").unwrap();
         read_token(&mut stream, b"done");
     });
     let mut vsock = VsockDevice::new(3, TsiFlags::empty()).unwrap();
-    vsock.add_unix_port(VSOCK_PORT, path, false);
+    vsock.add_unix_port(
+        VSOCK_PORT,
+        path.to_str().context("UTF-8 AF_UNIX test path")?,
+        false,
+    );
     run_vm(setup, &[], vsock)
 }
 

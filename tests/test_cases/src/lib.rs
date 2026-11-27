@@ -33,14 +33,26 @@ mod test_virtio_blk_irq;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use test_virtio_blk_irq::TestVirtioBlkIrq;
 
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 mod test_vsock_guest_connect;
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 use test_vsock_guest_connect::TestVsockGuestConnect;
 
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 mod test_vsock_guest_reconnect;
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 use test_vsock_guest_reconnect::TestVsockGuestReconnect;
 
 #[cfg(target_os = "linux")]
@@ -48,14 +60,26 @@ mod test_vsock_host_close;
 #[cfg(target_os = "linux")]
 use test_vsock_host_close::TestVsockHostClose;
 
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 mod test_vsock_host_connect_refused;
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 use test_vsock_host_connect_refused::TestVsockHostConnectRefused;
 
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 mod test_vsock_guest_connect_refused;
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 use test_vsock_guest_connect_refused::TestVsockGuestConnectRefused;
 
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
@@ -73,9 +97,15 @@ mod test_virtiofs_host_changes;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_host_changes::TestVirtiofsHostChanges;
 
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 mod test_vsock_unix_half_close;
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
 use test_vsock_unix_half_close::TestVsockUnixHalfClose;
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
@@ -269,6 +299,22 @@ fn portable_test_cases() -> Vec<TestCase> {
         ),
         TestCase::new("tsi-tcp-half-close", Box::new(TestTsiTcpHalfClose)),
         TestCase::new("augmentfs", Box::new(TestAugmentFs)),
+        #[cfg(any(feature = "host", target_os = "linux", windows))]
+        TestCase::new("vsock-guest-connect", Box::new(TestVsockGuestConnect)),
+        #[cfg(any(feature = "host", target_os = "linux", windows))]
+        TestCase::new("vsock-guest-reconnect", Box::new(TestVsockGuestReconnect)),
+        #[cfg(any(feature = "host", target_os = "linux", windows))]
+        TestCase::new(
+            "vsock-host-connect-refused",
+            Box::new(TestVsockHostConnectRefused),
+        ),
+        #[cfg(any(feature = "host", target_os = "linux", windows))]
+        TestCase::new(
+            "vsock-guest-connect-refused",
+            Box::new(TestVsockGuestConnectRefused),
+        ),
+        #[cfg(any(feature = "host", target_os = "linux", windows))]
+        TestCase::new("vsock-unix-half-close", Box::new(TestVsockUnixHalfClose)),
     ]
 }
 
@@ -323,22 +369,8 @@ fn unix_test_cases() -> Vec<TestCase> {
             "virtio-blk-irq-no-acpi",
             Box::new(TestVirtioBlkIrq { acpi: false }),
         ),
-        #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new("vsock-guest-connect", Box::new(TestVsockGuestConnect)),
-        #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new("vsock-guest-reconnect", Box::new(TestVsockGuestReconnect)),
         #[cfg(target_os = "linux")]
         TestCase::new("vsock-host-close", Box::new(TestVsockHostClose)),
-        #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new(
-            "vsock-host-connect-refused",
-            Box::new(TestVsockHostConnectRefused),
-        ),
-        #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new(
-            "vsock-guest-connect-refused",
-            Box::new(TestVsockGuestConnectRefused),
-        ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new(
             "vsock-guest-connect-emfile",
@@ -346,8 +378,6 @@ fn unix_test_cases() -> Vec<TestCase> {
         ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("init-control", Box::new(TestInitControl)),
-        #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new("vsock-unix-half-close", Box::new(TestVsockUnixHalfClose)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new(
             "tsi-control-wire",
@@ -732,6 +762,11 @@ pub mod common_freebsd;
 pub mod rootfs;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod tcp_tester;
+#[cfg(any(
+    all(unix, any(feature = "host", target_os = "linux")),
+    all(windows, feature = "static-linking")
+))]
+mod unix_net;
 
 #[cfg(feature = "guest")]
 pub mod freebsd_network;
