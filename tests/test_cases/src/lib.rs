@@ -8,9 +8,9 @@ extern crate krun_init_blob as krun_init;
 #[cfg(feature = "dynamic-linking")]
 extern crate krun_init_cdylib as krun_init;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_vm_config;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_vm_config::TestVmConfig;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -23,9 +23,9 @@ mod test_vm_pause;
 #[cfg(all(unix, any(feature = "guest", target_os = "macos", target_os = "linux")))]
 use test_vm_pause::TestVmPause;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_acpi_smp;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_acpi_smp::TestAcpiSmp;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -78,19 +78,19 @@ mod test_vsock_unix_half_close;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_vsock_unix_half_close::TestVsockUnixHalfClose;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_tsi_tcp_guest_connect;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_tsi_tcp_guest_connect::TestTsiTcpGuestConnect;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_tsi_tcp_guest_listen;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_tsi_tcp_guest_listen::TestTsiTcpGuestListen;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_tsi_tcp_half_close;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_tsi_tcp_half_close::TestTsiTcpHalfClose;
 
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
@@ -138,9 +138,9 @@ mod test_virtiofs_root_ro;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_root_ro::TestVirtiofsRootRo;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_augmentfs;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_augmentfs::TestAugmentFs;
 
 #[cfg(unix)]
@@ -226,6 +226,8 @@ mod test_tsi_windows;
 
 pub fn test_cases() -> Vec<TestCase> {
     let mut cases = Vec::new();
+    #[cfg(any(unix, all(windows, feature = "static-linking")))]
+    cases.extend(portable_test_cases());
     #[cfg(unix)]
     cases.extend(unix_test_cases());
     #[cfg(all(
@@ -237,6 +239,37 @@ pub fn test_cases() -> Vec<TestCase> {
     ))]
     cases.extend(test_tsi_windows::cases());
     cases
+}
+
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
+fn portable_test_cases() -> Vec<TestCase> {
+    vec![
+        TestCase::new(
+            "configure-vm-1cpu-256MiB",
+            Box::new(TestVmConfig {
+                num_cpus: 1,
+                ram_mib: 256,
+            }),
+        ),
+        TestCase::new(
+            "configure-vm-2cpu-1GiB",
+            Box::new(TestVmConfig {
+                num_cpus: 2,
+                ram_mib: 1024,
+            }),
+        ),
+        TestCase::new("acpi-smp-4cpu", Box::new(TestAcpiSmp { num_cpus: 4 })),
+        TestCase::new(
+            "tsi-tcp-guest-connect",
+            Box::new(TestTsiTcpGuestConnect::new()),
+        ),
+        TestCase::new(
+            "tsi-tcp-guest-listen",
+            Box::new(TestTsiTcpGuestListen::new()),
+        ),
+        TestCase::new("tsi-tcp-half-close", Box::new(TestTsiTcpHalfClose)),
+        TestCase::new("augmentfs", Box::new(TestAugmentFs)),
+    ]
 }
 
 #[cfg(unix)]
@@ -259,20 +292,6 @@ fn unix_test_cases() -> Vec<TestCase> {
     }
 
     vec![
-        TestCase::new(
-            "configure-vm-1cpu-256MiB",
-            Box::new(TestVmConfig {
-                num_cpus: 1,
-                ram_mib: 256,
-            }),
-        ),
-        TestCase::new(
-            "configure-vm-2cpu-1GiB",
-            Box::new(TestVmConfig {
-                num_cpus: 2,
-                ram_mib: 1024,
-            }),
-        ),
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         TestCase::new(
             "cpu-invariant-tsc-default",
@@ -294,7 +313,6 @@ fn unix_test_cases() -> Vec<TestCase> {
         ),
         #[cfg(any(feature = "guest", target_os = "macos", target_os = "linux"))]
         TestCase::new("vm-pause", Box::new(TestVmPause)),
-        TestCase::new("acpi-smp-4cpu", Box::new(TestAcpiSmp { num_cpus: 4 })),
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         TestCase::new(
             "virtio-blk-irq-acpi",
@@ -330,15 +348,6 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new("init-control", Box::new(TestInitControl)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("vsock-unix-half-close", Box::new(TestVsockUnixHalfClose)),
-        TestCase::new(
-            "tsi-tcp-guest-connect",
-            Box::new(TestTsiTcpGuestConnect::new()),
-        ),
-        TestCase::new(
-            "tsi-tcp-guest-listen",
-            Box::new(TestTsiTcpGuestListen::new()),
-        ),
-        TestCase::new("tsi-tcp-half-close", Box::new(TestTsiTcpHalfClose)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new(
             "tsi-control-wire",
@@ -620,7 +629,6 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new("console-term-size", Box::new(TestConsoleTermSize)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-root-ro", Box::new(TestVirtiofsRootRo)),
-        TestCase::new("augmentfs", Box::new(TestAugmentFs)),
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
@@ -722,7 +730,7 @@ pub mod common_freebsd;
 
 #[cfg(feature = "host")]
 pub mod rootfs;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod tcp_tester;
 
 #[cfg(feature = "guest")]
