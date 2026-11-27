@@ -390,6 +390,21 @@ fn run_tests(
         anyhow::bail!("No tests matched: {test_case}");
     }
 
+    // Any exit status means the binary ran; only a spawn error means it is
+    // missing. mke2fs builds exist that reject --version, so its exit code
+    // cannot be used as the probe.
+    if Command::new("mke2fs")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err()
+    {
+        eprintln!(
+            "WARNING: mke2fs not found in PATH; the root-disk-remount test will fail \
+             (install e2fsprogs, e.g. brew install e2fsprogs)."
+        );
+    }
+
     let max_name_len = tests_to_run.iter().map(|t| t.name.len()).max().unwrap_or(0);
 
     for tc in &tests_to_run {
