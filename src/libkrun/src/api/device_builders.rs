@@ -2138,17 +2138,19 @@ impl GpuDevice {
     /// An empty mask selects Rutabaga's CPU-backed 2D backend.
     /// `CROSS_DOMAIN` can be used alone or with either renderer.
     /// Unknown bits or capsets from both renderers return `InvalidParam`.
-    /// Gfxstream capsets require `gpu-gfxstream` and otherwise return `FeatureDisabled`.
+    /// Virglrenderer capsets require `gpu-virglrenderer`. Gfxstream capsets require
+    /// `gpu-gfxstream`. Requesting a renderer missing from the build returns `FeatureDisabled`.
     pub fn new(capsets: GpuCapset) -> Result<Self, VmmError> {
         let virglrenderer = GpuCapset::VIRGL | GpuCapset::VENUS | GpuCapset::DRM;
         let gfxstream = GpuCapset::GFXSTREAM_VULKAN | GpuCapset::GFXSTREAM_GLES;
+        let has_virglrenderer = capsets.intersects(virglrenderer);
         let has_gfxstream = capsets.intersects(gfxstream);
-        if !GpuCapset::all().contains(capsets)
-            || (has_gfxstream && capsets.intersects(virglrenderer))
-        {
+        if !GpuCapset::all().contains(capsets) || (has_gfxstream && has_virglrenderer) {
             return Err(VmmError::InvalidParam());
         }
-        if has_gfxstream && !cfg!(feature = "gpu-gfxstream") {
+        if (has_virglrenderer && !cfg!(feature = "gpu-virglrenderer"))
+            || (has_gfxstream && !cfg!(feature = "gpu-gfxstream"))
+        {
             return Err(VmmError::FeatureDisabled());
         }
 
