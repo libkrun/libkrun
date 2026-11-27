@@ -37,6 +37,7 @@ use windows_sys::Win32::Networking::WinSock::FD_CONNECT;
 use windows_sys::Win32::Networking::WinSock::FD_CONNECT_BIT;
 use windows_sys::Win32::Networking::WinSock::FD_READ;
 use windows_sys::Win32::Networking::WinSock::FD_WRITE;
+use windows_sys::Win32::Networking::WinSock::WSASetEvent;
 
 use bitflags::bitflags;
 
@@ -52,8 +53,8 @@ use windows_sys::Win32::System::IO::{
 
 use windows_sys::Win32::Networking::WinSock::SOCKET;
 use windows_sys::Win32::Networking::WinSock::{
-    SOCKET_ERROR, WSACleanup, WSACloseEvent, WSACreateEvent, WSADATA, WSAEnumNetworkEvents,
-    WSAEventSelect, WSANETWORKEVENTS, WSAStartup,
+    MSG_PEEK, SOCKET_ERROR, WSACleanup, WSACloseEvent, WSACreateEvent, WSADATA,
+    WSAEnumNetworkEvents, WSAEventSelect, WSANETWORKEVENTS, WSAStartup, recv,
 };
 use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 
@@ -256,7 +257,8 @@ fn associate_wcp(
 fn calculate_net_events(events: EventSet) -> i32 {
     let mut net_events = 0;
     if events.contains(EventSet::IN) {
-        net_events |= FD_READ | FD_ACCEPT;
+        // Winsock reports peer shutdown via FD_CLOSE instead of FD_READ.
+        net_events |= FD_READ | FD_ACCEPT | FD_CLOSE;
     }
     if events.contains(EventSet::OUT) {
         net_events |= FD_WRITE;
@@ -269,13 +271,33 @@ fn calculate_net_events(events: EventSet) -> i32 {
     }
     net_events as i32
 }
+/// WSAEventSelect only reports network events occurring after the call, so a
+/// condition that is already true -- data already sitting in the receive
+/// buffer, recorded and consumed with an earlier event -- is never signaled
+/// again. Linux epoll re-evaluates readiness on every registration, so probe
+/// the socket to re-arm FD_READ for data that is still pending.
+fn probe_socket_readability(socket: SOCKET) -> i32 {
+    let mut byte = [0u8; 1];
+    // Errors (e.g. WSAEWOULDBLOCK when nothing is pending) leave the network
+    // event recording untouched.
+    unsafe { recv(socket, byte.as_mut_ptr().cast(), 1, MSG_PEEK) }
+}
+
+fn rearm_socket_readability(socket: SOCKET, event: isize, interests: EventSet) {
+    // If EOF arrived while reads were disabled, Winsock may have no FD_CLOSE to report.
+    if interests.contains(EventSet::IN) && probe_socket_readability(socket) == 0 {
+        unsafe { WSASetEvent(event) };
+    }
+}
+
 fn parse_net_events(
     net_ev: &WSANETWORKEVENTS,
     interests: EventSet,
     data: u64,
+    readable_eof: bool,
 ) -> Option<EpollEvent> {
     let mut actual = EventSet::empty();
-    if net_ev.lNetworkEvents & (FD_READ as i32 | FD_ACCEPT as i32) != 0 {
+    if readable_eof || net_ev.lNetworkEvents & (FD_READ as i32 | FD_ACCEPT as i32) != 0 {
         actual |= EventSet::IN;
     }
     if net_ev.lNetworkEvents & FD_WRITE as i32 != 0 {
@@ -285,7 +307,7 @@ fn parse_net_events(
         actual |= EventSet::CONNECT;
     }
     if net_ev.lNetworkEvents & FD_CLOSE as i32 != 0 {
-        actual |= EventSet::HANG_UP | EventSet::READ_HANG_UP;
+        actual |= EventSet::IN | EventSet::HANG_UP | EventSet::READ_HANG_UP;
     }
 
     let ready = actual & interests;
@@ -417,6 +439,7 @@ impl Epoll {
                             }
                             return Err(err);
                         }
+                        rearm_socket_readability(socket, wsa_event, event.event_set());
                         (wsa_event as HANDLE, Some(socket))
                     }
                 };
@@ -472,6 +495,7 @@ impl Epoll {
                     {
                         return Err(io::Error::last_os_error());
                     }
+                    rearm_socket_readability(socket, watch.fd as isize, event.event_set());
                 }
 
                 unsafe {
@@ -600,7 +624,10 @@ impl Epoll {
                     );
                     None
                 } else {
-                    parse_net_events(&net_ev, event_set, data)
+                    let readable_eof = event_set.contains(EventSet::IN)
+                        && net_ev.lNetworkEvents & (FD_READ | FD_ACCEPT | FD_CLOSE) as i32 == 0
+                        && probe_socket_readability(socket) == 0;
+                    parse_net_events(&net_ev, event_set, data, readable_eof)
                 }
             } else {
                 // The WCP is one-shot: once it fires, re-arming it while the
@@ -718,19 +745,30 @@ mod tests {
             ..Default::default()
         };
         net.iErrorCode[FD_CONNECT_BIT as usize] = WSAETIMEDOUT;
-        assert!(parse_net_events(&net, EventSet::CONNECT, 42).is_none());
-        let ready = parse_net_events(&net, EventSet::OUT, 42).unwrap();
+        assert!(parse_net_events(&net, EventSet::CONNECT, 42, false).is_none());
+        let ready = parse_net_events(&net, EventSet::OUT, 42, false).unwrap();
         assert_eq!(ready.connect_error(), None);
 
         net.lNetworkEvents |= FD_CONNECT as i32;
-        let ready = parse_net_events(&net, EventSet::OUT | EventSet::CONNECT, 42).unwrap();
+        let ready = parse_net_events(&net, EventSet::OUT | EventSet::CONNECT, 42, false).unwrap();
         assert_eq!(ready.event_set(), EventSet::OUT | EventSet::CONNECT);
         assert_eq!(ready.connect_error(), Some(WSAETIMEDOUT));
 
         net.iErrorCode[FD_CONNECT_BIT as usize] = 0;
-        let ready = parse_net_events(&net, EventSet::CONNECT, 42).unwrap();
+        let ready = parse_net_events(&net, EventSet::CONNECT, 42, false).unwrap();
         assert_eq!(ready.event_set(), EventSet::CONNECT);
         assert_eq!(ready.connect_error(), Some(0));
+    }
+
+    #[test]
+    fn probed_eof_is_reported_alongside_write_readiness() {
+        let net = WSANETWORKEVENTS {
+            lNetworkEvents: FD_WRITE as i32,
+            ..Default::default()
+        };
+        let interests = EventSet::IN | EventSet::OUT;
+        let ready = parse_net_events(&net, interests, 42, true).unwrap();
+        assert_eq!(ready.event_set(), interests);
     }
 
     #[test]
@@ -984,5 +1022,109 @@ mod tests {
             .ctl(ControlOperation::Delete, ev, &EpollEvent::default())
             .unwrap();
         close(ev);
+    }
+
+    /// Reproduces the unix-proxy re-arm sequence on an AF_UNIX socket: the
+    /// socket is registered with EDGE_TRIGGERED | CONNECT, the CONNECT event
+    /// is delivered (consuming the WSAEvent), data arrives while the
+    /// edge-triggered WCP is spent, and the caller then re-arms with a plain
+    /// level-triggered IN interest via Modify. The pending data must still be
+    /// reported.
+    #[test]
+    fn test_modify_reports_data_pending_before_rearm() {
+        use std::io::Write;
+        use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket};
+        use std::ptr::{from_ref, null_mut};
+
+        use windows_sys::Win32::Networking::WinSock::{
+            AF_UNIX, SOCK_STREAM, SOCKADDR_UN, SOCKET, accept, bind, connect, listen, socket,
+        };
+
+        fn owned(socket: SOCKET) -> OwnedSocket {
+            unsafe { OwnedSocket::from_raw_socket(socket as _) }
+        }
+
+        // Epoll::new runs WSAStartup; raw socket() calls need it.
+        let mut epoll = Epoll::new().unwrap();
+
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("epoll-repro-{}.sock", std::process::id()));
+        let path = path.to_str().unwrap();
+        let mut address = SOCKADDR_UN {
+            sun_family: AF_UNIX,
+            ..Default::default()
+        };
+        for (slot, byte) in address.sun_path.iter_mut().zip(path.bytes()) {
+            *slot = byte as i8;
+        }
+
+        let listener = owned(unsafe { socket(AF_UNIX.into(), SOCK_STREAM, 0) });
+        assert_eq!(
+            unsafe {
+                bind(
+                    listener.as_raw_socket() as SOCKET,
+                    from_ref(&address).cast(),
+                    size_of_val(&address) as i32,
+                )
+            },
+            0
+        );
+        assert_eq!(unsafe { listen(listener.as_raw_socket() as SOCKET, 1) }, 0);
+
+        let client = unsafe { socket(AF_UNIX.into(), SOCK_STREAM, 0) };
+        assert_ne!(client, 0);
+
+        let interests = EventSet::IN | EventSet::OUT | EventSet::EDGE_TRIGGERED | EventSet::CONNECT;
+        epoll
+            .ctl_socket(
+                ControlOperation::Add,
+                client,
+                &EpollEvent::new(interests, client as u64),
+            )
+            .unwrap();
+
+        // WSAEventSelect has switched the socket to nonblocking: the connect
+        // pends and completes through FD_CONNECT.
+        let result = unsafe {
+            connect(
+                client,
+                from_ref(&address).cast(),
+                size_of_val(&address) as i32,
+            )
+        };
+        assert_eq!(result, -1);
+        let server =
+            owned(unsafe { accept(listener.as_raw_socket() as SOCKET, null_mut(), null_mut()) });
+
+        // Data arrives together with the connection: the host peer was
+        // unblocked by the connect completing and writes immediately.
+        let mut server = std::net::TcpStream::from(server);
+        server.write_all(b"ping!").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Deliver the CONNECT edge; WSAEnumNetworkEvents consumes FD_CONNECT
+        // and the already-recorded FD_READ together, resetting the WSAEvent.
+        let mut ready = vec![EpollEvent::default(); 8];
+        let n = epoll.wait(8, 5000, &mut ready).unwrap();
+        assert_eq!(n, 1);
+        assert!(ready[0].event_set().contains(EventSet::CONNECT));
+
+        // The caller re-arms with a plain level-triggered IN interest.
+        epoll
+            .ctl_socket(
+                ControlOperation::Modify,
+                client,
+                &EpollEvent::new(EventSet::IN, client as u64),
+            )
+            .unwrap();
+
+        let n = epoll.wait(8, 1000, &mut ready).unwrap();
+        assert_eq!(n, 1, "pending data must be reported after Modify re-arm");
+        assert!(ready[0].event_set().contains(EventSet::IN));
+
+        epoll
+            .ctl_socket(ControlOperation::Delete, client, &EpollEvent::default())
+            .unwrap();
+        let _ = std::fs::remove_file(path);
     }
 }
