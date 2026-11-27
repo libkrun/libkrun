@@ -200,6 +200,49 @@ every UDP service; broader service compatibility remains an additional target.
 make test
 ```
 
+## Running locally on Windows
+
+Use an x86-64 Windows host with Windows Hypervisor Platform enabled, the Rust
+MSVC toolchain, the MSVC linker and Windows SDK, and LLVM (`clang`, `ld.lld`,
+and `libclang.dll`). Install the Rust guest target once.
+
+```powershell
+rustup target add x86_64-unknown-linux-musl
+```
+
+The runner links libkrun statically, so the only external binary is an ABI 6
+`libkrunfw.dll` built from the [libkrunfw](https://github.com/containers/libkrunfw)
+sources. From the repository root, run the PowerShell launcher with its path:
+`tests/run.ps1` is the Windows counterpart of `run.sh`. It cross-builds the
+Linux guest agent with LLVM and runs the `tsi-whp-*` integration tests.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tests\run.ps1 -FirmwarePath 'C:\path\to\libkrunfw.dll'
+```
+
+Runner arguments such as `--keep-all` or `--base-dir` can be appended and are
+forwarded to the runner.
+
+`RemoteSigned` applies to the new PowerShell session and its child sessions.
+Group Policy settings take precedence.
+[PowerShell execution policies](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies)
+
+The VMs use native WHP and local loopback fixtures. The suite checks TCP
+nonblocking completion and refusal, UDP port-unreachable behavior across
+connect and disconnect, IPv4-mapped IPv6 traffic, `SO_REUSEADDR` readback and
+TCP/UDP publication, and a guest-initiated mapped VSOCK-to-UNIX exchange.
+The runner saves guest console and host logs in each case's artifact directory
+under the system temporary directory and keeps them for failed cases, or for
+all cases with `--keep-all`. To select one case, add `-TestCase tsi-whp-ipv6`.
+
+Run the Windows unit suite separately from the repository root.
+
+```powershell
+$env:Path = 'C:\Program Files\LLVM\bin;' + $env:Path
+$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+cargo test --locked --workspace --features 'krun-input/bindgen_clang_runtime,krun-display/bindgen_clang_runtime'
+```
+
 ## Adding tests
 To add a test, add a Rust module under `tests/test_cases/src/`, implement the required host and guest methods (see existing tests), and register it in `tests/test_cases/src/lib.rs`.
 

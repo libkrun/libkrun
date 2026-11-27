@@ -8,7 +8,9 @@ extern crate krun_init_blob as krun_init;
 #[cfg(feature = "dynamic-linking")]
 extern crate krun_init_cdylib as krun_init;
 
+#[cfg(unix)]
 mod test_vm_config;
+#[cfg(unix)]
 use test_vm_config::TestVmConfig;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -16,12 +18,14 @@ mod test_invariant_tsc;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use test_invariant_tsc::TestInvariantTsc;
 
-#[cfg(any(feature = "guest", target_os = "macos", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "guest", target_os = "macos", target_os = "linux")))]
 mod test_vm_pause;
-#[cfg(any(feature = "guest", target_os = "macos", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "guest", target_os = "macos", target_os = "linux")))]
 use test_vm_pause::TestVmPause;
 
+#[cfg(unix)]
 mod test_acpi_smp;
+#[cfg(unix)]
 use test_acpi_smp::TestAcpiSmp;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -29,14 +33,14 @@ mod test_virtio_blk_irq;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use test_virtio_blk_irq::TestVirtioBlkIrq;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_vsock_guest_connect;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_vsock_guest_connect::TestVsockGuestConnect;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_vsock_guest_reconnect;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_vsock_guest_reconnect::TestVsockGuestReconnect;
 
 #[cfg(target_os = "linux")]
@@ -44,58 +48,64 @@ mod test_vsock_host_close;
 #[cfg(target_os = "linux")]
 use test_vsock_host_close::TestVsockHostClose;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_vsock_host_connect_refused;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_vsock_host_connect_refused::TestVsockHostConnectRefused;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_vsock_guest_connect_refused;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_vsock_guest_connect_refused::TestVsockGuestConnectRefused;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_vsock_guest_connect_emfile;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_vsock_guest_connect_emfile::TestVsockGuestConnectEmfile;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_init_control;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_init_control::TestInitControl;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_virtiofs_host_changes;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_host_changes::TestVirtiofsHostChanges;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_vsock_unix_half_close;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_vsock_unix_half_close::TestVsockUnixHalfClose;
 
+#[cfg(unix)]
 mod test_tsi_tcp_guest_connect;
+#[cfg(unix)]
 use test_tsi_tcp_guest_connect::TestTsiTcpGuestConnect;
 
+#[cfg(unix)]
 mod test_tsi_tcp_guest_listen;
+#[cfg(unix)]
 use test_tsi_tcp_guest_listen::TestTsiTcpGuestListen;
 
+#[cfg(unix)]
 mod test_tsi_tcp_half_close;
+#[cfg(unix)]
 use test_tsi_tcp_half_close::TestTsiTcpHalfClose;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_tsi_socket_contract;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_tsi_socket_contract::TestTsiSocketContract;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_tsi_control_protocol;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_tsi_control_protocol::TestTsiControlProtocol;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_tsi_applications;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_tsi_applications::{AddressFamily, Application, TestTsiApplication};
 
 #[cfg(target_os = "linux")]
@@ -103,40 +113,54 @@ mod test_tsi_unix_host_close;
 #[cfg(target_os = "linux")]
 use test_tsi_unix_host_close::TestTsiUnixHostClose;
 
+#[cfg(unix)]
 pub(crate) mod test_net;
+#[cfg(unix)]
 use test_net::{TestNet, TestTapRenew};
 
+#[cfg(unix)]
 mod test_net_perf;
+#[cfg(unix)]
 use test_net_perf::TestNetPerf;
 
+#[cfg(unix)]
 mod test_multiport_console;
+#[cfg(unix)]
 use test_multiport_console::TestMultiportConsole;
 
+#[cfg(unix)]
 mod test_console_term_size;
+#[cfg(unix)]
 use test_console_term_size::TestConsoleTermSize;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_virtiofs_root_ro;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_root_ro::TestVirtiofsRootRo;
 
+#[cfg(unix)]
 mod test_augmentfs;
+#[cfg(unix)]
 use test_augmentfs::TestAugmentFs;
 
+#[cfg(unix)]
 mod test_root_disk_remount;
+#[cfg(unix)]
 use test_root_disk_remount::TestRootDiskRemount;
 
+#[cfg(unix)]
 mod test_pjdfstest;
+#[cfg(unix)]
 use test_pjdfstest::TestPjdfstest;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_virtiofs_misc;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_misc::TestVirtioFsMisc;
 
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_virtiofs_fixed_owner;
-#[cfg(any(feature = "host", target_os = "linux"))]
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_fixed_owner::TestVirtiofsFixedOwner;
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -157,15 +181,22 @@ pub enum TestOutcome {
     Report(Box<dyn ReportImpl>),
 }
 
+#[cfg(unix)]
 mod test_freebsd_boot;
+#[cfg(unix)]
 use test_freebsd_boot::TestFreeBsdBoot;
 
+#[cfg(unix)]
 mod test_freebsd_gvproxy_tcp_guest_connect;
+#[cfg(unix)]
 use test_freebsd_gvproxy_tcp_guest_connect::TestFreeBsdGvproxyTcpGuestConnect;
 
+#[cfg(unix)]
 mod test_freebsd_gvproxy_tcp_guest_listen;
+#[cfg(unix)]
 use test_freebsd_gvproxy_tcp_guest_listen::TestFreeBsdGvproxyTcpGuestListen;
 
+#[cfg(unix)]
 pub mod freebsd_guest;
 
 pub enum ShouldRun {
@@ -185,6 +216,14 @@ impl ShouldRun {
 }
 
 pub fn test_cases() -> Vec<TestCase> {
+    let mut cases = Vec::new();
+    #[cfg(unix)]
+    cases.extend(unix_test_cases());
+    cases
+}
+
+#[cfg(unix)]
+fn unix_test_cases() -> Vec<TestCase> {
     #[cfg(feature = "dynamic-linking")]
     {
         use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
@@ -661,11 +700,12 @@ mod common;
 #[cfg(feature = "host")]
 pub use common::init_krun;
 
-#[cfg(feature = "host")]
+#[cfg(all(unix, feature = "host"))]
 pub mod common_freebsd;
 
 #[cfg(feature = "host")]
 pub mod rootfs;
+#[cfg(unix)]
 mod tcp_tester;
 
 #[cfg(feature = "guest")]
@@ -680,6 +720,7 @@ pub struct TestSetup {
 }
 
 #[host]
+#[cfg(unix)]
 impl TestSetup {
     /// Register a PID to be killed after the test finishes.
     ///
