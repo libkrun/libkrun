@@ -35,7 +35,9 @@ if (-not (Get-Command clang -CommandType Application -ErrorAction SilentlyContin
 }
 
 $testEnvironment = @{
-    Path = $testPath
+    # The firmware directory leads PATH so libkrun's LoadLibrary("libkrunfw.dll")
+    # basename lookup resolves to the selected firmware.
+    Path = "$($firmware.Directory.FullName);$testPath"
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = 'clang'
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = '-C link-arg=-target -C link-arg=x86_64-linux-gnu -C link-arg=-fuse-ld=lld'
     KRUN_TEST_LIBKRUNFW_PATH = $firmware.FullName
