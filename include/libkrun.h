@@ -980,6 +980,14 @@ typedef void (*krun_gpu_device_use_surfaceless_fn)(KrunGpuDevice* handle, bool e
 /** Use the virglrenderer render server. Venus always enables it. */
 void krun_gpu_device_render_server(KrunGpuDevice* handle, bool enable);
 typedef void (*krun_gpu_device_render_server_fn)(KrunGpuDevice* handle, bool enable);
+#if !(defined(_WIN32))
+/**
+ * Take ownership of a virglrenderer server descriptor and enable the server.
+ * Pass `None` to clear the descriptor.
+ */
+void krun_gpu_device_set_render_server_fd(KrunGpuDevice handle, int fd);
+typedef void (*krun_gpu_device_set_render_server_fd_fn)(KrunGpuDevice handle, int fd);
+#endif
 void krun_gpu_device_shm_size(KrunGpuDevice* handle, size_t size);
 typedef void (*krun_gpu_device_shm_size_fn)(KrunGpuDevice* handle, size_t size);
 #if (defined(__linux__) && !defined(__ANDROID__))

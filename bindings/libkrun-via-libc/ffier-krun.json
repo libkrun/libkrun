@@ -3374,6 +3374,33 @@
           "ffi_name": "krun_gpu_device_render_server"
         },
         {
+          "name": "set_render_server_fd",
+          "doc": [
+            " Take ownership of a virglrenderer server descriptor and enable the server.",
+            " Pass `None` to clear the descriptor."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "fd",
+              "param_kind": "regular",
+              "type": "OwnedFd",
+              "optional": true
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_gpu_device_set_render_server_fd",
+          "cfg": {
+            "kind": "not",
+            "value": {
+              "kind": "target_os",
+              "value": "windows"
+            }
+          }
+        },
+        {
           "name": "shm_size",
           "receiver": "value",
           "params": [

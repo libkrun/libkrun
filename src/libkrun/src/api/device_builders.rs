@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::marker::PhantomData;
 #[cfg(feature = "blk")]
 use std::num::NonZeroUsize;
-#[cfg(all(feature = "net", not(target_os = "windows")))]
+#[cfg(all(any(feature = "net", feature = "gpu"), not(target_os = "windows")))]
 use std::os::fd::OwnedFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::RawFd;
@@ -2186,6 +2186,13 @@ impl GpuDevice {
     pub fn render_server(mut self, enable: bool) -> Self {
         self.backend_config.set_render_server(enable);
         self
+    }
+
+    /// Take ownership of a virglrenderer server descriptor and enable the server.
+    /// Pass `None` to clear the descriptor.
+    #[cfg(not(target_os = "windows"))]
+    pub fn set_render_server_fd(&mut self, fd: Option<OwnedFd>) {
+        self.backend_config.set_render_server_fd(fd);
     }
 
     pub fn shm_size(mut self, size: usize) -> Self {
