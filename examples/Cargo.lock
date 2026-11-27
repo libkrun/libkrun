@@ -670,7 +670,7 @@ dependencies = [
  "krun-input",
  "krun-utils",
  "libc",
- "libkrun-via-libc",
+ "libkrun-via-cdylib",
  "log",
 ]
 
@@ -685,7 +685,7 @@ dependencies = [
  "gtk_display",
  "krun-init-blob-via-cdylib",
  "krun-input",
- "libkrun-via-libc",
+ "libkrun-via-cdylib",
  "log",
  "regex",
 ]
@@ -766,7 +766,7 @@ dependencies = [
  "anyhow",
  "ffier-gen-rust-client",
  "ffier-rt",
- "libkrun-via-libc",
+ "libkrun-via-cdylib",
  "pkg-config",
 ]
 
@@ -808,7 +808,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
-name = "libkrun-via-libc"
+name = "libkrun-via-cdylib"
 version = "2.0.0-dev"
 dependencies = [
  "bitflags 2.13.1",

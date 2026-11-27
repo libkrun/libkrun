@@ -21,7 +21,7 @@ exclude = [
     # Binding clients pick a linking mode per consuming application, so they
     # have no single valid configuration for a workspace-wide build.
     "bindings/init-blob-via-cdylib",
-    "bindings/libkrun-via-libc",
+    "bindings/libkrun-via-cdylib",
     "examples/gtk_display",
     "init/init-binary",
     "init/aws-nitro",

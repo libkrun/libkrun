@@ -19,7 +19,7 @@ use krun_init_common::control::DEFAULT_VSOCK_PORT;
 pub type VmmError = krun::VmmError;
 
 #[cfg(feature = "ffi")]
-pub type VmmError = libkrun_via_libc::VmmError;
+pub type VmmError = libkrun_via_cdylib::VmmError;
 
 /// Error type for init configuration operations.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -104,10 +104,10 @@ impl Config {
     /// referenced until the VM exits.
     pub fn apply<'a>(
         &'a self,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunFsOverlay")]
-        overlay: &mut libkrun_via_libc::FsOverlay<'a>,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunPayload")]
-        payload: &mut libkrun_via_libc::Payload,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunFsOverlay")]
+        overlay: &mut libkrun_via_cdylib::FsOverlay<'a>,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunPayload")]
+        payload: &mut libkrun_via_cdylib::Payload,
     ) -> Result<(), ApplyError> {
         #[cfg(unix)]
         if self.control.is_some() {
@@ -121,16 +121,16 @@ impl Config {
     #[cfg(unix)]
     pub fn apply_with_vsock<'a>(
         &'a self,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunFsOverlay")]
-        overlay: &mut libkrun_via_libc::FsOverlay<'a>,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunPayload")]
-        payload: &mut libkrun_via_libc::Payload,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunVsockDevice")]
-        vsock: &mut libkrun_via_libc::VsockDevice,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunFsOverlay")]
+        overlay: &mut libkrun_via_cdylib::FsOverlay<'a>,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunPayload")]
+        payload: &mut libkrun_via_cdylib::Payload,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunVsockDevice")]
+        vsock: &mut libkrun_via_cdylib::VsockDevice,
     ) -> Result<(), ApplyError> {
         if let Some(control) = &self.control {
-            libkrun_via_libc::ffier::require(&[
-                libkrun_via_libc::ffier::Symbol::KrunVsockDeviceAddUnixPort,
+            libkrun_via_cdylib::ffier::require(&[
+                libkrun_via_cdylib::ffier::Symbol::KrunVsockDeviceAddUnixPort,
             ])
             .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
             vsock.add_unix_port(control.vsock_port, &control.socket_path, true);
@@ -143,12 +143,12 @@ impl Config {
 impl Config {
     fn apply_files<'a>(
         &'a self,
-        overlay: &mut libkrun_via_libc::FsOverlay<'a>,
-        payload: &mut libkrun_via_libc::Payload,
+        overlay: &mut libkrun_via_cdylib::FsOverlay<'a>,
+        payload: &mut libkrun_via_cdylib::Payload,
     ) -> Result<(), ApplyError> {
-        libkrun_via_libc::ffier::require(&[
-            libkrun_via_libc::ffier::Symbol::KrunFsOverlayAddFile,
-            libkrun_via_libc::ffier::Symbol::KrunPayloadAppendCmdline,
+        libkrun_via_cdylib::ffier::require(&[
+            libkrun_via_cdylib::ffier::Symbol::KrunFsOverlayAddFile,
+            libkrun_via_cdylib::ffier::Symbol::KrunPayloadAppendCmdline,
         ])
         .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
 

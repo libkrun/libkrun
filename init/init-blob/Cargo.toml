@@ -18,12 +18,12 @@ default = ["krun"]
 #
 # `ffi` replaces those types with the generated client. The linking mode of
 # that client is the final binary's choice, so nothing is selected here.
-ffi = ["dep:libkrun-via-libc"]
+ffi = ["dep:libkrun-via-cdylib"]
 
 [dependencies]
 ffier = { workspace = true }
 krun = { path = "../../src/libkrun", package = "libkrun", optional = true }
-libkrun-via-libc = { path = "../../bindings/libkrun-via-libc", optional = true }
+libkrun-via-cdylib = { path = "../../bindings/libkrun-via-cdylib", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

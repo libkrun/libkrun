@@ -33,7 +33,7 @@ name = "test_cases"
 
 [dependencies]
 krun = { path = "../../src/libkrun", package = "libkrun", optional = true }
-krun-cdylib = { path = "../../bindings/libkrun-via-libc", package = "libkrun-via-libc", optional = true }
+krun-cdylib = { path = "../../bindings/libkrun-via-cdylib", package = "libkrun-via-cdylib", optional = true }
 krun-init-blob = { path = "../../init/init-blob", package = "krun-init-blob", optional = true }
 krun-init-cdylib = { path = "../../bindings/init-blob-via-cdylib", package = "krun-init-blob-via-cdylib", optional = true }
 libloading = { version = "0.8", optional = true }

@@ -111,7 +111,7 @@
     "FsOverlay": {
       "kind": {
         "foreign_handle": {
-          "foreign_crate": "::libkrun_via_libc",
+          "foreign_crate": "::libkrun_via_cdylib",
           "c_name": "KrunFsOverlay"
         }
       },
@@ -124,7 +124,7 @@
     "Payload": {
       "kind": {
         "foreign_handle": {
-          "foreign_crate": "::libkrun_via_libc",
+          "foreign_crate": "::libkrun_via_cdylib",
           "c_name": "KrunPayload"
         }
       }
@@ -165,7 +165,7 @@
     "VsockDevice": {
       "kind": {
         "foreign_handle": {
-          "foreign_crate": "::libkrun_via_libc",
+          "foreign_crate": "::libkrun_via_cdylib",
           "c_name": "KrunVsockDevice"
         }
       }
