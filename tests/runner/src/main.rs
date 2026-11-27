@@ -1,5 +1,6 @@
 use anyhow::Context;
 use clap::Parser;
+#[cfg(unix)]
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use std::env;
 use std::fs::{self, File};
@@ -28,11 +29,14 @@ fn get_test(name: &str) -> anyhow::Result<Box<dyn Test>> {
 }
 
 fn start_vm(test_setup: TestSetup) -> anyhow::Result<()> {
-    // Raise soft fd limit up to the hard limit
-    let (_soft_limit, hard_limit) =
-        getrlimit(Resource::RLIMIT_NOFILE).context("getrlimit RLIMIT_NOFILE")?;
-    setrlimit(Resource::RLIMIT_NOFILE, hard_limit, hard_limit)
-        .context("setrlimit RLIMIT_NOFILE")?;
+    #[cfg(unix)]
+    {
+        // Raise soft fd limit up to the hard limit
+        let (_soft_limit, hard_limit) =
+            getrlimit(Resource::RLIMIT_NOFILE).context("getrlimit RLIMIT_NOFILE")?;
+        setrlimit(Resource::RLIMIT_NOFILE, hard_limit, hard_limit)
+            .context("setrlimit RLIMIT_NOFILE")?;
+    }
 
     let test = get_test(&test_setup.test_case)?;
     init_krun()?;
@@ -44,6 +48,7 @@ fn start_vm(test_setup: TestSetup) -> anyhow::Result<()> {
 /// Kill background processes registered for cleanup via
 /// [`TestSetup::register_cleanup_pid`]. Sends SIGTERM first, waits up to 5s
 /// for graceful exit, then SIGKILL any survivors.
+#[cfg(unix)]
 fn kill_cleanup_pids(test_dir: &Path) {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
@@ -188,14 +193,15 @@ fn run_single_test(
     let timeout = std::time::Duration::from_secs(test_case.timeout_secs());
     let mut child = child;
     let deadline = std::time::Instant::now() + timeout;
-    loop {
-        if child.try_wait().unwrap_or(None).is_some() {
-            break;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap_or(None) {
+            break status;
         }
         if std::time::Instant::now() >= deadline {
             eprintln!("TIMEOUT ({}s)", timeout.as_secs());
             let _ = child.kill();
             let _ = child.wait();
+            #[cfg(unix)]
             kill_cleanup_pids(&test_dir);
             return Ok(TestResult {
                 name: test_case.name.to_string(),
@@ -204,7 +210,7 @@ fn run_single_test(
             });
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    };
 
     let stdout = fs::read(&stdout_path).unwrap_or_default();
 
@@ -218,6 +224,9 @@ fn run_single_test(
         };
         test.check(stdout, test_setup)
     }) {
+        Ok(TestOutcome::Pass | TestOutcome::Report(_)) if !status.success() => {
+            TestOutcome::Fail("output matched, but the test subprocess failed".to_string())
+        }
         Ok(outcome) => outcome,
         Err(_) => TestOutcome::Fail("test.check() panicked".to_string()),
     };
@@ -225,6 +234,7 @@ fn run_single_test(
     // Kill any background processes registered for cleanup (e.g. gvproxy).
     // Runs after check() regardless of outcome, so leaked processes are
     // cleaned up even if the test crashed.
+    #[cfg(unix)]
     kill_cleanup_pids(&test_dir);
 
     match &outcome {
@@ -237,6 +247,16 @@ fn run_single_test(
         TestOutcome::Fail(reason) => {
             eprintln!("FAIL:");
             eprintln!("{reason}");
+            if !status.success() {
+                eprintln!("Test subprocess exited with {status}");
+                if let Ok(log) = fs::read(&log_path) {
+                    let log = String::from_utf8_lossy(&log);
+                    let tail: Vec<_> = log.lines().rev().take(12).collect();
+                    for line in tail.into_iter().rev() {
+                        eprintln!("{line}");
+                    }
+                }
+            }
         }
         TestOutcome::Skip(reason) => {
             eprintln!("SKIP ({})", reason);
@@ -353,9 +373,15 @@ fn run_tests(
             fs::create_dir_all(&path).context("Failed to create base directory")?;
             path
         }
-        None => TempDir::with_prefix_in("libkrun-tests", "/tmp")
-            .context("Failed to create temp base directory")?
-            .keep(),
+        None => {
+            #[cfg(unix)]
+            let parent = "/tmp";
+            #[cfg(windows)]
+            let parent = env::temp_dir();
+            TempDir::with_prefix_in("libkrun-tests", parent)
+                .context("Failed to create temp base directory")?
+                .keep()
+        }
     };
 
     let mut results: Vec<TestResult> = Vec::new();
