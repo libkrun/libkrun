@@ -49,7 +49,8 @@ Create an `MmioDeviceManager` with `MmioDeviceManager::new()` (C API: `krun_mmio
   and mode in the `$LXUID`, `$LXGID` and `$LXMOD` extended attributes, the format WSL
   uses for DrvFs metadata, and its other xattrs packed together in `$KRUNXATTR`, with
   `security.capability` kept separately in `$KRUNCAP`. A security context the guest sends
-  when it creates an entry is stored with its xattrs. The shared directory must be on a
+  when it creates an entry is stored with its xattrs. `LinuxSimplified` stores the mode
+  alone, in `$LXMOD`, and leaves ownership dynamic. The shared directory must be on a
   volume that supports NTFS extended attributes; on a volume that does not, entries have
   no stored Linux owner, mode or xattrs.
 - **Network**:
