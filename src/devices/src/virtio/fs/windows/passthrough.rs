@@ -2913,8 +2913,13 @@ impl FileSystem for PassthroughFs {
         check_xattr_name(name)?;
 
         // Prevent the guest from reading them directly.
-        // The guest should only see these values through standard stat calls, not raw getxattr queries
-        if is_reserved_xattr(name.to_bytes()) {
+        // The guest should only see these values through standard stat calls, not raw getxattr queries.
+        // security.capability is exempt: the kernel reads it while setting up an
+        // exec and aborts on any error other than ENODATA, so it must be served
+        // from its stream like a regular xattr.
+        if is_reserved_xattr(name.to_bytes())
+            && !name.to_bytes().eq_ignore_ascii_case(b"security.capability")
+        {
             return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
         }
 
