@@ -1,10 +1,10 @@
 use super::scanout_paintable::ScanoutPaintable;
 use crate::{Axis, DisplayEvent, DisplayInputOptions, TouchArea, TouchScreenOptions};
-use krun::{InputEvent, InputEventType};
-use krun_display::DisplayBackendError;
+use krun::DisplayBackendError;
 #[cfg(target_os = "linux")]
-use krun_display::DmabufExport;
-use krun_display::Rect;
+use krun::DmabufExport;
+use krun::Rect;
+use krun::{InputEvent, InputEventType};
 use log::{debug, trace, warn};
 use std::cell::RefCell;
 #[cfg(target_os = "linux")]
@@ -40,9 +40,11 @@ use gtk::{
     graphene::Point,
     prelude::*,
 };
-use krun_display::MAX_DISPLAYS;
 
 type EventSender = PollableChannelSender<InputEvent>;
+
+/// Matches `VIRTIO_GPU_MAX_SCANOUTS`, the most scanouts a guest can ask for.
+const MAX_DISPLAYS: usize = 16;
 
 #[derive(Debug)]
 struct FingerState {
@@ -693,14 +695,25 @@ fn build_overlay(window: &Window) -> Overlay {
     overlay
 }
 
+/// The planes named by `n_planes`, in order.
+///
+/// A free function rather than an inherent method: the generated FFI client
+/// carries the struct definition but none of the provider crate's inherent
+/// impls, and this code is compiled against the client.
+#[cfg(target_os = "linux")]
+pub fn planes(export: &DmabufExport) -> impl Iterator<Item = &krun::DmabufPlane> {
+    let n_planes = (export.n_planes as usize).min(export.planes.len());
+    export.planes[..n_planes].iter()
+}
+
 #[cfg(target_os = "linux")]
 struct DmabufInner(DmabufExport);
 
 #[cfg(target_os = "linux")]
 impl Drop for DmabufInner {
     fn drop(&mut self) {
-        for &fd in self.0.dmabuf_fds.iter().take(self.0.n_planes as usize) {
-            unsafe { libc::close(fd) };
+        for plane in planes(&self.0) {
+            unsafe { libc::close(plane.fd) };
         }
     }
 }
@@ -712,12 +725,8 @@ pub struct SharedDmabuf(Arc<DmabufInner>);
 #[cfg(target_os = "linux")]
 impl SharedDmabuf {
     fn new(dmabuf_export: DmabufExport) -> Result<Self, DisplayBackendError> {
-        for &fd in dmabuf_export
-            .dmabuf_fds
-            .iter()
-            .take(dmabuf_export.n_planes as usize)
-        {
-            if fd < 0 {
+        for plane in planes(&dmabuf_export) {
+            if plane.fd < 0 {
                 return Err(DisplayBackendError::InvalidParam);
             }
         }

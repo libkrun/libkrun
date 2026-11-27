@@ -1,5 +1,4 @@
 LIBRARY_HEADER = include/libkrun.h
-LIBRARY_HEADER_DISPLAY = include/libkrun_display.h
 LIBRARY_HEADER_INIT = include/libkrun_init.h
 
 ABI_VERSION=2
@@ -285,7 +284,6 @@ install: libkrun.pc libkrun_init.pc
 	install -d $(DESTDIR)$(PREFIX)/$(LIBDIR_$(OS))/pkgconfig
 	install -d $(DESTDIR)$(PREFIX)/include
 	install -m 644 $(LIBRARY_HEADER) $(DESTDIR)$(PREFIX)/include
-	install -m 644 $(LIBRARY_HEADER_DISPLAY) $(DESTDIR)$(PREFIX)/include
 	install -m 644 $(LIBRARY_HEADER_INIT) $(DESTDIR)$(PREFIX)/include
 	install -m 644 libkrun.pc $(DESTDIR)$(PREFIX)/$(LIBDIR_$(OS))/pkgconfig
 	install -m 644 libkrun_init.pc $(DESTDIR)$(PREFIX)/$(LIBDIR_$(OS))/pkgconfig

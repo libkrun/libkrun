@@ -14,9 +14,8 @@ use super::defs::uapi;
 use super::defs::uapi::virtio_gpu_config;
 use super::virtio_gpu::GpuBackendConfig;
 use super::worker::Worker;
-use crate::display::DisplayInfo;
 use crate::virtio::InterruptTransport;
-use krun_display::DisplayBackend;
+use krun_display::DisplayBackendFactory;
 #[cfg(target_os = "macos")]
 use utils::worker_message::WorkerMessage;
 
@@ -33,7 +32,9 @@ const QUEUE_SIZE: u16 = 256;
 static QUEUE_CONFIG: [QueueConfig; defs::NUM_QUEUES] =
     [QueueConfig::new(QUEUE_SIZE); defs::NUM_QUEUES];
 
-pub struct Gpu {
+/// A virtio GPU device. Its worker thread creates the display backend from
+/// the factory `F` and keeps it there.
+pub struct Gpu<F> {
     pub(crate) avail_features: u64,
     pub(crate) acked_features: u64,
     pub(crate) device_state: DeviceState,
@@ -43,18 +44,18 @@ pub struct Gpu {
     #[cfg(target_os = "macos")]
     map_sender: Sender<WorkerMessage>,
     export_table: Option<ExportTable>,
-    displays: Box<[DisplayInfo]>,
-    display_backend: DisplayBackend<'static>,
+    num_scanouts: u32,
+    display_backend: Option<F>,
     blob_alignment: u32,
 }
 
-impl Gpu {
+impl<F: DisplayBackendFactory + 'static> Gpu<F> {
     pub fn new(
         backend_config: GpuBackendConfig,
-        displays: Box<[DisplayInfo]>,
-        display_backend: DisplayBackend<'static>,
+        num_scanouts: u32,
+        display_backend: F,
         #[cfg(target_os = "macos")] map_sender: Sender<WorkerMessage>,
-    ) -> super::Result<Gpu> {
+    ) -> super::Result<Self> {
         Ok(Gpu {
             avail_features: AVAIL_FEATURES,
             acked_features: 0,
@@ -65,8 +66,8 @@ impl Gpu {
             #[cfg(target_os = "macos")]
             map_sender,
             export_table: None,
-            displays,
-            display_backend,
+            num_scanouts,
+            display_backend: Some(display_backend),
             // Blobs are mapped into the guest in host pages, which can be
             // larger than the guest's (16 KiB on Apple silicon).
             blob_alignment: unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u32,
@@ -142,7 +143,7 @@ impl Gpu {
     */
 }
 
-impl VirtioDevice for Gpu {
+impl<F: DisplayBackendFactory + 'static> VirtioDevice for Gpu<F> {
     fn avail_features(&self) -> u64 {
         self.avail_features
     }
@@ -175,7 +176,7 @@ impl VirtioDevice for Gpu {
         let config = virtio_gpu_config {
             events_read: 0,
             events_clear: 0,
-            num_scanouts: self.displays.len() as u32,
+            num_scanouts: self.num_scanouts,
             num_capsets: self.num_capsets,
             blob_alignment: self.blob_alignment,
         };
@@ -234,8 +235,10 @@ impl VirtioDevice for Gpu {
             #[cfg(target_os = "macos")]
             self.map_sender.clone(),
             self.export_table.take(),
-            self.displays.clone(),
-            self.display_backend,
+            self.num_scanouts,
+            self.display_backend
+                .take()
+                .ok_or(ActivateError::BadActivate)?,
         );
         worker.run(backend_config);
 
@@ -258,14 +261,13 @@ impl VirtioDevice for Gpu {
 mod tests {
     use super::*;
     use crate::display::NoopDisplayBackend;
-    use krun_display::IntoDisplayBackend;
 
     #[test]
     fn blob_alignment_offered() {
         let gpu = Gpu::new(
             GpuBackendConfig::default(),
-            Box::new([]),
-            NoopDisplayBackend::into_display_backend(None),
+            0,
+            NoopDisplayBackend,
             #[cfg(target_os = "macos")]
             crossbeam_channel::unbounded().0,
         )

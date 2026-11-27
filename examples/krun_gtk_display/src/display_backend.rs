@@ -1,17 +1,21 @@
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use gtk::{gdk::MemoryFormat, glib::Bytes};
-use krun_display::{
-    DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendDmabuf, DisplayBackendError,
-    DisplayBackendNew, DisplayBasicFramebufferVtable, DisplayFeatures, DisplayVtable, DmabufExport,
-    IntoDisplayBackend, MAX_DISPLAYS, Rect, ResourceFormat,
+use krun::{
+    DisplayBackend, DisplayBackendError, DisplayBackendFactory, DisplayInfoWriter, DmabufExport,
+    Rect, ResourceFormat,
 };
 use log::error;
-use std::ffi::c_void;
-use std::marker::PhantomData;
+use std::collections::HashMap;
 use std::mem;
-use std::ptr::{from_ref, null, null_mut};
+use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use utils::pollable_channel::PollableChannelSender;
+
+/// Matches `VIRTIO_GPU_MAX_SCANOUTS`, the most scanouts a guest can ask for.
+const MAX_DISPLAYS: usize = 16;
+
+/// Every supported [`ResourceFormat`] is 32 bits per pixel.
+const BYTES_PER_PIXEL: usize = 4;
 
 // We try to push the maximum amount of data to the GTK thread. Currently, we want the display thread
 // deal with dropping the frames if they are coming too quickly to render. If we set this to a lower
@@ -67,31 +71,94 @@ pub enum DisplayEvent {
     },
 }
 
+#[derive(Debug, Copy, Clone)]
+pub enum PhysicalSize {
+    Dpi(u32),
+    DimensionsMillimeters(u16, u16),
+}
+
+/// The properties of one display the backend reports to libkrun.
+#[derive(Debug, Copy, Clone)]
+pub struct DisplaySettings {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: Option<u32>,
+    pub physical_size: Option<PhysicalSize>,
+}
+
 // Implements libkrun traits (callbacks) to provide a display implementation, by forwarding the
 // events to the `DisplayWorker`
 pub struct GtkDisplayBackend {
     channel: PollableChannelSender<DisplayEvent>,
+    displays: Arc<[DisplaySettings]>,
     scanouts: [Option<Scanout>; MAX_DISPLAYS],
+    /// Frames handed out by `alloc_frame` and not yet presented or discarded.
+    frames: HashMap<u32, FrameState>,
+    next_frame_id: u32,
     #[cfg(target_os = "linux")]
     next_dmabuf_id: u32,
 }
 
-impl DisplayBackendNew<PollableChannelSender<DisplayEvent>> for GtkDisplayBackend {
-    fn new(channel: Option<&PollableChannelSender<DisplayEvent>>) -> Self {
-        let channel = channel
-            .expect("The channel should have been set by GtkDisplayBackend::into_display_backend")
-            .clone();
+struct FrameState {
+    scanout_id: u32,
+}
 
+impl GtkDisplayBackend {
+    pub fn new(
+        channel: PollableChannelSender<DisplayEvent>,
+        displays: Arc<[DisplaySettings]>,
+    ) -> Self {
         Self {
             channel,
+            displays,
             scanouts: Default::default(),
+            frames: HashMap::new(),
+            next_frame_id: 1,
             #[cfg(target_os = "linux")]
             next_dmabuf_id: 1,
         }
     }
 }
 
-impl DisplayBackendBasicFramebuffer for GtkDisplayBackend {
+impl DisplayBackendFactory for GtkDisplayBackend {
+    type Instance = GtkDisplayBackend;
+
+    fn display_count(&self) -> u32 {
+        self.displays.len() as u32
+    }
+
+    fn create(&mut self) -> Result<GtkDisplayBackend, DisplayBackendError> {
+        Ok(GtkDisplayBackend::new(
+            self.channel.clone(),
+            self.displays.clone(),
+        ))
+    }
+}
+
+impl DisplayBackend for GtkDisplayBackend {
+    fn display_info(
+        &mut self,
+        index: u32,
+        mut info: DisplayInfoWriter<'_>,
+    ) -> Result<(), DisplayBackendError> {
+        let display = self
+            .displays
+            .get(index as usize)
+            .ok_or(DisplayBackendError::InvalidParam)?;
+        info.size(display.width, display.height);
+        if let Some(refresh_rate) = display.refresh_rate {
+            info.refresh_rate(refresh_rate);
+        }
+        match display.physical_size {
+            None => {}
+            Some(PhysicalSize::Dpi(dpi)) => info.dpi(dpi),
+            Some(PhysicalSize::DimensionsMillimeters(width_mm, height_mm)) => {
+                info.physical_size(width_mm, height_mm)
+            }
+        }
+        Ok(())
+    }
+
     fn configure_scanout(
         &mut self,
         scanout_id: u32,
@@ -101,8 +168,7 @@ impl DisplayBackendBasicFramebuffer for GtkDisplayBackend {
         height: u32,
         format: ResourceFormat,
     ) -> Result<(), DisplayBackendError> {
-        let required_buffer_size =
-            width as usize * height as usize * ResourceFormat::BYTES_PER_PIXEL;
+        let required_buffer_size = width as usize * height as usize * BYTES_PER_PIXEL;
         if let Some(ref mut scanout) = self.scanouts[scanout_id as usize] {
             scanout.required_buffer_size = required_buffer_size;
         } else {
@@ -147,12 +213,12 @@ impl DisplayBackendBasicFramebuffer for GtkDisplayBackend {
         Ok(())
     }
 
-    fn alloc_frame(&mut self, scanout_id: u32) -> Result<(u32, &mut [u8]), DisplayBackendError> {
+    fn alloc_frame(&mut self, scanout_id: u32) -> Result<u32, DisplayBackendError> {
         let Some(scanout) = &mut self.scanouts[scanout_id as usize] else {
             return Err(DisplayBackendError::InvalidScanoutId);
         };
 
-        // We only support one buffer "in-flight"
+        // One buffer stays "in-flight" per scanout until it is presented.
         if !scanout.current_buffer.is_empty() {
             return Err(DisplayBackendError::OutOfBuffers);
         }
@@ -162,7 +228,20 @@ impl DisplayBackendBasicFramebuffer for GtkDisplayBackend {
             .current_buffer
             .resize(scanout.required_buffer_size, 0);
 
-        Ok((1, scanout.current_buffer.as_mut()))
+        let frame_id = self.next_frame_id;
+        self.next_frame_id += 1;
+        self.frames.insert(frame_id, FrameState { scanout_id });
+        Ok(frame_id)
+    }
+
+    fn frame_buffer(&mut self, frame_id: u32) -> Result<&mut [u8], DisplayBackendError> {
+        let Some(state) = self.frames.get(&frame_id) else {
+            return Err(DisplayBackendError::InvalidParam);
+        };
+        let Some(scanout) = self.scanouts[state.scanout_id as usize].as_mut() else {
+            return Err(DisplayBackendError::InvalidScanoutId);
+        };
+        Ok(scanout.current_buffer.as_mut())
     }
 
     fn present_frame(
@@ -171,7 +250,12 @@ impl DisplayBackendBasicFramebuffer for GtkDisplayBackend {
         frame_id: u32,
         rect: Option<&Rect>,
     ) -> Result<(), DisplayBackendError> {
-        assert_eq!(frame_id, 1);
+        let Some(state) = self.frames.remove(&frame_id) else {
+            return Err(DisplayBackendError::InvalidParam);
+        };
+        if state.scanout_id != scanout_id {
+            return Err(DisplayBackendError::InvalidScanoutId);
+        }
 
         let Some(scanout) = &mut self.scanouts[scanout_id as usize] else {
             return Err(DisplayBackendError::InvalidScanoutId);
@@ -189,78 +273,16 @@ impl DisplayBackendBasicFramebuffer for GtkDisplayBackend {
             .unwrap();
         Ok(())
     }
-}
 
-fn resource_format_into_gdk(format: ResourceFormat) -> MemoryFormat {
-    match format {
-        // Map formats with alpha channel to X variants - the guest treats alpha
-        // as opaque (0xff), but GTK blends it with the background, making content
-        // invisible. Ignoring alpha fixes white-on-white rendering issues.
-        ResourceFormat::BGRA => MemoryFormat::B8g8r8x8,
-        ResourceFormat::BGRX => MemoryFormat::B8g8r8x8,
-        ResourceFormat::ARGB => MemoryFormat::X8r8g8b8,
-        ResourceFormat::XRGB => MemoryFormat::X8r8g8b8,
-        ResourceFormat::RGBA => MemoryFormat::R8g8b8x8,
-        ResourceFormat::XBGR => MemoryFormat::X8b8g8r8,
-        ResourceFormat::ABGR => MemoryFormat::X8b8g8r8,
-        ResourceFormat::RGBX => MemoryFormat::R8g8b8x8,
-    }
-}
-
-struct Scanout {
-    buffer_tx: Sender<Vec<u8>>,
-    buffer_rx: Receiver<Vec<u8>>,
-    required_buffer_size: usize,
-    current_buffer: Vec<u8>,
-    #[cfg(target_os = "linux")]
-    has_dmabuf: bool,
-}
-
-impl Scanout {
-    fn take_buffer(&mut self) -> Bytes {
-        Bytes::from_owned(BufferReturner {
-            return_tx: self.buffer_tx.clone(),
-            buf: mem::take(&mut self.current_buffer),
-        })
-    }
-}
-
-struct BufferReturner {
-    return_tx: Sender<Vec<u8>>,
-    buf: Vec<u8>,
-}
-
-impl AsRef<[u8]> for BufferReturner {
-    fn as_ref(&self) -> &[u8] {
-        &self.buf
-    }
-}
-
-impl Drop for BufferReturner {
-    fn drop(&mut self) {
-        match self.return_tx.try_send(mem::take(&mut self.buf)) {
-            Ok(_) => (),
-            // We can just drop the buffer if the other party doesn't exist anymore.
-            Err(TrySendError::Disconnected(_)) => (),
-            Err(TrySendError::Full(_)) => {
-                error!(
-                    "Either the channel is too small or we have more than MAX_DISPLAY_BUFFERS buffers!?"
-                );
-            }
+    fn discard_frame(&mut self, frame_id: u32) {
+        let Some(state) = self.frames.remove(&frame_id) else {
+            return;
+        };
+        if let Some(scanout) = self.scanouts[state.scanout_id as usize].as_mut() {
+            scanout.current_buffer.clear();
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-impl DisplayBackendDmabuf for GtkDisplayBackend {
-    fn disable_scanout(&mut self, scanout_id: u32) -> Result<(), DisplayBackendError> {
-        self.scanouts[scanout_id as usize] = None;
-        self.channel
-            .send(DisplayEvent::DisableScanout { scanout_id })
-            .unwrap();
-        Ok(())
-    }
-
+    #[cfg(target_os = "linux")]
     fn import_dmabuf(&mut self, dmabuf_export: &DmabufExport) -> Result<u32, DisplayBackendError> {
         let dmabuf_id = self.next_dmabuf_id;
         self.next_dmabuf_id += 1;
@@ -275,6 +297,7 @@ impl DisplayBackendDmabuf for GtkDisplayBackend {
         Ok(dmabuf_id)
     }
 
+    #[cfg(target_os = "linux")]
     fn unref_dmabuf(&mut self, dmabuf_id: u32) -> Result<(), DisplayBackendError> {
         self.channel
             .send(DisplayEvent::UnrefDmabuf { dmabuf_id })
@@ -283,6 +306,7 @@ impl DisplayBackendDmabuf for GtkDisplayBackend {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn configure_scanout_dmabuf(
         &mut self,
         scanout_id: u32,
@@ -326,6 +350,7 @@ impl DisplayBackendDmabuf for GtkDisplayBackend {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn present_dmabuf(
         &mut self,
         scanout_id: u32,
@@ -357,185 +382,62 @@ impl DisplayBackendDmabuf for GtkDisplayBackend {
     }
 }
 
-impl IntoDisplayBackend<PollableChannelSender<DisplayEvent>> for GtkDisplayBackend {
-    fn into_display_backend(
-        userdata: Option<&PollableChannelSender<DisplayEvent>>,
-    ) -> DisplayBackend<'_> {
-        extern "C" fn create_fn(
-            instance: *mut *mut c_void,
-            userdata: *const c_void,
-            _reserved: *const c_void,
-        ) -> i32 {
-            unsafe {
-                assert_ne!(instance, null_mut());
-                let userdata_ref =
-                    (userdata as *const PollableChannelSender<DisplayEvent>).as_ref();
-                *(instance as *mut *mut GtkDisplayBackend) =
-                    Box::into_raw(Box::new(GtkDisplayBackend::new(userdata_ref)));
+fn resource_format_into_gdk(format: ResourceFormat) -> MemoryFormat {
+    match format {
+        // Map formats with alpha channel to X variants - the guest treats alpha
+        // as opaque (0xff), but GTK blends it with the background, making content
+        // invisible. Ignoring alpha fixes white-on-white rendering issues.
+        ResourceFormat::BlueGreenRedAlpha => MemoryFormat::B8g8r8x8,
+        ResourceFormat::BlueGreenRedPad => MemoryFormat::B8g8r8x8,
+        ResourceFormat::AlphaRedGreenBlue => MemoryFormat::X8r8g8b8,
+        ResourceFormat::PadRedGreenBlue => MemoryFormat::X8r8g8b8,
+        ResourceFormat::RedGreenBlueAlpha => MemoryFormat::R8g8b8x8,
+        ResourceFormat::PadBlueGreenRed => MemoryFormat::X8b8g8r8,
+        ResourceFormat::AlphaBlueGreenRed => MemoryFormat::X8b8g8r8,
+        ResourceFormat::RedGreenBluePad => MemoryFormat::R8g8b8x8,
+    }
+}
+
+struct Scanout {
+    buffer_tx: Sender<Vec<u8>>,
+    buffer_rx: Receiver<Vec<u8>>,
+    required_buffer_size: usize,
+    current_buffer: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    has_dmabuf: bool,
+}
+
+impl Scanout {
+    fn take_buffer(&mut self) -> Bytes {
+        Bytes::from_owned(BufferReturner {
+            return_tx: self.buffer_tx.clone(),
+            buf: mem::take(&mut self.current_buffer),
+        })
+    }
+}
+
+struct BufferReturner {
+    return_tx: Sender<Vec<u8>>,
+    buf: Vec<u8>,
+}
+
+impl AsRef<[u8]> for BufferReturner {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl Drop for BufferReturner {
+    fn drop(&mut self) {
+        match self.return_tx.try_send(mem::take(&mut self.buf)) {
+            Ok(_) => (),
+            // We can just drop the buffer if the other party doesn't exist anymore.
+            Err(TrySendError::Disconnected(_)) => (),
+            Err(TrySendError::Full(_)) => {
+                error!(
+                    "Either the channel is too small or we have more than MAX_DISPLAY_BUFFERS buffers!?"
+                );
             }
-            0
-        }
-
-        extern "C" fn destroy_fn(instance: *mut c_void) -> i32 {
-            drop(unsafe { Box::from_raw(instance as *mut GtkDisplayBackend) });
-            0
-        }
-
-        fn cast_instance(instance: *mut c_void) -> &'static mut GtkDisplayBackend {
-            assert_ne!(instance, null_mut());
-            unsafe { &mut *(instance as *mut GtkDisplayBackend) }
-        }
-
-        unsafe fn ptr_to_option_ref<'a, T>(x: *const T) -> Option<&'a T> {
-            unsafe { x.as_ref() }
-        }
-
-        fn from_rust_result(result: Result<(), DisplayBackendError>) -> i32 {
-            match result {
-                Ok(()) => 0,
-                Err(e) => e as i32,
-            }
-        }
-
-        extern "C" fn configure_scanout_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            display_width: u32,
-            display_height: u32,
-            width: u32,
-            height: u32,
-            format: u32,
-        ) -> i32 {
-            let Ok(format) = ResourceFormat::try_from(format) else {
-                return DisplayBackendError::InvalidParam as i32;
-            };
-
-            from_rust_result(cast_instance(instance).configure_scanout(
-                scanout_id,
-                display_width,
-                display_height,
-                width,
-                height,
-                format,
-            ))
-        }
-
-        extern "C" fn disable_scanout_fn(instance: *mut c_void, scanout_id: u32) -> i32 {
-            from_rust_result(DisplayBackendBasicFramebuffer::disable_scanout(
-                &mut *cast_instance(instance),
-                scanout_id,
-            ))
-        }
-
-        extern "C" fn alloc_frame_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            buffer: *mut *mut u8,
-            buffer_size: *mut usize,
-        ) -> i32 {
-            match cast_instance(instance).alloc_frame(scanout_id) {
-                Ok((frame_id, allocated_buffer)) => {
-                    unsafe {
-                        *buffer_size = allocated_buffer.len();
-                        *buffer = allocated_buffer.as_mut_ptr();
-                    }
-                    frame_id as i32
-                }
-                Err(e) => e as i32,
-            }
-        }
-
-        extern "C" fn present_frame_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            frame_id: u32,
-            rect: *const Rect,
-        ) -> i32 {
-            let rect = unsafe { ptr_to_option_ref(rect) };
-            from_rust_result(cast_instance(instance).present_frame(scanout_id, frame_id, rect))
-        }
-
-        #[cfg(target_os = "linux")]
-        extern "C" fn import_dmabuf_fn(
-            instance: *mut c_void,
-            dmabuf_export: *const DmabufExport,
-        ) -> i32 {
-            let dmabuf = unsafe { ptr_to_option_ref(dmabuf_export) }
-                .expect("dmabuf_export must not be null");
-            match cast_instance(instance).import_dmabuf(dmabuf) {
-                Ok(dmabuf_id) => dmabuf_id as i32,
-                Err(e) => e as i32,
-            }
-        }
-
-        #[cfg(target_os = "linux")]
-        extern "C" fn unref_dmabuf_fn(instance: *mut c_void, dmabuf_id: u32) -> i32 {
-            from_rust_result(cast_instance(instance).unref_dmabuf(dmabuf_id))
-        }
-
-        #[cfg(target_os = "linux")]
-        extern "C" fn configure_scanout_dmabuf_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            display_width: u32,
-            display_height: u32,
-            dmabuf_id: u32,
-            src_rect: *const Rect,
-        ) -> i32 {
-            let src_rect = unsafe { ptr_to_option_ref(src_rect) };
-            from_rust_result(cast_instance(instance).configure_scanout_dmabuf(
-                scanout_id,
-                display_width,
-                display_height,
-                dmabuf_id,
-                src_rect,
-            ))
-        }
-
-        #[cfg(target_os = "linux")]
-        extern "C" fn present_dmabuf_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            damage_area: *const Rect,
-        ) -> i32 {
-            let damage_area = unsafe { ptr_to_option_ref(damage_area) };
-            from_rust_result(cast_instance(instance).present_dmabuf(scanout_id, damage_area))
-        }
-
-        DisplayBackend {
-            create_userdata: userdata.map_or(null(), |t| from_ref(t) as *const c_void),
-            create_userdata_lifetime: PhantomData,
-            #[cfg(target_os = "linux")]
-            features: (DisplayFeatures::BASIC_FRAMEBUFFER | DisplayFeatures::DMABUF_CONSUMER)
-                .bits(),
-            #[cfg(not(target_os = "linux"))]
-            features: DisplayFeatures::BASIC_FRAMEBUFFER.bits(),
-            create_fn: Some(create_fn),
-            vtable: DisplayVtable {
-                basic_framebuffer: DisplayBasicFramebufferVtable {
-                    destroy: Some(destroy_fn),
-                    configure_scanout: Some(configure_scanout_fn),
-                    disable_scanout: Some(disable_scanout_fn),
-                    alloc_frame: Some(alloc_frame_fn),
-                    present_frame: Some(present_frame_fn),
-                    #[cfg(target_os = "linux")]
-                    import_dmabuf: Some(import_dmabuf_fn),
-                    #[cfg(target_os = "linux")]
-                    unref_dmabuf: Some(unref_dmabuf_fn),
-                    #[cfg(target_os = "linux")]
-                    configure_scanout_dmabuf: Some(configure_scanout_dmabuf_fn),
-                    #[cfg(target_os = "linux")]
-                    present_dmabuf: Some(present_dmabuf_fn),
-                    #[cfg(not(target_os = "linux"))]
-                    import_dmabuf: None,
-                    #[cfg(not(target_os = "linux"))]
-                    unref_dmabuf: None,
-                    #[cfg(not(target_os = "linux"))]
-                    configure_scanout_dmabuf: None,
-                    #[cfg(not(target_os = "linux"))]
-                    present_dmabuf: None,
-                },
-            },
         }
     }
 }

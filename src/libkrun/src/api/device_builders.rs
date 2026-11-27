@@ -28,7 +28,9 @@ use crate::vmm::builder::attach_pci_device;
 use crate::vmm::builder::{attach_mmio_device, setup_terminal_raw_mode};
 use crate::vmm::device_manager::shm::ShmManager;
 #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-use devices::display::{DisplayInfo, DisplayInfoEdid, PhysicalSize};
+use devices::display::MAX_DISPLAYS;
+#[cfg(any(feature = "gpu", all(feature = "vhost-user", target_os = "linux")))]
+use devices::display::NoopDisplayBackend;
 use devices::legacy::IrqChip;
 #[cfg(all(feature = "gpu", target_os = "linux"))]
 use devices::virtio::CrossDomainChannel;
@@ -45,6 +47,8 @@ use devices::virtio::gpu::GpuBackendConfig;
 #[cfg(all(feature = "gpu", target_os = "linux"))]
 use devices::virtio::gpu::GpuError;
 use devices::virtio::{PortDescription, VirtioDevice, VirtioShmRegion, VmmExitObserver, port_io};
+#[cfg(any(feature = "gpu", feature = "vhost-user"))]
+use krun_display::DisplayBackendFactory;
 #[cfg(all(unix, feature = "input"))]
 use krun_input::{InputEventsImpl, InputQueryConfig};
 use polly::event_manager::{EventManager, Subscriber};
@@ -2036,164 +2040,18 @@ impl<'vmm> AttachDevice<'vmm> for NetDevice {
     }
 }
 
-/// Builder for display configuration.
+/// The display backend factory's display count, checked against the GPU's
+/// scanout limit.
 #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-pub struct DisplayInfoBuilder {
-    pub(crate) inner: DisplayInfo,
-}
-
-#[cfg_attr(
-    feature = "ffi",
-    ffier::export(cfg = "any(feature = \"gpu\", feature = \"vhost-user\")")
-)]
-#[cfg_attr(
-    not(feature = "ffi"),
-    cfg(any(feature = "gpu", feature = "vhost-user"))
-)]
-impl DisplayInfoBuilder {
-    pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            inner: DisplayInfo::new(width, height),
-        }
+fn display_count(factory: &impl DisplayBackendFactory) -> Result<u32, ConfigurationError> {
+    let count = factory.display_count();
+    if count as usize > MAX_DISPLAYS {
+        return Err(ConfigurationError::invalid_arg(
+            "factory",
+            format!("display backend reports {count} displays, the maximum is {MAX_DISPLAYS}"),
+        ));
     }
-
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn edid(mut self, edid: &[u8]) -> Self {
-        self.inner.edid = DisplayInfoEdid::Provided(edid.to_vec().into_boxed_slice());
-        self
-    }
-
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn dpi(mut self, dpi: u32) -> Self {
-        match &mut self.inner.edid {
-            DisplayInfoEdid::Generated(params) => {
-                params.physical_size = PhysicalSize::Dpi(dpi);
-            }
-            DisplayInfoEdid::Provided(_) => {}
-        }
-        self
-    }
-
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn physical_size(mut self, width_mm: u16, height_mm: u16) -> Self {
-        match &mut self.inner.edid {
-            DisplayInfoEdid::Generated(params) => {
-                params.physical_size = PhysicalSize::DimensionsMillimeters(width_mm, height_mm);
-            }
-            DisplayInfoEdid::Provided(_) => {}
-        }
-        self
-    }
-
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn refresh_rate(mut self, rate: u32) -> Self {
-        match &mut self.inner.edid {
-            DisplayInfoEdid::Generated(params) => {
-                params.refresh_rate = rate;
-            }
-            DisplayInfoEdid::Provided(_) => {}
-        }
-        self
-    }
-
-    /// Set the PNP manufacturer ID and product name of the generated EDID.
-    ///
-    /// `manufacturer` must be exactly 3 ASCII uppercase letters and
-    /// `display_name` at most 13 bytes, matching the EDID descriptor limits.
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn edid_name(
-        mut self,
-        manufacturer: &str,
-        display_name: &str,
-    ) -> Result<Self, ConfigurationError> {
-        let DisplayInfoEdid::Generated(params) = &mut self.inner.edid else {
-            return Ok(self);
-        };
-        let mfr = manufacturer.as_bytes();
-        if mfr.len() != 3 || !mfr.iter().all(u8::is_ascii_uppercase) {
-            return Err(ConfigurationError::invalid_arg(
-                "manufacturer",
-                format!("EDID manufacturer ID {manufacturer:?} is not 3 uppercase ASCII letters"),
-            ));
-        }
-        if display_name.is_empty() || display_name.len() > 13 {
-            return Err(ConfigurationError::invalid_arg(
-                "display_name",
-                format!("EDID display name {display_name:?} is not 1 to 13 bytes long"),
-            ));
-        }
-        params.manufacturer = [mfr[0], mfr[1], mfr[2]];
-        params.display_name = display_name.to_string();
-        Ok(self)
-    }
-}
-
-/// Wraps the pre-ffier display backend and owns the list of displays.
-#[cfg(any(feature = "gpu", feature = "vhost-user"))]
-#[allow(dead_code)]
-pub struct DisplayBackend {
-    pub(crate) inner: krun_display::DisplayBackend<'static>,
-    pub(crate) displays: Vec<DisplayInfo>,
-}
-
-#[cfg_attr(
-    feature = "ffi",
-    ffier::export(cfg = "any(feature = \"gpu\", feature = \"vhost-user\")")
-)]
-#[cfg_attr(
-    not(feature = "ffi"),
-    cfg(any(feature = "gpu", feature = "vhost-user"))
-)]
-impl DisplayBackend {
-    /// Create from the opaque pre-ffier `krun_display_backend` vtable pointer.
-    ///
-    /// # Safety
-    ///
-    /// `vtable` must point to a valid `krun_display_backend` struct of at least
-    /// `vtable_size` bytes. The struct is copied — the caller retains ownership
-    /// of the original.
-    pub fn new(
-        vtable: *const std::ffi::c_void,
-        vtable_size: usize,
-    ) -> Result<Self, ConfigurationError> {
-        if vtable_size < std::mem::size_of::<krun_display::DisplayBackend>() {
-            return Err(ConfigurationError::invalid_arg(
-                "vtable_size",
-                "smaller than krun_display_backend",
-            ));
-        }
-        let backend: krun_display::DisplayBackend =
-            unsafe { std::ptr::read_unaligned(vtable as *const krun_display::DisplayBackend) };
-        if !backend.verify() {
-            return Err(ConfigurationError::invalid_arg(
-                "vtable",
-                "not a valid krun_display_backend",
-            ));
-        }
-        Ok(Self {
-            inner: backend,
-            displays: Vec::new(),
-        })
-    }
-
-    /// Create a display backend without a display, for headless GPU
-    /// acceleration.
-    ///
-    /// No scanouts can be configured: every scanout operation is rejected, so
-    /// the GPU is only usable for off-screen rendering.
-    pub fn new_noop() -> Self {
-        use devices::display::NoopDisplayBackend;
-        use krun_display::IntoDisplayBackend;
-
-        Self {
-            inner: NoopDisplayBackend::into_display_backend(None),
-            displays: Vec::new(),
-        }
-    }
-
-    pub fn add_display(&mut self, display: DisplayInfoBuilder) {
-        self.displays.push(display.inner);
-    }
+    Ok(count)
 }
 
 export_bitflags! {
@@ -2221,11 +2079,43 @@ export_bitflags! {
     }
 }
 
+/// Builds the GPU device for the display backend that was set and registers
+/// it. Built where the backend's concrete type is known, so the device holds
+/// the backend without boxing it.
+#[cfg(feature = "gpu")]
+type AttachGpu =
+    Box<dyn FnOnce(&mut AttachContext, GpuBackendConfig) -> Result<(), ConfigurationError> + Send>;
+
+#[cfg(feature = "gpu")]
+fn attach_gpu(factory: impl DisplayBackendFactory + 'static) -> AttachGpu {
+    Box::new(move |ctx, backend_config| {
+        let num_scanouts = display_count(&factory)?;
+        let gpu = devices::virtio::Gpu::new(
+            backend_config,
+            num_scanouts,
+            factory,
+            #[cfg(target_os = "macos")]
+            ctx.map_sender().expect("macOS requires map_sender for GPU"),
+        )
+        .map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the GPU device: {e:?}").into())
+        })?;
+
+        let inner = Arc::new(Mutex::new(gpu));
+
+        if let Some(region) = ctx.resolved_gpu_shm_region() {
+            inner.lock().unwrap().set_shm_region(region.into());
+        }
+
+        ctx.register(inner)
+    })
+}
+
 /// A virtio GPU device.
 #[cfg(feature = "gpu")]
 pub struct GpuDevice {
     backend_config: GpuBackendConfig,
-    backend: DisplayBackend,
+    attach: AttachGpu,
     shm_size: usize,
 }
 
@@ -2273,14 +2163,17 @@ impl GpuDevice {
 
         Ok(Self {
             backend_config: GpuBackendConfig::new(capsets.bits()),
-            backend: DisplayBackend::new_noop(),
+            attach: attach_gpu(NoopDisplayBackend),
             shm_size: Self::DEFAULT_SHM_SIZE,
         })
     }
 
-    /// Replace the display backend and its scanouts.
-    pub fn set_display_backend(&mut self, backend: DisplayBackend) {
-        self.backend = backend;
+    /// Replace the display backend. The backend reports the displays.
+    ///
+    /// The device calls [`DisplayBackendFactory::create`] on the thread that
+    /// will drive the backend.
+    pub fn set_display_backend(&mut self, factory: impl DisplayBackendFactory + 'static) {
+        self.attach = attach_gpu(factory);
     }
 
     /// Use EGL for the host renderer. Defaults to off.
@@ -2388,26 +2281,7 @@ impl<'vmm> AttachDevice<'vmm> for GpuDevice {
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
-        let displays: Box<[DisplayInfo]> = self.backend.displays.into_boxed_slice();
-
-        let gpu = devices::virtio::Gpu::new(
-            self.backend_config,
-            displays,
-            self.backend.inner,
-            #[cfg(target_os = "macos")]
-            ctx.map_sender().expect("macOS requires map_sender for GPU"),
-        )
-        .map_err(|e| {
-            ConfigurationError::Internal(format!("cannot create the GPU device: {e:?}").into())
-        })?;
-
-        let inner = Arc::new(Mutex::new(gpu));
-
-        if let Some(region) = ctx.resolved_gpu_shm_region() {
-            inner.lock().unwrap().set_shm_region(region.into());
-        }
-
-        ctx.register(inner)
+        (self.attach)(ctx, self.backend_config)
     }
 }
 
@@ -2420,12 +2294,45 @@ impl<'vmm> AttachDevice<'vmm> for GpuDevice {
 /// `create_guest_memory`'s `use_vhost_user` argument automatically.
 #[cfg(all(feature = "vhost-user", target_os = "linux"))]
 pub struct VhostUserDevice {
+    spec: VhostUserSpec,
+    attach: AttachVhostUser,
+}
+
+/// What a vhost-user device connects to.
+#[cfg(all(feature = "vhost-user", target_os = "linux"))]
+struct VhostUserSpec {
     device_type: u32,
     socket_path: String,
     name: String,
     num_queues: u16,
     queue_sizes: Vec<u16>,
-    backend: Option<DisplayBackend>,
+}
+
+/// Builds the vhost-user device for the display backend that was set, if any,
+/// and registers it. Built where the backend's concrete type is known.
+#[cfg(all(feature = "vhost-user", target_os = "linux"))]
+type AttachVhostUser =
+    Box<dyn FnOnce(&mut AttachContext, VhostUserSpec) -> Result<(), ConfigurationError> + Send>;
+
+#[cfg(all(feature = "vhost-user", target_os = "linux"))]
+fn attach_vhost_user<F: DisplayBackendFactory + 'static>(factory: Option<F>) -> AttachVhostUser {
+    Box::new(move |ctx, spec| {
+        if let Some(factory) = &factory {
+            display_count(factory)?;
+        }
+        let device = devices::virtio::VhostUserDevice::new(
+            &spec.socket_path,
+            spec.device_type,
+            spec.name,
+            spec.num_queues,
+            &spec.queue_sizes,
+            factory,
+        )
+        .map_err(os_error("set up the vhost-user device"))?;
+        let inner = Arc::new(Mutex::new(device));
+        ctx.subscribe_events(inner.clone())?;
+        ctx.register(inner)
+    })
 }
 
 #[cfg_attr(
@@ -2460,18 +2367,21 @@ impl VhostUserDevice {
             name.to_string()
         };
         Ok(Self {
-            device_type,
-            socket_path: socket_path.to_string(),
-            name,
-            num_queues,
-            queue_sizes: queue_sizes.to_vec(),
-            backend: None,
+            spec: VhostUserSpec {
+                device_type,
+                socket_path: socket_path.to_string(),
+                name,
+                num_queues,
+                queue_sizes: queue_sizes.to_vec(),
+            },
+            attach: attach_vhost_user::<NoopDisplayBackend>(None),
         })
     }
 
     /// Set the display backend for this device (for vhost-user GPU devices).
-    pub fn set_display_backend(&mut self, backend: DisplayBackend) {
-        self.backend = Some(backend);
+    /// The backend reports the displays.
+    pub fn set_display_backend(&mut self, factory: impl DisplayBackendFactory + 'static) {
+        self.attach = attach_vhost_user(Some(factory));
     }
 }
 
@@ -2494,23 +2404,7 @@ impl<'vmm> AttachDevice<'vmm> for VhostUserDevice {
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
-        let (gpu_displays, display_backend) = match self.backend {
-            Some(b) => (b.displays, Some(b.inner)),
-            None => (Vec::new(), None),
-        };
-        let device = devices::virtio::VhostUserDevice::new(
-            &self.socket_path,
-            self.device_type,
-            self.name.clone(),
-            self.num_queues,
-            &self.queue_sizes,
-            gpu_displays,
-            display_backend,
-        )
-        .map_err(os_error("set up the vhost-user device"))?;
-        let inner = Arc::new(Mutex::new(device));
-        ctx.subscribe_events(inner.clone())?;
-        ctx.register(inner)
+        (self.attach)(ctx, self.spec)
     }
 }
 
@@ -2649,16 +2543,6 @@ mod tests {
 
         balloon.set_free_page_reporting_mode(FreePageReportingMode::Default);
         assert!(!balloon.requirements().replaces_guest_ram);
-    }
-}
-
-#[cfg(all(test, any(feature = "gpu", feature = "vhost-user")))]
-mod display_backend_tests {
-    use super::DisplayBackend;
-
-    #[test]
-    fn noop_display_backend_instantiates() {
-        DisplayBackend::new_noop().inner.create_instance().unwrap();
     }
 }
 

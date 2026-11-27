@@ -133,8 +133,18 @@ jobs:
       - name: Regenerate init-blob bindings
         run: make gen-init-blob-bindings
 
+      # The callback tests dlopen target/debug/libkrun.so, so the library needs
+      # every device whose callback vocabulary they exercise. `make
+      # gen-libkrun-bindings` above builds only `ffi,input`, which would leave
+      # the display symbols out.
+      - name: Build libkrun for the callback tests
+        run: cargo build --locked -p libkrun --features ffi,input,gpu
+
       - name: Test generated input callbacks
         run: cargo test --locked --manifest-path bindings/libkrun-via-cdylib/Cargo.toml --features ffier-dynlookup --test input_backend -- --ignored
+
+      - name: Test generated display callbacks
+        run: cargo test --locked --manifest-path bindings/libkrun-via-cdylib/Cargo.toml --features ffier-dynlookup,gpu --test display_backend -- --ignored
 
       - name: Verify libkrun bindings are up to date
         run: |

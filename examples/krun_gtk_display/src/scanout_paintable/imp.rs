@@ -11,7 +11,7 @@ use gtk::{
     subclass::prelude::*,
 };
 #[cfg(target_os = "linux")]
-use krun_display::Rect as KrunRect;
+use krun::Rect as KrunRect;
 
 use log::debug;
 use std::cell::{Cell, RefCell};
@@ -84,10 +84,10 @@ pub fn build_dmabuf_texture(
             .set_update_region(Some(&region));
     }
 
-    for i in 0..n_planes as usize {
-        let stride = dmabuf.strides[i];
-        let offset = dmabuf.offsets[i];
-        let fd = dmabuf.dmabuf_fds[i];
+    for (i, plane) in crate::display_worker::planes(&dmabuf).enumerate() {
+        let stride = plane.stride;
+        let offset = plane.offset;
+        let fd = plane.fd;
 
         builder = builder
             .set_stride(i as u32, stride)
@@ -114,7 +114,9 @@ pub fn build_dmabuf_texture(
             log::error!(
                 "Failed to build dmabuf texture: {e} (n_planes={}, fds={:?}, fourcc=0x{:08x}, modifier=0x{:016x})",
                 dmabuf.n_planes,
-                &dmabuf.dmabuf_fds[..dmabuf.n_planes as usize],
+                crate::display_worker::planes(&dmabuf)
+                    .map(|p| p.fd)
+                    .collect::<Vec<_>>(),
                 dmabuf.fourcc,
                 dmabuf.modifier
             );
