@@ -4,6 +4,7 @@ use std::env;
 #[cfg(target_os = "linux")]
 use std::ffi::OsString;
 use std::io::IoSliceMut;
+use std::os::fd::OwnedFd;
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, AsRawFd};
 #[cfg(target_os = "linux")]
@@ -53,13 +54,14 @@ use crate::virtio::fs::ExportTable;
 use crate::virtio::gpu::protocol::VIRTIO_GPU_FLAG_INFO_RING_IDX;
 use crate::virtio::{InterruptTransport, VirtioShmRegion};
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct GpuBackendConfig {
     pub(crate) capset_mask: u64,
     use_egl: bool,
     use_gles: bool,
     use_surfaceless: bool,
     use_render_server: bool,
+    render_server_fd: Option<OwnedFd>,
     #[cfg(target_os = "linux")]
     paths: Vec<RutabagaPath>,
 }
@@ -86,6 +88,10 @@ impl GpuBackendConfig {
 
     pub fn set_render_server(&mut self, enable: bool) {
         self.use_render_server = enable;
+    }
+
+    pub fn set_render_server_fd(&mut self, fd: Option<OwnedFd>) {
+        self.render_server_fd = fd;
     }
 
     #[cfg(target_os = "linux")]
@@ -386,13 +392,15 @@ impl VirtioGpu {
         queue_ctl: Arc<Mutex<VirtQueue>>,
         interrupt: InterruptTransport,
         fence_state: Arc<Mutex<FenceState>>,
-        config: &GpuBackendConfig,
+        config: GpuBackendConfig,
         export_table: Option<ExportTable>,
     ) -> Option<Rutabaga> {
         let fence =
             Self::create_fence_handler(mem, queue_ctl.clone(), fence_state.clone(), interrupt);
 
         let venus = config.capset_mask & (1 << RUTABAGA_CAPSET_VENUS) != 0;
+        let use_render_server =
+            config.use_render_server || venus || config.render_server_fd.is_some();
         // Rutabaga selects the renderer and sets NO_VIRGL for nonempty masks.
         // Select 2D by default so an empty mask advertises zero capsets.
         let mut builder = RutabagaBuilder::new(config.capset_mask, fence)
@@ -400,12 +408,14 @@ impl VirtioGpu {
             .set_use_egl(config.use_egl)
             .set_use_gles(config.use_gles)
             .set_use_surfaceless(config.use_surfaceless)
-            .set_use_render_server(config.use_render_server || venus);
+            .set_use_render_server(use_render_server);
 
         #[cfg(target_os = "linux")]
         {
             builder = builder.set_rutabaga_paths(config.rutabaga_paths());
         }
+
+        builder = builder.set_server_descriptor(config.render_server_fd.map(Into::into));
 
         if let Some(export_table) = export_table {
             let lookup: Arc<dyn VirtioFsLookup> = Arc::new(ExportTableLookup::new(export_table));
@@ -435,7 +445,7 @@ impl VirtioGpu {
         mem: GuestMemoryMmap,
         queue_ctl: Arc<Mutex<VirtQueue>>,
         interrupt: InterruptTransport,
-        config: &GpuBackendConfig,
+        config: GpuBackendConfig,
         #[cfg(target_os = "macos")] map_sender: Sender<WorkerMessage>,
         export_table: Option<ExportTable>,
         displays: Box<[DisplayInfo]>,
