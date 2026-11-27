@@ -214,7 +214,8 @@ The runner links libkrun statically, so the only external binary is an ABI 6
 `libkrunfw.dll` built from the [libkrunfw](https://github.com/containers/libkrunfw)
 sources. From the repository root, run the PowerShell launcher with its path:
 `tests/run.ps1` is the Windows counterpart of `run.sh`. It cross-builds the
-Linux guest agent with LLVM and runs the `tsi-whp-*` integration tests.
+Linux guest agent with LLVM and runs every case registered for Windows hosts;
+the not-yet-supported ones report SKIP with the reason.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tests\run.ps1 -FirmwarePath 'C:\path\to\libkrunfw.dll'
@@ -222,6 +223,9 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\tests\run.ps1 -F
 
 Runner arguments such as `--keep-all` or `--base-dir` can be appended and are
 forwarded to the runner.
+Windows AF_UNIX socket paths are limited to 107 bytes in UTF-8. If the
+default `%TEMP%` path is too long, append `--base-dir C:\kt` or another short,
+writable directory to the command.
 
 `RemoteSigned` applies to the new PowerShell session and its child sessions.
 Group Policy settings take precedence.

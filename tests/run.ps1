@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$FirmwarePath,
 
-    [string]$TestCase = 'tsi-whp-*',
+    [string]$TestCase = '*',
 
     # Arguments forwarded to the runner, e.g. --keep-all or --base-dir.
     [Parameter(ValueFromRemainingArguments = $true)]
