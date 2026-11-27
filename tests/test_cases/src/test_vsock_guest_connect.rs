@@ -1,8 +1,8 @@
 #![cfg(any(feature = "host", target_os = "linux"))]
 
+use crate::unix_net::UnixStream;
 use macros::{guest, host};
 use std::io::{ErrorKind, Read};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 pub struct TestVsockGuestConnect;
@@ -37,9 +37,9 @@ mod host {
     #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
+    use crate::unix_net::UnixListener;
     use std::io::Write;
     use std::mem;
-    use std::os::unix::net::UnixListener;
     use std::thread;
 
     use crate::common::{build_init_config, setup_standard_devices};

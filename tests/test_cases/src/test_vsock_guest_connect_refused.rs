@@ -17,9 +17,9 @@ mod host {
     #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
+    use crate::unix_net::UnixListener;
     use std::io::Write;
     use std::mem;
-    use std::os::unix::net::UnixListener;
     use std::thread;
 
     use crate::common::{build_init_config, setup_standard_devices};
@@ -80,12 +80,12 @@ mod host {
 mod guest {
     use super::*;
     use crate::Test;
+    use crate::unix_net::UnixStream;
     use nix::errno::Errno;
     use nix::libc::VMADDR_CID_HOST;
     use nix::sys::socket::{AddressFamily, SockFlag, SockType, VsockAddr, connect, socket};
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
     const UNMAPPED_PORT: u32 = 1236;

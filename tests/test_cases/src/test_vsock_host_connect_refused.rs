@@ -11,10 +11,10 @@ const READY_PORT: u32 = 1234;
 #[host]
 mod host {
     use super::*;
+    use crate::unix_net::{UnixListener, UnixStream};
     #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
     use std::io::{Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
     use std::{mem, thread};
@@ -161,11 +161,11 @@ mod host {
 mod guest {
     use super::*;
     use crate::Test;
+    use crate::unix_net::UnixStream;
     use nix::libc::VMADDR_CID_HOST;
     use nix::sys::socket::{AddressFamily, SockFlag, SockType, VsockAddr, connect, socket};
     use std::io::Read;
     use std::os::fd::AsRawFd;
-    use std::os::unix::net::UnixStream;
 
     impl Test for TestVsockHostConnectRefused {
         fn in_guest(self: Box<Self>) {

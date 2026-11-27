@@ -35,10 +35,10 @@ mod host {
     #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
+    use crate::unix_net::{UnixListener, UnixStream};
     use anyhow::{Context, ensure};
     use std::io::{Read, Write};
     use std::net::Shutdown;
-    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
     use std::thread;
     use std::time::Instant;
@@ -151,6 +151,7 @@ mod host {
 mod guest {
     use super::*;
     use crate::Test;
+    use crate::unix_net::UnixStream;
     use nix::libc::VMADDR_CID_HOST;
     use nix::sys::socket::{
         AddressFamily, Backlog, SockFlag, SockType, VsockAddr, accept, bind, connect, listen,
@@ -158,7 +159,6 @@ mod guest {
     };
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::net::UnixStream;
 
     fn vsock_connect(port: u32) -> UnixStream {
         let sock = socket(
