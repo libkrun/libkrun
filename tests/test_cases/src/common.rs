@@ -6,10 +6,8 @@ use std::fs::{self, create_dir};
 use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::path::Path;
-#[cfg(unix)]
 use std::path::PathBuf;
 
-#[cfg(unix)]
 use anyhow::Context;
 #[cfg(all(unix, feature = "dynamic-linking"))]
 use krun::DeviceManager;
@@ -17,12 +15,16 @@ use krun::DeviceManager;
 #[cfg(unix)]
 use crate::TestSetup;
 
+pub fn guest_agent_path() -> anyhow::Result<PathBuf> {
+    std::env::var_os("KRUN_TEST_GUEST_AGENT_PATH")
+        .map(PathBuf::from)
+        .context("KRUN_TEST_GUEST_AGENT_PATH env variable not set")
+}
+
 #[cfg(unix)]
 fn copy_guest_agent(dir: &Path) -> anyhow::Result<()> {
-    let path = std::env::var_os("KRUN_TEST_GUEST_AGENT_PATH")
-        .context("KRUN_TEST_GUEST_AGENT_PATH env variable not set")?;
     let output_path = dir.join("guest-agent");
-    fs::copy(path, output_path).context("Failed to copy executable into vm")?;
+    fs::copy(guest_agent_path()?, output_path).context("Failed to copy executable into vm")?;
     Ok(())
 }
 
@@ -38,7 +40,6 @@ pub fn setup_rootfs(test_setup: &TestSetup) -> anyhow::Result<PathBuf> {
 }
 
 /// Build an init config for running the guest-agent with the given test case.
-#[cfg(unix)]
 pub fn build_init_config(test_case: &str, guest_env: &[&str]) -> krun_init::Config {
     krun_init::Config::builder()
         .args(&["/guest-agent", test_case])
