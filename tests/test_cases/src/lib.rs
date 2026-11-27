@@ -215,10 +215,27 @@ impl ShouldRun {
     }
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    any(
+        all(windows, feature = "static-linking"),
+        all(target_os = "linux", feature = "guest")
+    )
+))]
+mod test_tsi_windows;
+
 pub fn test_cases() -> Vec<TestCase> {
     let mut cases = Vec::new();
     #[cfg(unix)]
     cases.extend(unix_test_cases());
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(
+            all(windows, feature = "static-linking"),
+            all(target_os = "linux", feature = "guest")
+        )
+    ))]
+    cases.extend(test_tsi_windows::cases());
     cases
 }
 
