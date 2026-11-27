@@ -1,5 +1,5 @@
 [package]
-name = "libkrun-via-libc"
+name = "libkrun-via-cdylib"
 version = "2.0.0-dev"
 edition = "2024"
 description = "Rust client for libkrun (links libkrun.so)"
