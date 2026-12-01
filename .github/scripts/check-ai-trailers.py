@@ -29,34 +29,84 @@ def co_authors(msg: str) -> Iterator[tuple[str, str]]:
             yield m["name"], m["email"]
 
 
-# AGENT:MODEL | AGENT: MODEL | AGENT / MODEL | AGENT (MODEL)
-ASSISTED_BY_RE = _re(
-    r"^(?P<key>Assisted-by|Generated-by):\s*"
-    r"(?P<agent>[A-Za-z][A-Za-z0-9 -]*[A-Za-z0-9])"
+ASSISTED_BY_PREFIX_RE = _re(r"^(?P<key>Assisted-by|Generated-by):\s*")
+
+# One entry of a trailer: NAME | AGENT:MODEL | AGENT: MODEL | AGENT / MODEL
+# | AGENT (MODEL). ";" separates entries, "," separates models of one agent.
+# A bare NAME may be an agent (e.g. "Claude Code") or a model ("Claude Opus 5.5").
+AGENT_ENTRY_RE = _re(
+    r"^(?P<agent>[A-Za-z][A-Za-z0-9 .-]*[A-Za-z0-9])"
     r"(?:"
-    r":\s*(?P<model_colon>.+)"        # AGENT: MODEL or AGENT:MODEL
-    r"| / (?P<model_slash>.+)"        # AGENT / MODEL
-    r"| \((?P<model_paren>.+)\)"      # AGENT (MODEL)
-    r")$"
+    r":\s*(?P<colon>.+)"        # AGENT: MODEL or AGENT:MODEL
+    r"| / (?P<slash>.+)"        # AGENT / MODEL
+    r"| \((?P<paren>.+)\)"      # AGENT (MODEL)
+    r")?$"
 )
-ASSISTED_BY_PREFIX_RE = _re(r"^(Assisted-by|Generated-by):\s")
+
+
+def split_outside_parens(text: str, separator: str) -> list[str]:
+    """Split text on separator, ignoring separators inside parentheses."""
+    parts = []
+    depth = 0
+    start = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif ch == separator and not depth:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
 
 
 def assisted_by(msg: str) -> Iterator[tuple[str, str | None, str | None]]:
     """Yield (key, agent, model) for each Assisted-by/Generated-by trailer.
 
+    Model is None when an entry names only a bare agent or bare model.
+
+    A trailer may list several entries separated by ";", and models of one
+    agent may be separated by ",", e.g. "OpenCode: m1, m2; Cursor: m3" or
+    "Agent1 (m1); Agent2 (m2)".
+
     Yields (key, None, None) for lines that have the trailer prefix but fail
-    the format check.
+    the format check, including empty entries or a separator with no model.
+    A single trailing ";" or "," after a valid entry is ignored.
     """
     for line in msg.splitlines():
-        if not ASSISTED_BY_PREFIX_RE.match(line):
+        prefix = ASSISTED_BY_PREFIX_RE.match(line)
+        if not prefix:
             continue
-        m = ASSISTED_BY_RE.match(line)
-        if m:
-            model = m["model_colon"] or m["model_slash"] or m["model_paren"]
-            yield m["key"], m["agent"], model
-        else:
-            yield line.split(":")[0], None, None
+        groups = [g.strip() for g in split_outside_parens(line[prefix.end():], ";")]
+        if groups and groups[-1] == "":
+            groups.pop()
+        if not groups or any(not g for g in groups):
+            yield prefix["key"], None, None
+            continue
+        parsed: list[tuple[str, str | None]] = []
+        for group in groups:
+            entry = AGENT_ENTRY_RE.match(group)
+            if not entry:
+                parsed = []
+                break
+            agent = entry["agent"]
+            models = entry["colon"] or entry["slash"] or entry["paren"]
+            if models is None:
+                parsed.append((agent, None))
+                continue
+            items = [it.strip() for it in split_outside_parens(models, ",")]
+            if items and items[-1] == "":
+                items.pop()
+            if not items or any(not it or it.endswith(":") for it in items):
+                parsed = []
+                break
+            parsed.extend((agent, it) for it in items)
+        if not parsed:
+            yield prefix["key"], None, None
+            continue
+        for agent, model in parsed:
+            yield prefix["key"], agent, model
 
 
 BANNED_CO_AUTHOR_EMAILS = [
@@ -143,8 +193,12 @@ def main() -> None:
 
     print()
     print("AI tools should use Assisted-by (not Co-authored-by).")
-    print("Expected format:  Assisted-by: <agent>:<model>")
+    print("Preferred format: Assisted-by: <agent>:<model>[, <model>...][; <agent>:<model>]")
+    print("  (a bare model or agent name is also accepted)")
     print("  e.g.  Assisted-by: Claude Code:claude-opus-4.6")
+    print("        Assisted-by: OpenCode: Deepseek-V4.1-flash, GPT-6.1-Sol")
+    print("        Assisted-by: Claude Code")
+    print("        Assisted-by: Claude Opus 5.5")
     print()
     print("Use `git rebase -i` to edit the commit message, then force-push.")
     print("See CONTRIBUTING.md for the full AI attribution policy.")
@@ -162,40 +216,81 @@ def tests() -> None:
             print(f"  FAIL: {label}: {msg!r}  (errors={got}/{errors})")
             fail += 1
 
-    def expect_parsed(line: str, exp_agent: str, exp_model: str) -> None:
+    def expect_parsed(line: str, exp_models: list[tuple[str, str | None]]) -> None:
         nonlocal fail
-        results = list(assisted_by(line))
-        if len(results) != 1:
-            print(f"  FAIL: parse {line!r}: expected 1 result, got {len(results)}")
+        got = [(agent, model) for _, agent, model in assisted_by(line)]
+        if got != exp_models:
+            print(f"  FAIL: parse {line!r}: got {got!r} (expected {exp_models!r})")
             fail += 1
-            return
-        _, agent, model = results[0]
-        if agent != exp_agent or model != exp_model:
-            print(f"  FAIL: parse {line!r}: agent={agent!r} model={model!r}"
-                  f" (expected {exp_agent!r}, {exp_model!r})")
+
+    def expect_key(line: str, exp_key: str) -> None:
+        nonlocal fail
+        keys = {key for key, _, _ in assisted_by(line)}
+        if keys != {exp_key}:
+            print(f"  FAIL: key {line!r}: got {sorted(keys)!r} (expected {exp_key!r})")
             fail += 1
 
     # Valid Assisted-by — clean, with parsed agent/model assertions
     valid_cases = [
-        ("Assisted-by: Cursor:claude-opus-4.6", "Cursor", "claude-opus-4.6"),
-        ("Assisted-by: Claude Code:claude-opus-4.6", "Claude Code", "claude-opus-4.6"),
-        ("Assisted-by: Claude Code: Claude Opus 4.7 (1M context)", "Claude Code", "Claude Opus 4.7 (1M context)"),
-        ("Assisted-by: Claude Code / Claude Opus 4.7 (1M context)", "Claude Code", "Claude Opus 4.7 (1M context)"),
-        ("Assisted-by: Copilot (GPT-5.4)", "Copilot", "GPT-5.4"),
-        ("Assisted-by: Copilot (GPT 5.4)", "Copilot", "GPT 5.4"),
-        ("Generated-by: OpenCode:claude-opus-4.6", "OpenCode", "claude-opus-4.6"),
-        ("Assisted-by: Copilot:auto", "Copilot", "auto"),
-        ("Assisted-by: Copilot:unknown", "Copilot", "unknown"),
+        ("Assisted-by: Cursor:claude-opus-4.6", [("Cursor", "claude-opus-4.6")]),
+        ("Assisted-by: Claude Code:claude-opus-4.6", [("Claude Code", "claude-opus-4.6")]),
+        ("Assisted-by: Claude Code: Claude Opus 4.7 (1M context)", [("Claude Code", "Claude Opus 4.7 (1M context)")]),
+        ("Assisted-by: Claude Code / Claude Opus 4.7 (1M context)", [("Claude Code", "Claude Opus 4.7 (1M context)")]),
+        ("Assisted-by: Copilot (GPT-5.4)", [("Copilot", "GPT-5.4")]),
+        ("Assisted-by: Copilot (GPT 5.4)", [("Copilot", "GPT 5.4")]),
+        ("Generated-by: OpenCode:claude-opus-4.6", [("OpenCode", "claude-opus-4.6")]),
+        ("Assisted-by: Copilot:auto", [("Copilot", "auto")]),
+        ("Assisted-by: Copilot:unknown", [("Copilot", "unknown")]),
+        ("Assisted-by: LLM", [("LLM", None)]),
+        ("Assisted-by: Claude Code", [("Claude Code", None)]),
+        ("Assisted-by: Claude Opus 5.5", [("Claude Opus 5.5", None)]),
+        ("Assisted-by: Claude Opus 5.5; GPT-6.2-Sol",
+         [("Claude Opus 5.5", None), ("GPT-6.2-Sol", None)]),
+        ("Assisted-by: llama.cpp: Qwen3", [("llama.cpp", "Qwen3")]),
+        ("Assisted-by: OpenCode: Deepseek-V4.1-flash, GPT-6.1-Sol",
+         [("OpenCode", "Deepseek-V4.1-flash"), ("OpenCode", "GPT-6.1-Sol")]),
+        ("Assisted-by: Claude Code / claude-opus-5-5, claude-haiku-5-5",
+         [("Claude Code", "claude-opus-5-5"), ("Claude Code", "claude-haiku-5-5")]),
+        ("Assisted-by: Copilot (GPT-6.1-Sol, GPT-6.2-Sol)",
+         [("Copilot", "GPT-6.1-Sol"), ("Copilot", "GPT-6.2-Sol")]),
+        ("Assisted-by: OpenCode: Deepseek-V4.1-flash, GPT-6.1-Sol; Cursor: grok-4.6, claude-sonnet-5-5",
+         [("OpenCode", "Deepseek-V4.1-flash"), ("OpenCode", "GPT-6.1-Sol"),
+          ("Cursor", "grok-4.6"), ("Cursor", "claude-sonnet-5-5")]),
+        ("Assisted-by: Agent1: m1; Agent2 / m2; Agent3 (m3)",
+         [("Agent1", "m1"), ("Agent2", "m2"), ("Agent3", "m3")]),
+        ("Assisted-by: Agent1 (m1); Agent2: m2; Agent3",
+         [("Agent1", "m1"), ("Agent2", "m2"), ("Agent3", None)]),
+        ("Assisted-by: OpenCode: gpt-4o:2024-08-06", [("OpenCode", "gpt-4o:2024-08-06")]),
+        ("Assisted-by: OpenCode: Deepseek-V4.1-flash, Codex: GPT-6.1-Sol",
+         [("OpenCode", "Deepseek-V4.1-flash"), ("OpenCode", "Codex: GPT-6.1-Sol")]),
+        ("Assisted-by: Agent1 (m1; m2)", [("Agent1", "m1; m2")]),
+        ("Assisted-by: OpenCode: model1,", [("OpenCode", "model1")]),
+        ("Assisted-by: OpenCode: model1;", [("OpenCode", "model1")]),
     ]
-    for line, exp_agent, exp_model in valid_cases:
+    for line, exp_models in valid_cases:
         expect("valid assisted-by", line)
-        expect_parsed(line, exp_agent, exp_model)
+        expect_parsed(line, exp_models)
+
+    expect_key("Generated-by: OpenCode:claude-opus-4.6", "Generated-by")
+    expect_key("Assisted-by: OpenCode: model1, Cursor: model2", "Assisted-by")
 
     # Bad Assisted-by format — error
     for v in [
         "Assisted-by: <anthropic/claude-opus-4.6>",
-        "Assisted-by: Claude",
-        "Assisted-by: Claude Code",
+        "Assisted-by: C",
+        "Assisted-by: OpenCode:",
+        "Assisted-by: OpenCode: ",
+        "Assisted-by: OpenCode.",
+        "Assisted-by: Copilot ( )",
+        "Assisted-by: OpenCode: , ; ",
+        "Assisted-by: OpenCode: model1, Cursor:",
+        "Assisted-by: OpenCode, Cursor",
+        "Assisted-by: Copilot (GPT-5.4",
+        "Assisted-by: ; OpenCode",
+        "Assisted-by: OpenCode; ; Cursor",
+        "Assisted-by: OpenCode: , model1",
+        "Assisted-by: OpenCode: model1, , model2",
+        "Assisted-by: Agent/ model",
     ]:
         expect("bad assisted-by", v, errors=1)
 
