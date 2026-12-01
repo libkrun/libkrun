@@ -28,8 +28,6 @@ use super::super::fuse;
 use super::super::inode_alloc::InodeAllocator;
 use super::super::multikey::MultikeyBTreeMap;
 
-const CURRENT_DIR_CSTR: &[u8] = b".\0";
-const PARENT_DIR_CSTR: &[u8] = b"..\0";
 const EMPTY_CSTR: &[u8] = b"\0";
 const PROC_CSTR: &[u8] = b"/proc/self/fd\0";
 
@@ -598,7 +596,7 @@ impl PassthroughFs {
         mut add_entry: F,
     ) -> io::Result<()>
     where
-        F: FnMut(DirEntry) -> io::Result<usize>,
+        F: FnMut(DirEntry, &CStr) -> io::Result<usize>,
     {
         if size == 0 {
             return Ok(());
@@ -648,6 +646,7 @@ impl PassthroughFs {
         }
 
         let mut rem = &buf[..];
+        let mut added = false;
         while !rem.is_empty() {
             // We only use debug asserts here because these values are coming from the kernel and we
             // trust them implicitly.
@@ -664,24 +663,17 @@ impl PassthroughFs {
             let namelen = dirent64.d_reclen as usize - size_of::<LinuxDirent64>();
             debug_assert!(namelen <= back.len(), "back is smaller than `namelen`");
 
-            let name = &back[..namelen];
-            let term = name
-                .iter()
-                .position(|&a| a == 0)
+            let name = CStr::from_bytes_until_nul(&back[..namelen])
                 .expect("LinuxDirent64 name not NUL-terminated");
-            let name = &name[..term];
-            let res = if name.starts_with(CURRENT_DIR_CSTR) || name.starts_with(PARENT_DIR_CSTR) {
-                // We don't want to report the "." and ".." entries. However, returning `Ok(0)` will
-                // break the loop so return `Ok` with a non-zero value instead.
-                Ok(1)
-            } else {
-                add_entry(DirEntry {
+            let res = add_entry(
+                DirEntry {
                     ino: dirent64.d_ino,
                     offset: dirent64.d_off as u64,
                     type_: u32::from(dirent64.d_ty),
-                    name,
-                })
-            };
+                    name: name.to_bytes(),
+                },
+                name,
+            );
 
             debug_assert!(
                 rem.len() >= dirent64.d_reclen as usize,
@@ -690,7 +682,13 @@ impl PassthroughFs {
 
             match res {
                 Ok(0) => break,
-                Ok(_) => rem = &rem[dirent64.d_reclen as usize..],
+                Ok(_) => {
+                    added = true;
+                    rem = &rem[dirent64.d_reclen as usize..];
+                }
+                // Failing the reply would drop the entries already in it, and the kernel
+                // would never forget them: send those instead, as the macOS backend does.
+                Err(_) if added => break,
                 Err(e) => return Err(e),
             }
         }
@@ -1128,12 +1126,12 @@ impl FileSystem for PassthroughFs {
         handle: Handle,
         size: u32,
         offset: u64,
-        add_entry: F,
+        mut add_entry: F,
     ) -> io::Result<()>
     where
         F: FnMut(DirEntry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, add_entry)
+        self.do_readdir(inode, handle, size, offset, |entry, _| add_entry(entry))
     }
 
     fn readdirplus<F>(
@@ -1148,17 +1146,24 @@ impl FileSystem for PassthroughFs {
     where
         F: FnMut(DirEntry, Entry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, |dir_entry| {
-            // Safe because the kernel guarantees that the buffer is nul-terminated. Additionally,
-            // the kernel will pad the name with '\0' bytes up to 8-byte alignment and there's no
-            // way for us to know exactly how many padding bytes there are. This would cause
-            // `CStr::from_bytes_with_nul` to return an error because it would think there are
-            // interior '\0' bytes. We trust the kernel to provide us with properly formatted data
-            // so we'll just skip the checks here.
-            let name = unsafe { CStr::from_bytes_with_nul_unchecked(dir_entry.name) };
-            let entry = self.lookup(ctx, inode, name)?;
-
-            add_entry(dir_entry, entry)
+        self.do_readdir(inode, handle, size, offset, |dir_entry, name| {
+            if dir_entry.name == b"." || dir_entry.name == b".." {
+                // Linux FUSE doesn't take lookup references for these names.
+                return add_entry(dir_entry, Entry::without_attributes());
+            }
+            let entry = match self.lookup(ctx, inode, name) {
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                    return add_entry(dir_entry, Entry::without_attributes());
+                }
+                entry => entry?,
+            };
+            let looked_up = entry.inode;
+            let added = add_entry(dir_entry, entry);
+            // The kernel never sees an entry that is not added, so it never forgets it.
+            if !matches!(added, Ok(n) if n > 0) {
+                forget_one(&mut self.inodes.write().unwrap(), looked_up, 1);
+            }
+            added
         })
     }
 
