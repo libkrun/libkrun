@@ -8,7 +8,7 @@
 
 use std::io::{self, ErrorKind, IoSlice, IoSliceMut, Read, Result as IoResult, Write};
 use std::mem;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
@@ -57,10 +57,8 @@ impl AsRawFd for BorrowedFd {
     }
 }
 
-fn close_fds_on_error(fds: Vec<RawFd>) {
-    for fd in fds {
-        unsafe { libc::close(fd) };
-    }
+fn close_fds_on_error(fds: Vec<OwnedFd>) {
+    drop(fds);
 }
 
 /// Helper function to send GPU_SET_SOCKET message to vhost-user backend.
@@ -809,7 +807,7 @@ impl VhostUserDevice {
             // Step 1: recvmsg() with exact header size - receives header + FDs
             // Matches vhost crate's recv_header() pattern
             let mut header_buf = [0u8; HEADER_SIZE];
-            let mut fds = Vec::new();
+            let mut fds: Vec<OwnedFd> = Vec::new();
 
             let mut iov = [IoSliceMut::new(&mut header_buf)];
             let mut cmsg_buf = nix::cmsg_space!([RawFd; 4]);
@@ -824,7 +822,13 @@ impl VhostUserDevice {
                     if let Ok(cmsgs) = msg.cmsgs() {
                         for cmsg in cmsgs {
                             if let ControlMessageOwned::ScmRights(received_fds) = cmsg {
-                                fds = received_fds;
+                                // SCM_RIGHTS installed fresh descriptors in this
+                                // process, so own them from here on and let Drop
+                                // close any that are not handed to the backend.
+                                fds = received_fds
+                                    .into_iter()
+                                    .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
+                                    .collect();
                             }
                         }
                     }
@@ -878,7 +882,7 @@ impl VhostUserDevice {
         &mut self,
         request: GpuBackendReq,
         payload: &[u8],
-        fds: Vec<RawFd>,
+        fds: Vec<OwnedFd>,
     ) {
         debug!(
             "{}: GPU message: request={:?}, payload_len={}, fds={}",
@@ -1158,7 +1162,7 @@ impl VhostUserDevice {
         &mut self,
         request: GpuBackendReq,
         payload: &[u8],
-        fds: Vec<RawFd>,
+        fds: Vec<OwnedFd>,
     ) {
         let header_size = mem::size_of::<VhostUserGpuDMABUFScanout>();
         if payload.len() < header_size {
@@ -1224,7 +1228,7 @@ impl VhostUserDevice {
         };
 
         let dmabuf_export = DmabufExport {
-            dmabuf_fds: [fds.first().copied().unwrap_or(-1), -1, -1, -1],
+            dmabuf_fds: [fds.first().map_or(-1, |fd| fd.as_raw_fd()), -1, -1, -1],
             n_planes: 1,
             width: scanout.fd_width,
             height: scanout.fd_height,
@@ -1236,7 +1240,12 @@ impl VhostUserDevice {
 
         match display.import_dmabuf(&dmabuf_export) {
             Ok(dmabuf_id) => {
-                mem::forget(fds);
+                // The backend owns the exported descriptor from here on: it
+                // closes it when the dmabuf is unref'd. Dropping the rest closes
+                // any other descriptor the message carried.
+                if let Some(fd) = fds.into_iter().next() {
+                    let _ = fd.into_raw_fd();
+                }
                 if let Err(e) = display.configure_scanout_dmabuf(
                     scanout_id,
                     display_width,
