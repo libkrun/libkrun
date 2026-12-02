@@ -954,6 +954,7 @@ impl VirtioGpu {
                         map_ptr,
                         guest_addr,
                         resource.size,
+                        true,
                     ))
                     .unwrap();
                 if !reply_receiver.recv().unwrap() {

@@ -24,7 +24,9 @@ use utils::worker_message::WorkerMessage;
 
 use crate::virtio::fs::filesystem::SecContext;
 
-use super::super::super::linux_errno::{linux_error, LINUX_ERANGE};
+use super::super::super::linux_errno::{
+    linux_error, LINUX_EACCES, LINUX_EPERM, LINUX_ERANGE, LINUX_EROFS, LINUX_ETXTBSY,
+};
 use super::super::bindings;
 use super::super::filesystem::{
     Context, DirEntry, Entry, ExportTable, Extensions, FileSystem, FsOptions, GetxattrReply,
@@ -660,6 +662,16 @@ pub struct PassthroughFs {
     writeback: AtomicBool,
     announce_submounts: AtomicBool,
     cfg: Config,
+}
+
+/// Whether opening a file failed because the host may not write to it, be it for
+/// permissions, a read-only filesystem, or the file being executed right now. Matches Linux
+/// errno values because open_inode() reports errors already translated by linux_error().
+fn not_writable(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(LINUX_EPERM | LINUX_EACCES | LINUX_EROFS | LINUX_ETXTBSY)
+    )
 }
 
 impl PassthroughFs {
@@ -2771,13 +2783,9 @@ impl FileSystem for PassthroughFs {
             return Err(linux_error(io::Error::from_raw_os_error(libc::ENOSYS)));
         }
 
-        let open_flags = if (flags & fuse::SetupmappingFlags::WRITE.bits()) != 0 {
-            libc::O_RDWR
-        } else {
-            libc::O_RDONLY
-        };
+        let writable = (flags & fuse::SetupmappingFlags::WRITE.bits()) != 0;
 
-        let prot_flags = if (flags & fuse::SetupmappingFlags::WRITE.bits()) != 0 {
+        let prot_flags = if writable {
             libc::PROT_READ | libc::PROT_WRITE
         } else {
             libc::PROT_READ
@@ -2791,7 +2799,26 @@ impl FileSystem for PassthroughFs {
 
         debug!("setupmapping: ino {inode:?} guest_addr={guest_addr:x} len={len}");
 
-        let file = self.open_inode(inode, open_flags)?;
+        // HVF maps no MAP_SHARED mapping of a file opened O_RDONLY into the guest, whatever
+        // permissions are asked for. A read-only window therefore opens the file O_RDWR as
+        // well, and is kept read-only by mapping it into the guest without write access. A
+        // file the host may not write falls back to a private mapping: HVF maps it, but it
+        // doesn't see later changes to the file.
+        let (file, map_flags) = if writable {
+            (self.open_inode(inode, libc::O_RDWR)?, libc::MAP_SHARED)
+        } else {
+            match self.open_inode(inode, libc::O_RDWR) {
+                Ok(file) => (file, libc::MAP_SHARED),
+                Err(e) if not_writable(&e) => {
+                    warn!(
+                        "setupmapping: ino {inode:?} cannot be opened for writing, mapping it \
+                         privately: the guest won't see later writes to the file"
+                    );
+                    (self.open_inode(inode, libc::O_RDONLY)?, libc::MAP_PRIVATE)
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let fd = file.as_raw_fd();
 
         let host_addr = unsafe {
@@ -2799,7 +2826,7 @@ impl FileSystem for PassthroughFs {
                 null_mut(),
                 len as usize,
                 prot_flags,
-                libc::MAP_SHARED,
+                map_flags,
                 fd,
                 foffset as libc::off_t,
             )
@@ -2819,6 +2846,7 @@ impl FileSystem for PassthroughFs {
                 host_addr as u64,
                 guest_addr,
                 len,
+                writable,
             ))
             .unwrap();
         if !reply_receiver.recv().unwrap() {
