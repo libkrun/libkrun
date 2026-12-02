@@ -1143,19 +1143,13 @@ impl VsockMuxer {
             let update = proxy.process_op_response(pkt);
             self.prepare_proxy_update(entry.key, update)
         });
-        update
-            .as_ref()
-            .and_then(|(_, update)| update.push_accept)
-            .and_then(|(_id, parent_id)| {
-                self.proxy_map
-                    .read()
-                    .unwrap()
-                    .get(&parent_id)
-                    .map(|proxy| proxy.lock().unwrap().enqueue_accept())
-            });
-
-        if let Some(update) = update {
-            self.process_proxy_update(update);
+        if let Some((key, update)) = update {
+            if let Some(parent) = update.push_accept
+                && let Some(listener) = self.proxy_map.read().unwrap().get_instance(parent)
+            {
+                listener.lock().unwrap().enqueue_accept();
+            }
+            self.process_proxy_update((key, update));
         }
     }
 
@@ -1341,7 +1335,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 #[cfg(all(test, unix))]
-mod mapped_unix_tests {
+mod stream_tests {
     use std::os::unix::net::UnixStream;
     use std::process;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1352,7 +1346,121 @@ mod mapped_unix_tests {
     use crate::virtio::descriptor_utils::{DescriptorType, create_descriptor_chain};
     use crate::virtio::queue::{VIRTQ_DESC_F_WRITE, tests::VirtQueue as TestQueue};
     use crate::virtio::vsock::packet::VSOCK_PKT_HDR_SIZE;
+    use crate::virtio::vsock::proxy::AddressFamily;
     use crate::virtio::vsock::unix_proxy::UnixAcceptorProxy;
+
+    fn guest_stream_packet(
+        mem: &GuestMemoryMmap,
+        op: u16,
+        guest_port: u32,
+        host_port: u32,
+    ) -> VsockPacket {
+        let chain = create_descriptor_chain(
+            mem,
+            GuestAddress(0x3000),
+            GuestAddress(0x4000),
+            vec![(DescriptorType::Readable, VSOCK_PKT_HDR_SIZE as u32)],
+            0,
+        )
+        .unwrap();
+        let mut header = [0; VSOCK_PKT_HDR_SIZE];
+        header[8..16].copy_from_slice(&uapi::VSOCK_HOST_CID.to_le_bytes());
+        header[16..20].copy_from_slice(&guest_port.to_le_bytes());
+        header[20..24].copy_from_slice(&host_port.to_le_bytes());
+        header[28..30].copy_from_slice(&uapi::VSOCK_TYPE_STREAM.to_le_bytes());
+        header[30..32].copy_from_slice(&op.to_le_bytes());
+        mem.write_slice(&header, GuestAddress(0x4000)).unwrap();
+        VsockPacket::from_tx_virtq_head(&chain).unwrap()
+    }
+
+    #[test]
+    fn reverse_accept_notifies_only_the_original_listener() {
+        let guest_port = 2345u32;
+        let child_port = 123456u32;
+        let parent_id = (u64::from(guest_port) << 32) | u64::from(defs::TSI_PROXY_PORT);
+        let child_id = (u64::from(guest_port) << 32) | u64::from(child_port);
+
+        for replace_listener in [false, true] {
+            let mut muxer =
+                VsockMuxer::new(3, None, None, TsiFlags::HIJACK_INET, None, None).unwrap();
+            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap();
+            let queue = Arc::new(Mutex::new(VirtQueue::new(8)));
+            let insert_listener = |request_id| {
+                let mut listener = TsiStreamProxy::new(
+                    parent_id,
+                    3,
+                    defs::LINUX_AF_INET,
+                    defs::TSI_PROXY_PORT,
+                    guest_port,
+                    5000,
+                    mem.clone(),
+                    queue.clone(),
+                    muxer.rxq.clone(),
+                )
+                .unwrap();
+                listener.status = ProxyStatus::WaitingOnAccept;
+                listener.accept_request_id = request_id;
+                muxer
+                    .proxy_map
+                    .write()
+                    .unwrap()
+                    .insert(parent_id, Box::new(listener))
+            };
+
+            let original = insert_listener(11);
+            let (socket, _peer) = UnixStream::pair().unwrap();
+            let child = TsiStreamProxy::new_reverse(
+                child_id,
+                3,
+                original,
+                AddressFamily::Inet,
+                child_port,
+                guest_port,
+                socket.into(),
+                mem.clone(),
+                queue.clone(),
+                muxer.rxq.clone(),
+            );
+            assert!(child.push_op_request());
+            muxer
+                .proxy_map
+                .write()
+                .unwrap()
+                .insert(child_id, Box::new(child));
+            assert!(matches!(
+                muxer.rxq.lock().unwrap().pop(),
+                Some(MuxerRx::OpRequest { .. })
+            ));
+
+            if replace_listener {
+                muxer.proxy_map.write().unwrap().remove(original);
+                assert_ne!(insert_listener(22), original);
+            }
+            let response =
+                guest_stream_packet(&mem, uapi::VSOCK_OP_RESPONSE, guest_port, child_port);
+            muxer.send_stream_pkt(&response).unwrap();
+
+            let reply = muxer.rxq.lock().unwrap().pop();
+            if replace_listener {
+                assert!(
+                    reply.is_none(),
+                    "unexpected replacement listener reply: {reply:?}"
+                );
+            } else {
+                assert!(matches!(
+                    reply,
+                    Some(MuxerRx::AcceptResponse {
+                        request_id: 11,
+                        result: 0,
+                        ..
+                    })
+                ));
+            }
+            let proxies = muxer.proxy_map.read().unwrap();
+            let child = proxies.get(&child_id).unwrap().lock().unwrap();
+            assert_eq!(child.status(), ProxyStatus::Connected);
+        }
+    }
 
     #[test]
     fn mapped_unix_reconnect_discards_stale_rx() {
@@ -1416,22 +1524,7 @@ mod mapped_unix_tests {
             ring.dtable[0].set(0x2000, rx_len, VIRTQ_DESC_F_WRITE, 0);
             ring.avail.ring[0].set(0);
             ring.avail.idx.set(1);
-            let request_chain = create_descriptor_chain(
-                &mem,
-                GuestAddress(0x3000),
-                GuestAddress(0x4000),
-                vec![(DescriptorType::Readable, VSOCK_PKT_HDR_SIZE as u32)],
-                0,
-            )
-            .unwrap();
-            let mut header = [0; VSOCK_PKT_HDR_SIZE];
-            header[8..16].copy_from_slice(&uapi::VSOCK_HOST_CID.to_le_bytes());
-            header[16..20].copy_from_slice(&guest_port.to_le_bytes());
-            header[20..24].copy_from_slice(&host_port.to_le_bytes());
-            header[28..30].copy_from_slice(&uapi::VSOCK_TYPE_STREAM.to_le_bytes());
-            header[30..32].copy_from_slice(&uapi::VSOCK_OP_REQUEST.to_le_bytes());
-            mem.write_slice(&header, GuestAddress(0x4000)).unwrap();
-            let request = VsockPacket::from_tx_virtq_head(&request_chain).unwrap();
+            let request = guest_stream_packet(&mem, uapi::VSOCK_OP_REQUEST, guest_port, host_port);
             muxer.send_stream_pkt(&request).unwrap();
 
             assert_ne!(muxer.proxy_map.read().unwrap().get(&id).unwrap().key, old);
