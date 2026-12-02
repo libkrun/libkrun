@@ -2,6 +2,8 @@
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use std::fs::{self, create_dir};
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
+use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write, pipe};
 #[cfg(unix)]
 use std::os::fd::AsFd;
 #[cfg(windows)]
@@ -9,6 +11,8 @@ use std::os::windows::io::AsHandle;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
+use std::thread;
 
 use anyhow::Context;
 #[cfg(all(unix, feature = "dynamic-linking"))]
@@ -16,6 +20,47 @@ use krun::DeviceManager;
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use crate::TestSetup;
+
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
+pub struct ConsoleTestPort {
+    input: PipeReader,
+    output: PipeWriter,
+}
+
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
+impl ConsoleTestPort {
+    pub fn new() -> io::Result<Self> {
+        let (input, mut writer) = pipe()?;
+        let (reader, output) = pipe()?;
+        thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                let response = line.replace("PING", "PONG");
+                writer.write_all(response.as_bytes()).unwrap();
+                writer.flush().unwrap();
+                line.clear();
+            }
+        });
+        Ok(Self { input, output })
+    }
+
+    pub fn add_to<'a>(
+        &'a self,
+        builder: &mut krun::ConsoleBuilder<'a>,
+        name: &str,
+        term_size: Option<&krun::TermSize>,
+    ) -> anyhow::Result<()> {
+        #[cfg(unix)]
+        let (input, output) = (self.input.as_fd(), self.output.as_fd());
+        #[cfg(windows)]
+        let (input, output) = (self.input.as_handle(), self.output.as_handle());
+        builder
+            .add_inout_port(name, Some(input), Some(output), term_size)
+            .map_err(|err| anyhow::anyhow!("add_inout_port {name}: {err:?}"))?;
+        Ok(())
+    }
+}
 
 pub fn guest_agent_path() -> anyhow::Result<PathBuf> {
     std::env::var_os("KRUN_TEST_GUEST_AGENT_PATH")
