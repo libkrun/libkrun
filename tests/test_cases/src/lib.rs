@@ -92,9 +92,15 @@ mod test_init_control;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_init_control::TestInitControl;
 
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(all(
+    any(unix, all(windows, feature = "static-linking")),
+    any(feature = "host", target_os = "linux")
+))]
 mod test_virtiofs_host_changes;
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(all(
+    any(unix, all(windows, feature = "static-linking")),
+    any(feature = "host", target_os = "linux")
+))]
 use test_virtiofs_host_changes::TestVirtiofsHostChanges;
 
 #[cfg(any(
@@ -163,9 +169,15 @@ mod test_console_term_size;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_console_term_size::TestConsoleTermSize;
 
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(all(
+    any(unix, all(windows, feature = "static-linking")),
+    any(feature = "host", target_os = "linux")
+))]
 mod test_virtiofs_root_ro;
-#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+#[cfg(all(
+    any(unix, all(windows, feature = "static-linking")),
+    any(feature = "host", target_os = "linux")
+))]
 use test_virtiofs_root_ro::TestVirtiofsRootRo;
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
@@ -301,6 +313,10 @@ fn portable_test_cases() -> Vec<TestCase> {
         TestCase::new("augmentfs", Box::new(TestAugmentFs)),
         TestCase::new("multiport-console", Box::new(TestMultiportConsole)),
         TestCase::new("console-term-size", Box::new(TestConsoleTermSize)),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new("virtiofs-host-changes", Box::new(TestVirtiofsHostChanges)),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new("virtiofs-root-ro", Box::new(TestVirtiofsRootRo)),
         #[cfg(any(feature = "host", target_os = "linux", windows))]
         TestCase::new("vsock-guest-connect", Box::new(TestVsockGuestConnect)),
         #[cfg(any(feature = "host", target_os = "linux", windows))]
@@ -657,15 +673,11 @@ fn unix_test_cases() -> Vec<TestCase> {
             Box::new(TestNet::new_gvproxy_long_path()),
         ),
         TestCase::new("net-vmnet-helper", Box::new(TestNet::new_vmnet_helper())),
-        #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new("virtiofs-root-ro", Box::new(TestVirtiofsRootRo)),
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-fixed-owner", Box::new(TestVirtiofsFixedOwner)),
-        #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new("virtiofs-host-changes", Box::new(TestVirtiofsHostChanges)),
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         TestCase::new("virtio-pci", Box::new(TestVirtioPci)),
         #[cfg(target_os = "linux")]
