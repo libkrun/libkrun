@@ -44,7 +44,7 @@ impl super::Vmm {
     fn match_worker_message(&mut self, msg: WorkerMessage) {
         match msg {
             #[cfg(target_os = "macos")]
-            WorkerMessage::GpuAddMapping(s, h, g, l) => self.add_mapping(s, h, g, l),
+            WorkerMessage::GpuAddMapping(s, h, g, l, w) => self.add_mapping(s, h, g, l, w),
             #[cfg(target_os = "macos")]
             WorkerMessage::GpuRemoveMapping(s, g, l) => self.remove_mapping(s, g, l),
             #[cfg(target_os = "macos")]
