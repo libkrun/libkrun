@@ -140,6 +140,7 @@ pub trait Proxy: Send + AsRawFd {
         pkt: &VsockPacket,
         req: TsiConnectReq,
         #[cfg(windows)] epoll: &Epoll,
+        #[cfg(windows)] poll_token: u64,
     ) -> ProxyUpdate;
     fn confirm_connect(&mut self, _pkt: &VsockPacket) -> Option<ProxyUpdate> {
         None

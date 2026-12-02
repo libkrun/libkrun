@@ -269,6 +269,7 @@ impl Proxy for UnixProxy {
         pkt: &VsockPacket,
         _req: TsiConnectReq,
         #[cfg(windows)] _epoll: &Epoll,
+        #[cfg(windows)] _poll_token: u64,
     ) -> ProxyUpdate {
         self.connect_mapped(pkt)
     }
@@ -282,6 +283,9 @@ impl Proxy for UnixProxy {
     }
 
     fn sendmsg(&mut self, pkt: &VsockPacket) -> ProxyUpdate {
+        if self.status == ProxyStatus::Closed {
+            return ProxyUpdate::default();
+        }
         sys::sendmsg(self, pkt)
     }
 
@@ -321,6 +325,9 @@ impl Proxy for UnixProxy {
     }
 
     fn process_op_response(&mut self, pkt: &VsockPacket) -> ProxyUpdate {
+        if self.status == ProxyStatus::Closed {
+            return ProxyUpdate::default();
+        }
         sys::process_op_response(self, pkt)
     }
 
@@ -355,7 +362,19 @@ impl Proxy for UnixProxy {
         sys::release(self)
     }
 
+    fn reset(&mut self) -> ProxyUpdate {
+        let update = self.release();
+        self.status = ProxyStatus::Closed;
+        ProxyUpdate {
+            polling: Some((self.id, self.as_raw_fd(), EventSet::empty())),
+            ..update
+        }
+    }
+
     fn process_event(&mut self, evset: EventSet) -> ProxyUpdate {
+        if self.status == ProxyStatus::Closed {
+            return ProxyUpdate::default();
+        }
         sys::process_event(self, evset)
     }
 
@@ -401,6 +420,7 @@ impl Proxy for UnixAcceptorProxy {
         _: &VsockPacket,
         _: TsiConnectReq,
         #[cfg(windows)] _: &Epoll,
+        #[cfg(windows)] _: u64,
     ) -> ProxyUpdate {
         unreachable!()
     }

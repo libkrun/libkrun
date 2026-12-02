@@ -615,6 +615,7 @@ impl Proxy for TsiStreamProxy {
         pkt: &VsockPacket,
         req: TsiConnectReq,
         #[cfg(windows)] epoll: &Epoll,
+        #[cfg(windows)] poll_token: u64,
     ) -> ProxyUpdate {
         if self.status == ProxyStatus::Connecting {
             let rx = MuxerRx::ConnResponse {
@@ -634,6 +635,8 @@ impl Proxy for TsiStreamProxy {
             req,
             #[cfg(windows)]
             epoll,
+            #[cfg(windows)]
+            poll_token,
         )
     }
 

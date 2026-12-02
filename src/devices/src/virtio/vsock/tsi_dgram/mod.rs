@@ -243,6 +243,7 @@ impl Proxy for TsiDgramProxy {
         pkt: &VsockPacket,
         req: TsiConnectReq,
         #[cfg(windows)] _epoll: &Epoll,
+        #[cfg(windows)] _poll_token: u64,
     ) -> ProxyUpdate {
         sys::do_connect(self, pkt, req)
     }
