@@ -153,14 +153,14 @@ mod test_net_perf;
 #[cfg(unix)]
 use test_net_perf::TestNetPerf;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_multiport_console;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_multiport_console::TestMultiportConsole;
 
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_console_term_size;
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_console_term_size::TestConsoleTermSize;
 
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
@@ -299,6 +299,8 @@ fn portable_test_cases() -> Vec<TestCase> {
         ),
         TestCase::new("tsi-tcp-half-close", Box::new(TestTsiTcpHalfClose)),
         TestCase::new("augmentfs", Box::new(TestAugmentFs)),
+        TestCase::new("multiport-console", Box::new(TestMultiportConsole)),
+        TestCase::new("console-term-size", Box::new(TestConsoleTermSize)),
         #[cfg(any(feature = "host", target_os = "linux", windows))]
         TestCase::new("vsock-guest-connect", Box::new(TestVsockGuestConnect)),
         #[cfg(any(feature = "host", target_os = "linux", windows))]
@@ -655,8 +657,6 @@ fn unix_test_cases() -> Vec<TestCase> {
             Box::new(TestNet::new_gvproxy_long_path()),
         ),
         TestCase::new("net-vmnet-helper", Box::new(TestNet::new_vmnet_helper())),
-        TestCase::new("multiport-console", Box::new(TestMultiportConsole)),
-        TestCase::new("console-term-size", Box::new(TestConsoleTermSize)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-root-ro", Box::new(TestVirtiofsRootRo)),
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
