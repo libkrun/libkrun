@@ -412,7 +412,9 @@ impl VirtioGpu {
 
         #[cfg(target_os = "linux")]
         {
-            builder = builder.set_rutabaga_paths(config.rutabaga_paths());
+            builder = builder
+                .set_use_external_blob(true)
+                .set_rutabaga_paths(config.rutabaga_paths());
         }
 
         builder = builder.set_server_descriptor(config.render_server_fd.map(Into::into));
