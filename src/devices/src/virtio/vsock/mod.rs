@@ -13,6 +13,7 @@ mod muxer_thread;
 #[allow(dead_code)]
 mod packet;
 mod proxy;
+mod proxy_map;
 mod reaper;
 #[cfg(target_os = "macos")]
 mod timesync;
