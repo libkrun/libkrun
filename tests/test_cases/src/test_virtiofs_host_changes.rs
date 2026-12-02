@@ -27,11 +27,11 @@ mod host {
 
     use std::fs;
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixListener;
     use std::path::Path;
     use std::thread;
 
     use crate::common::{build_init_config, setup_standard_devices};
+    use crate::unix_net::UnixListener;
     use crate::{ShouldRun, Test, TestSetup};
 
     fn change_files(dir: &Path) {
