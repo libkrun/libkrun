@@ -49,6 +49,10 @@ impl ProxyTable {
         self.get(self.by_token.get(&token)?)
     }
 
+    pub fn get_instance(&self, key: ProxyKey) -> Option<&ProxyEntry> {
+        self.get(&key.id).filter(|entry| entry.key == key)
+    }
+
     pub fn contains_key(&self, id: &u64) -> bool {
         self.by_id.contains_key(id)
     }
@@ -71,11 +75,7 @@ impl ProxyTable {
     }
 
     pub fn remove(&mut self, key: ProxyKey) {
-        if self
-            .by_id
-            .get(&key.id)
-            .is_some_and(|entry| entry.key == key)
-        {
+        if self.get_instance(key).is_some() {
             self.by_token.remove(&key.token);
             self.by_id.remove(&key.id);
         }

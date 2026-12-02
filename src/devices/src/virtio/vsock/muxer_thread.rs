@@ -184,7 +184,7 @@ impl MuxerThread {
                 NewProxyType::Tcp => Box::new(TsiStreamProxy::new_reverse(
                     new_id,
                     self.cid,
-                    key.id,
+                    key,
                     family,
                     local_port,
                     peer_port,

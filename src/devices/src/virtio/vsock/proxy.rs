@@ -18,6 +18,7 @@ use super::muxer::MuxerRx;
 use super::packet::{
     TsiAcceptReq, TsiBindReq, TsiConnectReq, TsiDatagram, TsiListenReq, VsockPacket,
 };
+use super::proxy_map::ProxyKey;
 use super::tsi_wire;
 #[cfg(unix)]
 pub(super) use nix::sys::socket::AddressFamily;
@@ -106,7 +107,7 @@ pub struct ProxyUpdate {
     pub remove_proxy: ProxyRemoval,
     pub polling: Option<(u64, RawFd, EventSet)>,
     pub new_proxy: Option<(u32, OwnedFd, AddressFamily, NewProxyType)>,
-    pub push_accept: Option<(u64, u64)>,
+    pub(super) push_accept: Option<ProxyKey>,
     pub push_credit_req: Option<MuxerRx>,
     pub rx_starved: bool,
 }
