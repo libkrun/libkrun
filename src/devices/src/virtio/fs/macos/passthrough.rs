@@ -2413,6 +2413,12 @@ impl FileSystem for PassthroughFs {
             return Err(linux_error(io::Error::from_raw_os_error(libc::EOPNOTSUPP)));
         }
 
+        // macOS would keep a POSIX ACL as an inert xattr, without the mode it sets:
+        // refusing it makes the guest set the mode with chmod(2) instead.
+        if name.to_bytes().starts_with(b"system.posix_acl_") {
+            return Err(linux_error(io::Error::from_raw_os_error(libc::EOPNOTSUPP)));
+        }
+
         let mut mflags: i32 = 0;
         if (flags as i32) & bindings::LINUX_XATTR_CREATE != 0 {
             mflags |= libc::XATTR_CREATE;
