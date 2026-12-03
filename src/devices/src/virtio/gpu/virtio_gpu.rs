@@ -749,6 +749,18 @@ impl VirtioGpu {
         Ok(OkNoData)
     }
 
+    /// Returns the last fence on `ring` that hasn't completed, or 0.
+    pub fn last_pending_fence(&self, ring: &VirtioGpuRing) -> u64 {
+        let fence_state = self.fence_state.lock().unwrap();
+        fence_state
+            .descs
+            .iter()
+            .filter(|desc| desc.ring == *ring)
+            .map(|desc| desc.fence_id)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn process_fence(
         &mut self,
         ring: VirtioGpuRing,

@@ -400,6 +400,7 @@ impl Worker {
                     let mut ctx_id = 0;
                     let mut flags = 0;
                     let mut ring_idx = 0;
+                    let mut fence_created = false;
                     if let Some(_cmd) = gpu_cmd {
                         let ctrl_hdr = ctrl_hdr.unwrap();
                         if ctrl_hdr.flags & VIRTIO_GPU_FLAG_FENCE != 0 {
@@ -415,7 +416,10 @@ impl Worker {
                                 ring_idx,
                             };
                             gpu_response = match virtio_gpu.create_fence(fence) {
-                                Ok(_) => gpu_response,
+                                Ok(_) => {
+                                    fence_created = true;
+                                    gpu_response
+                                }
                                 Err(fence_resp) => {
                                     warn!("create_fence {fence_id} -> {fence_resp:?}");
                                     fence_resp
@@ -437,7 +441,16 @@ impl Worker {
                             _ => VirtioGpuRing::ContextSpecific { ctx_id, ring_idx },
                         };
 
-                        add_to_queue = virtio_gpu.process_fence(ring, fence_id, head.index, len);
+                        // A fence that couldn't be created may never complete, so its response
+                        // waits only for the ring's earlier fences. It can't go out before them:
+                        // the guest signals those too when it gets it.
+                        let wait_id = if fence_created {
+                            fence_id
+                        } else {
+                            virtio_gpu.last_pending_fence(&ring)
+                        };
+
+                        add_to_queue = virtio_gpu.process_fence(ring, wait_id, head.index, len);
                     }
                 }
 
