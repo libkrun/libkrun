@@ -27,6 +27,11 @@ mod windows;
 #[cfg(windows)]
 use windows as sys;
 
+#[cfg(unix)]
+const READ_EVENTS: EventSet = EventSet::IN;
+#[cfg(windows)]
+use windows::READ_EVENTS;
+
 // Fields are marked pub(crate) so the OS submodules can access them
 pub struct UnixProxy {
     pub(crate) id: u64,
@@ -315,7 +320,7 @@ impl Proxy for UnixProxy {
 
         self.status = ProxyStatus::Connected;
         ProxyUpdate {
-            polling: (!self.rx_starved).then(|| (self.id, self.as_raw_fd(), EventSet::IN)),
+            polling: (!self.rx_starved).then(|| (self.id, self.as_raw_fd(), READ_EVENTS)),
             ..Default::default()
         }
     }
@@ -382,7 +387,7 @@ impl Proxy for UnixProxy {
         let was_starved = self.rx_starved;
         self.rx_starved = false;
         (was_starved && self.status == ProxyStatus::Connected)
-            .then(|| (self.id, self.as_raw_fd(), EventSet::IN))
+            .then(|| (self.id, self.as_raw_fd(), READ_EVENTS))
     }
 }
 
