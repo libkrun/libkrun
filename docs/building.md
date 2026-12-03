@@ -28,6 +28,8 @@ TSI version from an arbitrary kernel image.
   rustup target add aarch64-unknown-linux-musl  # on aarch64
   ```
 
+The standard Linux/x86_64 build includes [VFIO PCI assignment](vfio.md).
+
 ### Optional Build Features
 
 - `BLK=1`: Enables virtio-block support (`BlockDevice`).

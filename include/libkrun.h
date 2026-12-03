@@ -16,6 +16,7 @@
 #endif
 
 typedef void* KrunVmmError;
+typedef void* KrunVfioDevice;
 typedef void* KrunMmioDeviceManager;
 typedef void* KrunPciDeviceManager;
 typedef void* KrunFsDevice;
@@ -38,7 +39,7 @@ typedef void* KrunVhostUserDevice;
 typedef void* KrunDisplayBackend;
 typedef void* KrunGpuDevice;
 typedef void* KrunInputDevice;
-typedef void* KrunAttachDevice; /* KrunRtcDevice | KrunFsDevice | KrunConsoleDevice | KrunBlockDevice | KrunNetDevice | KrunGpuDevice | KrunInputDevice | KrunVhostUserDevice | KrunBalloonDevice | KrunRngDevice | KrunVsockDevice */
+typedef void* KrunAttachDevice; /* KrunVfioDevice | KrunRtcDevice | KrunFsDevice | KrunConsoleDevice | KrunBlockDevice | KrunNetDevice | KrunGpuDevice | KrunInputDevice | KrunVhostUserDevice | KrunBalloonDevice | KrunRngDevice | KrunVsockDevice */
 typedef void* KrunDeviceManager; /* KrunMmioDeviceManager | KrunPciDeviceManager */
 typedef void* KrunError; /* KrunVmmError | KrunVtableError */
 typedef void* KrunPushStr; /* KrunVtablePushStr */
@@ -46,7 +47,7 @@ typedef void* KrunPushStr; /* KrunVtablePushStr */
 #ifndef KRUN_PRIMITIVES_DEFINED
 #define KRUN_PRIMITIVES_DEFINED
 
-typedef void* KrunObject; /* KrunVmmError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice */
+typedef void* KrunObject; /* KrunVmmError | KrunVfioDevice | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice */
 
 typedef uint64_t KrunResult;
 #define KRUN_RESULT_SUCCESS 0
@@ -255,6 +256,19 @@ typedef struct {
 #define KRUN_ERROR_VMM_FEATURE_DISABLED ((uint64_t)16777217 << 32 | 7)
 #define KRUN_ERROR_VMM_BOOT_ERROR ((uint64_t)16777217 << 32 | 8)
 #define KRUN_ERROR_VMM_INTERNAL ((uint64_t)16777217 << 32 | 9)
+#if ((defined(__linux__) && !defined(__ANDROID__)) && (defined(__x86_64__) || defined(_M_X64)) && !((defined(KRUN_CFG_FEATURE_TEE) || defined(KRUN_CFG_FEATURE_AWS_NITRO))))
+
+/* VfioDevice -------------------------------------------------------- */
+
+/**
+ * Validate a full `dddd:bb:dd.f` PCI address without opening the device.
+ * Hardware is opened only when the VM is built.
+ */
+KrunVfioDevice krun_vfio_device_new(KrunStr host_bdf, KrunError* err_out);
+typedef KrunVfioDevice (*krun_vfio_device_new_fn)(KrunStr host_bdf, KrunError* err_out);
+void krun_vfio_device_destroy(KrunVfioDevice handle);
+typedef void (*krun_vfio_device_destroy_fn)(KrunVfioDevice handle);
+#endif
 
 /* MmioDeviceManager ------------------------------------------------- */
 
@@ -1035,6 +1049,8 @@ uint64_t krun_error_result(KrunError handle);
 typedef uint64_t (*krun_error_result_fn)(KrunError handle);
 void krun_error_destroy(KrunError handle);
 typedef void (*krun_error_destroy_fn)(KrunError handle);
+#if ((defined(__linux__) && !defined(__ANDROID__)) && (defined(__x86_64__) || defined(_M_X64)) && !((defined(KRUN_CFG_FEATURE_TEE) || defined(KRUN_CFG_FEATURE_AWS_NITRO))))
+#endif
 void krun_mmio_device_manager_add(KrunMmioDeviceManager handle, KrunAttachDevice device /* owned callback; valid until release; Send; trait arguments: 'a */);
 typedef void (*krun_mmio_device_manager_add_fn)(KrunMmioDeviceManager handle, KrunAttachDevice device /* owned callback; valid until release; Send; trait arguments: 'a */);
 #if ((defined(__x86_64__) || defined(_M_X64)) && ((defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)))

@@ -65,6 +65,10 @@ nix = { version = "0.30.1", features = ["fs", "term"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 hvf = { package = "krun-hvf", version = "=0.1.0-2.0.0-dev", path = "../hvf" }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+vfio-ioctls = "=0.8.0"
+vfio-bindings = "=0.6.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 kvm-bindings = { version = "0.14.1", features = ["fam-wrappers"] }
 kvm-ioctls = "0.25"

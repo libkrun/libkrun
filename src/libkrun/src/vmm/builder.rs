@@ -33,12 +33,18 @@ use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use super::VcpuRunState;
 use super::{Error, Vmm};
 
+#[cfg(vfio)]
+use crate::api::vfio::validate_configuration;
 #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
 use crate::api::{AttachContext, AttachDevice, RtcDevice};
 use crate::vmm::device_manager::irq::IrqAllocator;
 #[cfg(target_arch = "x86_64")]
 use crate::vmm::device_manager::legacy::PortIODeviceManager;
 use crate::vmm::device_manager::mmio::MMIODeviceManager;
+#[cfg(vfio)]
+use crate::vmm::device_manager::pci;
+#[cfg(vfio)]
+use crate::vmm::gsi_routing::GsiRouting;
 use crate::vmm::resources::VmResources;
 #[cfg(not(target_os = "windows"))]
 use crate::vmm::vmm_config::external_kernel::{ExternalKernel, KernelFormat};
@@ -791,6 +797,14 @@ pub fn build_microvm(
     };
 
     let requirements = device_manager.requirements();
+    #[cfg(vfio)]
+    validate_configuration(
+        &requirements,
+        pci_enabled,
+        vm_resources.acpi_enabled,
+        vm_resources.split_irqchip,
+    )
+    .map_err(|e| StartMicrovmError::AttachDevice(e.to_string()))?;
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     let legacy_rtc = !requirements.iter().any(|r| r.replaces_legacy_rtc);
     #[cfg(all(
@@ -1191,7 +1205,18 @@ pub fn build_microvm(
     ))]
     let pci_device_manager = if pci_enabled {
         #[cfg(target_os = "linux")]
-        let manager = device_manager::pci::PciHostManager::new(irq_allocator.clone());
+        let manager = {
+            #[cfg(vfio)]
+            let high_window = requirements
+                .iter()
+                .any(|r| r.vfio_functions != 0)
+                .then(|| pci::high_window(vm.guest_phys_bits(), arch_memory_info.guest_last_addr))
+                .transpose()
+                .map_err(StartMicrovmError::RegisterPciDevice)?;
+            #[cfg(not(vfio))]
+            let high_window = None;
+            device_manager::pci::PciHostManager::new(irq_allocator.clone(), high_window)
+        };
         #[cfg(target_os = "windows")]
         let manager =
             device_manager::pci::PciHostManager::new(vm.whp_vm().clone(), irq_allocator.clone());
@@ -1431,6 +1456,9 @@ pub fn build_microvm(
         reset_exit_code: vm_resources.reset_exit_code,
         exit_observers: Vec::new(),
         exit_code: exit_code.clone(),
+        #[cfg(vfio)]
+        gsi_routing: (!vm_resources.split_irqchip)
+            .then(|| Arc::new(Mutex::new(GsiRouting::new(vm.fd_shared())))),
         #[cfg(not(target_os = "windows"))]
         vm,
         mmio_device_manager,
