@@ -246,7 +246,7 @@ impl MuxerThread {
         }
     }
 
-    fn resume_starved_proxies(&self) {
+    pub(super) fn resume_starved_proxies(&self) {
         let starved: Vec<u64> = self.starved.lock().unwrap().drain().collect();
         let proxies = self.proxy_map.read().unwrap();
         for token in starved {
@@ -260,7 +260,7 @@ impl MuxerThread {
         }
     }
 
-    fn process_socket_event(&self, event: &EpollEvent, thread_rng: &mut ThreadRng) {
+    pub(super) fn process_socket_event(&self, event: &EpollEvent, thread_rng: &mut ThreadRng) {
         let (key, update) = {
             let proxies = self.proxy_map.read().unwrap();
             let Some(entry) = proxies.get_by_token(event.data()) else {

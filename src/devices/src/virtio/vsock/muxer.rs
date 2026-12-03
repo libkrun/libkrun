@@ -1334,8 +1334,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod stream_tests {
+    #[cfg(unix)]
     use std::os::unix::net::UnixStream;
     use std::process;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1346,20 +1347,34 @@ mod stream_tests {
     use crate::virtio::descriptor_utils::{DescriptorType, create_descriptor_chain};
     use crate::virtio::queue::{VIRTQ_DESC_F_WRITE, tests::VirtQueue as TestQueue};
     use crate::virtio::vsock::packet::VSOCK_PKT_HDR_SIZE;
+    #[cfg(unix)]
     use crate::virtio::vsock::proxy::AddressFamily;
     use crate::virtio::vsock::unix_proxy::UnixAcceptorProxy;
 
+    #[cfg(unix)]
     fn guest_stream_packet(
         mem: &GuestMemoryMmap,
         op: u16,
         guest_port: u32,
         host_port: u32,
     ) -> VsockPacket {
+        guest_stream_packet_with_body(mem, op, guest_port, host_port, 0, &[])
+    }
+
+    fn guest_stream_packet_with_body(
+        mem: &GuestMemoryMmap,
+        op: u16,
+        guest_port: u32,
+        host_port: u32,
+        flags: u32,
+        data: &[u8],
+    ) -> VsockPacket {
+        let packet_len = VSOCK_PKT_HDR_SIZE + data.len();
         let chain = create_descriptor_chain(
             mem,
             GuestAddress(0x3000),
             GuestAddress(0x4000),
-            vec![(DescriptorType::Readable, VSOCK_PKT_HDR_SIZE as u32)],
+            vec![(DescriptorType::Readable, packet_len as u32)],
             0,
         )
         .unwrap();
@@ -1367,12 +1382,241 @@ mod stream_tests {
         header[8..16].copy_from_slice(&uapi::VSOCK_HOST_CID.to_le_bytes());
         header[16..20].copy_from_slice(&guest_port.to_le_bytes());
         header[20..24].copy_from_slice(&host_port.to_le_bytes());
+        header[24..28].copy_from_slice(&(data.len() as u32).to_le_bytes());
         header[28..30].copy_from_slice(&uapi::VSOCK_TYPE_STREAM.to_le_bytes());
         header[30..32].copy_from_slice(&op.to_le_bytes());
+        header[32..36].copy_from_slice(&flags.to_le_bytes());
+        header[36..40].copy_from_slice(&4096u32.to_le_bytes());
         mem.write_slice(&header, GuestAddress(0x4000)).unwrap();
+        mem.write_slice(data, GuestAddress(0x4000 + VSOCK_PKT_HDR_SIZE as u64))
+            .unwrap();
         VsockPacket::from_tx_virtq_head(&chain).unwrap()
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_mapped_unix_terminal_teardown() {
+        use crate::Error;
+        use crate::virtio::device::{InterruptHandler, InterruptType};
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpStream};
+        use std::time::Duration;
+        use windows_sys::Win32::Networking::WinSock::{SD_RECEIVE, shutdown};
+
+        struct NoopInterrupt;
+        impl InterruptHandler for NoopInterrupt {
+            fn try_signal(&self, _interrupt: InterruptType) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+
+        struct SocketPath(PathBuf);
+        impl Drop for SocketPath {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let host_port = 1234u32;
+        let guest_port = 2345u32;
+        let id = (u64::from(guest_port) << 32) | u64::from(host_port);
+        let path = SocketPath(PathBuf::from(format!(
+            "krun-{}-{:x}.sock",
+            process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        let mut muxer = VsockMuxer::new(
+            3,
+            None,
+            Some(HashMap::from([(host_port, (path.0.clone(), false))])),
+            TsiFlags::empty(),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut listener = UnixAcceptorProxy::new(0, &path.0, host_port).unwrap();
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap();
+        let ring = TestQueue::new(GuestAddress(0), &mem, 8);
+        muxer.mem = Some(mem.clone());
+        let queue = Arc::new(Mutex::new(ring.create_queue()));
+        muxer.queue = Some(queue.clone());
+        let (sender, _receiver) = unbounded();
+        muxer.reaper_sender = Some(sender.clone());
+        let thread = MuxerThread::new(
+            muxer.cid,
+            muxer.epoll.clone(),
+            muxer.rxq.clone(),
+            muxer.proxy_map.clone(),
+            mem.clone(),
+            queue,
+            InterruptTransport::from_handler(Arc::new(NoopInterrupt)),
+            sender,
+            HashMap::new(),
+            muxer.rx_available_evt.try_clone().unwrap(),
+        );
+        let mut poll = muxer.epoll.clone();
+        let dispatch = |poll: &mut Epoll| {
+            let mut events = [EpollEvent::default(); 1];
+            assert_eq!(poll.wait(1, 2000, &mut events).unwrap(), 1);
+            thread.process_socket_event(&events[0], &mut rand::rng());
+            events[0]
+        };
+
+        let send = |muxer: &mut VsockMuxer, op, flags, data: &[u8]| {
+            let packet =
+                guest_stream_packet_with_body(&mem, op, guest_port, host_port, flags, data);
+            muxer.send_stream_pkt(&packet).unwrap();
+        };
+        let mut connect = |muxer: &mut VsockMuxer, poll: &mut Epoll| {
+            send(muxer, uapi::VSOCK_OP_REQUEST, 0, &[]);
+            let status = || {
+                muxer
+                    .proxy_map
+                    .read()
+                    .unwrap()
+                    .get(&id)
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .status()
+            };
+            if status() == ProxyStatus::Connecting {
+                dispatch(poll);
+            }
+            assert_eq!(status(), ProxyStatus::Connected);
+            let (_, socket, _, _) = listener.process_event(EventSet::IN).new_proxy.unwrap();
+            let peer = TcpStream::from(socket);
+            peer.set_nonblocking(false).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let key = muxer.proxy_map.read().unwrap().get(&id).unwrap().key;
+            (key, peer)
+        };
+
+        let (old, mut peer) = connect(&mut muxer, &mut poll);
+        send(&mut muxer, uapi::VSOCK_OP_RST, 0, &[]);
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+        let (replacement, mut peer) = connect(&mut muxer, &mut poll);
+        assert_ne!(old, replacement);
+        thread.process_socket_event(
+            &EpollEvent::new(EventSet::HANG_UP, old.token),
+            &mut rand::rng(),
+        );
+        muxer.process_proxy_update((
+            old,
+            ProxyUpdate {
+                remove_proxy: ProxyRemoval::Immediate,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            muxer.proxy_map.read().unwrap().get(&id).unwrap().key,
+            replacement
+        );
+        assert!(matches!(
+            muxer.rxq.lock().unwrap().pop(),
+            Some(MuxerRx::OpResponse { .. })
+        ));
+        assert!(!muxer.has_pending_rx());
+
+        let rx_len = VSOCK_PKT_HDR_SIZE as u32 + 128;
+        for (index, addr) in [0x2000, 0x2100].into_iter().enumerate() {
+            ring.dtable[index].set(addr, rx_len, VIRTQ_DESC_F_WRITE, 0);
+            ring.avail.ring[index].set(index as u16);
+        }
+        ring.avail.idx.set(2);
+        peer.write_all(b"host").unwrap();
+        dispatch(&mut poll);
+        assert_eq!(ring.used.idx.get(), 1);
+        peer.shutdown(Shutdown::Write).unwrap();
+        let event = dispatch(&mut poll);
+        assert!(event.event_set().contains(EventSet::READ_HANG_UP));
+        assert_eq!(ring.used.idx.get(), 2);
+        let mut body = [0; 4];
+        mem.read_slice(&mut body, GuestAddress(0x2000 + VSOCK_PKT_HDR_SIZE as u64))
+            .unwrap();
+        assert_eq!(&body, b"host");
+        assert_eq!(
+            u16::from_le(mem.read_obj(GuestAddress(0x2100 + 30)).unwrap()),
+            uapi::VSOCK_OP_SHUTDOWN
+        );
+        assert_eq!(
+            u32::from_le(mem.read_obj(GuestAddress(0x2100 + 32)).unwrap()),
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND
+        );
+        send(&mut muxer, uapi::VSOCK_OP_RW, 0, b"guest");
+        let mut reply = [0; 5];
+        peer.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"guest");
+        send(
+            &mut muxer,
+            uapi::VSOCK_OP_SHUTDOWN,
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND | uapi::VSOCK_FLAGS_SHUTDOWN_RCV,
+            &[],
+        );
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+        let (_, _peer) = connect(&mut muxer, &mut poll);
+        send(
+            &mut muxer,
+            uapi::VSOCK_OP_SHUTDOWN,
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND,
+            &[],
+        );
+        send(&mut muxer, uapi::VSOCK_OP_RW, 0, b"after shutdown");
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+
+        let (key, mut peer) = connect(&mut muxer, &mut poll);
+        muxer.rxq.lock().unwrap().pop().unwrap();
+        ring.dtable[2].set(0x2200, rx_len, VIRTQ_DESC_F_WRITE, 0);
+        ring.avail.ring[2].set(2);
+        ring.avail.idx.set(3);
+        peer.write_all(b"force a read").unwrap();
+        {
+            let proxies = muxer.proxy_map.read().unwrap();
+            let proxy = proxies.get(&id).unwrap().lock().unwrap();
+            assert_eq!(
+                unsafe { shutdown(proxy.as_raw_fd() as usize, SD_RECEIVE) },
+                0
+            );
+        }
+        let event = dispatch(&mut poll);
+        assert_eq!(event.data(), key.token);
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+
+        let (_, peer) = connect(&mut muxer, &mut poll);
+        assert!(matches!(
+            muxer.rxq.lock().unwrap().pop(),
+            Some(MuxerRx::OpResponse { .. })
+        ));
+        assert_eq!(ring.used.idx.get(), 3);
+        peer.shutdown(Shutdown::Write).unwrap();
+        let event = dispatch(&mut poll);
+        assert!(event.event_set().contains(EventSet::READ_HANG_UP));
+        assert_eq!(ring.used.idx.get(), 3);
+
+        ring.dtable[3].set(0x2300, rx_len, VIRTQ_DESC_F_WRITE, 0);
+        ring.avail.ring[3].set(3);
+        ring.avail.idx.set(4);
+        thread.resume_starved_proxies();
+        dispatch(&mut poll);
+        assert_eq!(ring.used.idx.get(), 4);
+        assert_eq!(
+            u16::from_le(mem.read_obj(GuestAddress(0x2300 + 30)).unwrap()),
+            uapi::VSOCK_OP_SHUTDOWN
+        );
+        assert_eq!(
+            u32::from_le(mem.read_obj(GuestAddress(0x2300 + 32)).unwrap()),
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn reverse_accept_notifies_only_the_original_listener() {
         let guest_port = 2345u32;
@@ -1462,6 +1706,7 @@ mod stream_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn mapped_unix_reconnect_discards_stale_rx() {
         let host_port = 1234u32;
