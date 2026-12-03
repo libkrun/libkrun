@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::error::VmmError;
+use super::error::PayloadError;
 pub use crate::vmm::vmm_config::external_kernel::KernelFormat;
 
 #[cfg(feature = "aws-nitro")]
@@ -36,7 +36,7 @@ pub struct Payload {
 
 #[cfg_attr(feature = "ffi", ffier::export)]
 impl Payload {
-    pub fn load_krunfw() -> Result<Self, VmmError> {
+    pub fn load_krunfw() -> Result<Self, PayloadError> {
         let lib = krunfw_library()?;
 
         let bundle = load_kernel_bundle(lib)?;
@@ -49,7 +49,7 @@ impl Payload {
     pub fn load_krunfw_tee(
         tee_config_path: &str,
         firmware_path: Option<&str>,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, PayloadError> {
         #[cfg(feature = "tee")]
         {
             let lib = krunfw_library()?;
@@ -87,7 +87,10 @@ impl Payload {
         {
             let _ = tee_config_path;
             let _ = firmware_path;
-            Err(VmmError::FeatureDisabled())
+            Err(PayloadError::unsupported(
+                "tee",
+                "this libkrun is built without TEE support",
+            ))
         }
     }
 
@@ -96,16 +99,13 @@ impl Payload {
         format: KernelFormat,
         initrd_path: Option<&str>,
         cmdline: &str,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, PayloadError> {
         use crate::vmm::vmm_config::external_kernel::ExternalKernel;
 
         let (initramfs_path, initramfs_size) = if let Some(initrd) = initrd_path {
             let path = PathBuf::from(initrd);
             let size = std::fs::metadata(&path)
-                .map_err(|e| {
-                    log::error!("can't read initramfs metadata {path:?}: {e:?}");
-                    VmmError::FileNotFound()
-                })?
+                .map_err(|e| PayloadError::file_io(&path, e))?
                 .len();
             (Some(path), size)
         } else {
@@ -128,7 +128,7 @@ impl Payload {
         })
     }
 
-    pub fn load_firmware(path: &str, cmdline: &str) -> Result<Self, VmmError> {
+    pub fn load_firmware(path: &str, cmdline: &str) -> Result<Self, PayloadError> {
         Ok(Payload {
             kind: PayloadKind::Firmware {
                 path: PathBuf::from(path),
@@ -152,7 +152,7 @@ impl Payload {
     }
 
     #[cfg(feature = "aws-nitro")]
-    pub fn nitro_enclave(config: NitroConfig) -> Result<Self, VmmError> {
+    pub fn nitro_enclave(config: NitroConfig) -> Result<Self, PayloadError> {
         Ok(Payload {
             kind: PayloadKind::Nitro(config),
             cmdline: String::new(),
@@ -162,26 +162,27 @@ impl Payload {
 
 fn load_kernel_bundle(
     lib: &libloading::Library,
-) -> Result<crate::vmm::vmm_config::kernel_bundle::KernelBundle, VmmError> {
+) -> Result<crate::vmm::vmm_config::kernel_bundle::KernelBundle, PayloadError> {
     let get_version: libloading::Symbol<unsafe extern "C" fn() -> libc::c_int> = unsafe {
         lib.get(b"krunfw_get_version").map_err(|e| {
-            VmmError::BootError(format!(
-                "cannot verify libkrunfw ABI {KRUNFW_ABI} (TSIv4): krunfw_get_version: {e}"
-            ))
+            PayloadError::Libkrunfw(
+                format!(
+                    "cannot verify libkrunfw ABI {KRUNFW_ABI} (TSIv4): krunfw_get_version: {e}"
+                )
+                .into(),
+            )
         })?
     };
     let version = unsafe { get_version() };
     if version != KRUNFW_ABI {
-        return Err(VmmError::BootError(format!(
-            "libkrunfw ABI mismatch: expected {KRUNFW_ABI} (TSIv4), found {version}"
-        )));
+        return Err(PayloadError::libkrunfw_abi_mismatch(KRUNFW_ABI, version));
     }
 
     let get_kernel: libloading::Symbol<
         unsafe extern "C" fn(*mut u64, *mut u64, *mut usize) -> *mut libc::c_char,
     > = unsafe {
         lib.get(b"krunfw_get_kernel")
-            .map_err(|e| VmmError::Internal(format!("krunfw symbol: {e}")))?
+            .map_err(|e| PayloadError::Libkrunfw(format!("krunfw_get_kernel: {e}").into()))?
     };
 
     let mut guest_addr: u64 = 0;
@@ -189,7 +190,7 @@ fn load_kernel_bundle(
     let mut size: usize = 0;
     let host_addr = unsafe { get_kernel(&mut guest_addr, &mut entry_addr, &mut size) };
     if host_addr.is_null() {
-        return Err(VmmError::BootError(
+        return Err(PayloadError::Libkrunfw(
             "krunfw_get_kernel returned null".into(),
         ));
     }
@@ -210,24 +211,26 @@ fn load_tee_bundles(
         crate::vmm::vmm_config::kernel_bundle::QbootBundle,
         crate::vmm::vmm_config::kernel_bundle::InitrdBundle,
     ),
-    VmmError,
+    PayloadError,
 > {
     use crate::vmm::vmm_config::kernel_bundle::{InitrdBundle, QbootBundle};
 
     let get_qboot: libloading::Symbol<unsafe extern "C" fn(*mut usize) -> *mut libc::c_char> = unsafe {
         lib.get(b"krunfw_get_qboot")
-            .map_err(|e| VmmError::Internal(format!("krunfw symbol krunfw_get_qboot: {e}")))?
+            .map_err(|e| PayloadError::Libkrunfw(format!("krunfw_get_qboot: {e}").into()))?
     };
 
     let get_initrd: libloading::Symbol<unsafe extern "C" fn(*mut usize) -> *mut libc::c_char> = unsafe {
         lib.get(b"krunfw_get_initrd")
-            .map_err(|e| VmmError::Internal(format!("krunfw symbol krunfw_get_initrd: {e}")))?
+            .map_err(|e| PayloadError::Libkrunfw(format!("krunfw_get_initrd: {e}").into()))?
     };
 
     let mut qboot_size: usize = 0;
     let qboot_host_addr = unsafe { get_qboot(&mut qboot_size) };
     if qboot_host_addr.is_null() {
-        return Err(VmmError::BootError("krunfw_get_qboot returned null".into()));
+        return Err(PayloadError::Libkrunfw(
+            "krunfw_get_qboot returned null".into(),
+        ));
     }
     let qboot_bundle = QbootBundle {
         host_addr: qboot_host_addr as u64,
@@ -237,7 +240,7 @@ fn load_tee_bundles(
     let mut initrd_size: usize = 0;
     let initrd_host_addr = unsafe { get_initrd(&mut initrd_size) };
     if initrd_host_addr.is_null() {
-        return Err(VmmError::BootError(
+        return Err(PayloadError::Libkrunfw(
             "krunfw_get_initrd returned null".into(),
         ));
     }
@@ -252,18 +255,18 @@ fn load_tee_bundles(
 #[cfg(all(feature = "tee", feature = "tdx"))]
 fn load_initrd_bundle(
     lib: &libloading::Library,
-) -> Result<crate::vmm::vmm_config::kernel_bundle::InitrdBundle, VmmError> {
+) -> Result<crate::vmm::vmm_config::kernel_bundle::InitrdBundle, PayloadError> {
     use crate::vmm::vmm_config::kernel_bundle::InitrdBundle;
 
     let get_initrd: libloading::Symbol<unsafe extern "C" fn(*mut usize) -> *mut libc::c_char> = unsafe {
         lib.get(b"krunfw_get_initrd")
-            .map_err(|e| VmmError::Internal(format!("krunfw symbol krunfw_get_initrd: {e}")))?
+            .map_err(|e| PayloadError::Libkrunfw(format!("krunfw_get_initrd: {e}").into()))?
     };
 
     let mut initrd_size: usize = 0;
     let initrd_host_addr = unsafe { get_initrd(&mut initrd_size) };
     if initrd_host_addr.is_null() {
-        return Err(VmmError::BootError(
+        return Err(PayloadError::Libkrunfw(
             "krunfw_get_initrd returned null".into(),
         ));
     }
@@ -291,11 +294,14 @@ const KRUNFW_ABI: libc::c_int = 6;
 static KRUNFW: std::sync::LazyLock<Result<libloading::Library, libloading::Error>> =
     std::sync::LazyLock::new(|| unsafe { libloading::Library::new(KRUNFW_NAME) });
 
-fn krunfw_library() -> Result<&'static libloading::Library, VmmError> {
+fn krunfw_library() -> Result<&'static libloading::Library, PayloadError> {
     KRUNFW.as_ref().map_err(|e| {
-        VmmError::BootError(format!(
-            "could not load {KRUNFW_NAME} (requires libkrunfw ABI {KRUNFW_ABI}, TSIv4): {e}"
-        ))
+        PayloadError::Libkrunfw(
+            format!(
+                "could not load {KRUNFW_NAME} (requires libkrunfw ABI {KRUNFW_ABI}, TSIv4): {e}"
+            )
+            .into(),
+        )
     })
 }
 
@@ -305,6 +311,28 @@ mod tests {
     use std::io::Write;
     use std::process::{Command, Stdio};
     use vmm_sys_util::tempfile::TempFile;
+
+    #[test]
+    fn external_payload_reports_initramfs_io_failure() {
+        use std::io::ErrorKind;
+        use vmm_sys_util::tempdir::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let missing = dir.as_path().join("missing-initrd");
+        let error = Payload::load_external(
+            "kernel",
+            KernelFormat::Raw,
+            Some(missing.to_str().unwrap()),
+            "",
+        )
+        .err()
+        .unwrap();
+        let PayloadError::FileIo(details) = &error else {
+            panic!("expected FileIo, got {error:?}");
+        };
+        assert_eq!(details.path(), missing);
+        assert_eq!(details.kind(), ErrorKind::NotFound);
+    }
 
     const KERNEL: &str = r#"
 #include <stddef.h>
@@ -369,7 +397,11 @@ char *krunfw_get_kernel(uint64_t *load, uint64_t *entry, size_t *size)
                 "int krunfw_get_version(void) {{ return {version}; }}"
             ));
             let error = load_kernel_bundle(&library).unwrap_err();
-            assert!(matches!(error, VmmError::BootError(_)));
+            let PayloadError::LibkrunfwAbiMismatch(details) = &error else {
+                panic!("expected LibkrunfwAbiMismatch, got {error:?}");
+            };
+            assert_eq!(details.expected(), KRUNFW_ABI);
+            assert_eq!(details.found(), version);
             let message = error.to_string();
             assert!(message.contains("expected 6"), "{message}");
             assert!(message.contains(&format!("found {version}")), "{message}");
@@ -380,7 +412,7 @@ char *krunfw_get_kernel(uint64_t *load, uint64_t *entry, size_t *size)
     fn rejects_missing_abi_export() {
         let (library, _file) = fixture(KERNEL);
         let error = load_kernel_bundle(&library).unwrap_err();
-        assert!(matches!(error, VmmError::BootError(_)));
+        assert!(matches!(error, PayloadError::Libkrunfw(_)));
         let message = error.to_string();
         assert!(message.contains("krunfw_get_version"), "{message}");
         assert!(message.contains("ABI 6"), "{message}");
@@ -391,7 +423,7 @@ char *krunfw_get_kernel(uint64_t *load, uint64_t *entry, size_t *size)
         let (library, _file) = fixture("int krunfw_get_version(void) { return 6; }");
         assert!(matches!(
             load_kernel_bundle(&library),
-            Err(VmmError::Internal(_))
+            Err(PayloadError::Libkrunfw(_))
         ));
     }
 

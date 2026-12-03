@@ -30,18 +30,17 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             if self.enabled {
-                devices
-                    .add(krun::RtcDevice::new().map_err(|e| anyhow::anyhow!("RtcDevice: {e:?}"))?);
+                devices.add(krun::RtcDevice::new().map_err(|e| anyhow::anyhow!("RtcDevice: {e}"))?);
             }
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
             vmm.run();
             unreachable!()
         }

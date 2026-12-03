@@ -1,3 +1,15 @@
+//! # Errors
+//!
+//! Each kind of operation has its own `#[non_exhaustive]` error enum ending
+//! with an `Internal` variant for unexpected or unclassified failures.
+//! `Display` prints diagnostics, as does `krun_error_message` in C; branch on
+//! the variant (or error code in C), never on the message text.
+//!
+//! Generated `*-via-cdylib` clients map codes they do not recognize to
+//! `Internal` while preserving the diagnostic message and numeric code, and
+//! specific failures currently returned as `Internal` may be promoted to
+//! dedicated variants in future releases.
+
 #![recursion_limit = "256"]
 
 #[macro_use]
@@ -98,14 +110,22 @@ impl NitroConfig {
         self,
         vcpus: u8,
         mem_size_mib: usize,
-    ) -> Result<aws_nitro::enclave::NitroEnclave, String> {
-        let rootfs = self.rootfs.ok_or("rootfs not specified")?;
-        let exec_path = self.exec_path.ok_or("exec path not specified")?;
-        let exec_env = self.env.ok_or("execution env not specified")?;
-        let exec_args = self.args.ok_or("execution args not specified")?;
+    ) -> Result<aws_nitro::enclave::NitroEnclave, ConfigurationError> {
+        let rootfs = self
+            .rootfs
+            .ok_or_else(|| ConfigurationError::invalid_arg("rootfs", "not specified"))?;
+        let exec_path = self
+            .exec_path
+            .ok_or_else(|| ConfigurationError::invalid_arg("exec_path", "not specified"))?;
+        let exec_env = self
+            .env
+            .ok_or_else(|| ConfigurationError::invalid_arg("env", "not specified"))?;
+        let exec_args = self
+            .args
+            .ok_or_else(|| ConfigurationError::invalid_arg("args", "not specified"))?;
         let output_path = self
             .console_output
-            .ok_or("console output path not specified")?;
+            .ok_or_else(|| ConfigurationError::invalid_arg("console_output", "not specified"))?;
         Ok(aws_nitro::enclave::NitroEnclave {
             mem_size_mib,
             vcpus,

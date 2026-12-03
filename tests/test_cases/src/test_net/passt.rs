@@ -91,5 +91,5 @@ pub(crate) fn setup_backend(_test_setup: &TestSetup) -> anyhow::Result<krun::Net
         crate::test_net::COMPAT_NET_FEATURES,
         krun::NetFlags::empty(),
     )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))
 }

@@ -148,7 +148,7 @@ pub fn setup_gvproxy_backend(test_setup: &TestSetup) -> anyhow::Result<(String, 
 
     let net_device =
         krun::NetDevice::new_unixgram_path("net0", vfkit_sock_str, &mac, 0, krun::NetFlags::VFKIT)
-            .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))?;
+            .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))?;
 
     Ok((net_sock_str, net_device))
 }
@@ -212,17 +212,17 @@ fn do_setup_and_enter(
         None,
         &cmdline,
     )
-    .map_err(|e| anyhow::anyhow!("Payload::load_external: {e:?}"))?;
+    .map_err(|e| anyhow::anyhow!("Payload::load_external: {e}"))?;
 
     let stdout = std::io::stdout();
     let mut console_builder = krun::ConsoleDevice::builder();
     // Use stdout so the runner captures serial output via stdout pipe.
     console_builder
         .add_default_console(None, Some(stdout.as_fd()), None)
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     let console = console_builder
         .build()
-        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
     // vtbd0: rootfs ISO (init-freebsd + guest-agent)
     let mut rootfs_block = krun::BlockDevice::new(
@@ -230,7 +230,7 @@ fn do_setup_and_enter(
         rootfs_path.to_str().context("rootfs path not UTF-8")?,
         krun::DiskFormat::Raw,
     )
-    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd0: {e:?}"))?;
+    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd0: {e}"))?;
     rootfs_block.set_read_only(true);
 
     // vtbd1: config ISO (named by KRUN_CONFIG_MOUNTFROM on the kernel command line)
@@ -239,7 +239,7 @@ fn do_setup_and_enter(
         config_iso.to_str().context("config iso path not UTF-8")?,
         krun::DiskFormat::Raw,
     )
-    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd1: {e:?}"))?;
+    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd1: {e}"))?;
     config_block.set_read_only(true);
 
     let mut devices = krun::MmioDeviceManager::new();
@@ -253,15 +253,15 @@ fn do_setup_and_enter(
 
     let vmm = krun::VmmBuilder::new()
         .vcpus(1)
-        .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(512)
-        .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .add_serial_console(Some(serial_read_fd.as_fd()), Some(stdout.as_fd()))
-        .map_err(|e| anyhow::anyhow!("add_serial_console: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("add_serial_console: {e}"))?
         .payload(payload)
         .devices(devices)
         .build()
-        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
     vmm.run();
     unreachable!()
