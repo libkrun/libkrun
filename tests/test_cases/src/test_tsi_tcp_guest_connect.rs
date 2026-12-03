@@ -40,18 +40,18 @@ mod host {
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             devices.add(
                 krun::VsockDevice::new(3, krun::TsiFlags::HIJACK_INET)
-                    .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?,
+                    .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?,
             );
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
             vmm.run();
             unreachable!()

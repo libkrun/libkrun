@@ -149,13 +149,13 @@ mod host {
 
         let vmm = krun::VmmBuilder::new()
             .vcpus(1)
-            .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+            .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
             .ram_mib(512)
-            .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+            .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
             .payload(payload)
             .devices(devices)
             .build()
-            .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+            .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
         vmm.run();
         unreachable!()

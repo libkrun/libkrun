@@ -16,10 +16,10 @@ use krun_init_common::init_schema::ControlServerConfig;
 use krun_init_common::init_schema::{ConfigSchema, Mount, Resource, Rlimit, RootDisk};
 
 #[cfg(feature = "krun")]
-pub type VmmError = krun::VmmError;
+pub type ConfigurationError = krun::ConfigurationError;
 
 #[cfg(feature = "ffi")]
-pub type VmmError = libkrun_via_cdylib::VmmError;
+pub type ConfigurationError = libkrun_via_cdylib::ConfigurationError;
 
 /// Error type for init configuration operations.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -45,7 +45,7 @@ pub enum ApplyError {
     /// An error occurred while adding an overlay file.
     #[error("overlay error: {0}")]
     #[cfg_attr(feature = "ffi", ffier(code = 2, opaque))]
-    OverlayError(VmmError),
+    OverlayError(ConfigurationError),
     /// A control socket was configured but `apply` was used instead of `apply_with_vsock`.
     #[cfg(unix)]
     #[error("the control socket needs a vsock device, use apply_with_vsock")]

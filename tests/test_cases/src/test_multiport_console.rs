@@ -22,9 +22,9 @@ mod host {
             let init_config = build_init_config(&test_setup.test_case, &[]);
 
             let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
-                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
             let mut payload =
-                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
             let mut overlay = krun::FsOverlay::new();
             init_config
                 .apply(&mut overlay, &mut payload)
@@ -40,10 +40,10 @@ mod host {
             let output = stdout.as_handle();
             default_console
                 .add_default_console(None, Some(output), None)
-                .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
             let default_console = default_console
                 .build()
-                .map_err(|e| anyhow::anyhow!("build default console: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build default console: {e}"))?;
 
             // Second console with test ports
             let port_alpha = ConsoleTestPort::new()?;
@@ -55,7 +55,7 @@ mod host {
             port_gamma.add_to(&mut test_console, "test-port-gamma", None)?;
             let test_console = test_console
                 .build()
-                .map_err(|e| anyhow::anyhow!("build test console: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build test console: {e}"))?;
 
             let mut devices = krun::MmioDeviceManager::new();
             devices.add(rootfs);
@@ -64,13 +64,13 @@ mod host {
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(1024)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
             vmm.run();
             unreachable!()

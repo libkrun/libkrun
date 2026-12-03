@@ -8,7 +8,8 @@ kernels, including SEV/TDX variants. `Payload::load_krunfw()` checks the exporte
 than 6. Linux loads `libkrunfw.so.6`, `libkrunfw-sev.so.6` or
 `libkrunfw-tdx.so.6`; macOS loads `libkrunfw.6.dylib`. Windows keeps the unversioned
 `libkrunfw.dll` filename and applies the same export check. Missing libraries,
-missing version exports and ABI mismatches return descriptive boot errors.
+missing version exports and ABI mismatches make `Payload::load_krunfw` fail
+with a descriptive `PayloadError::Libkrunfw`.
 There is no fallback to ABI 5 or TSIv3.
 
 External kernels bypass the firmware-library check. When using TSI, supply a
