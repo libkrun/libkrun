@@ -1755,6 +1755,7 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, VmmError> {
         use devices::virtio::net::device::VirtioNetBackend;
+        let mac = parse_mac(mac)?;
         if flags.contains(NetFlags::VNET_HDR | NetFlags::VFKIT) {
             return Err(VmmError::InvalidParam());
         }
@@ -1787,6 +1788,7 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, VmmError> {
         use devices::virtio::net::device::VirtioNetBackend;
+        let mac = parse_mac(mac)?;
         Self::new_inner(
             id,
             VirtioNetBackend::UnixgramFd(
@@ -1809,6 +1811,7 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, VmmError> {
         use devices::virtio::net::device::VirtioNetBackend;
+        let mac = parse_mac(mac)?;
         if flags.contains(NetFlags::VNET_HDR) {
             return Err(VmmError::InvalidParam());
         }
@@ -1834,6 +1837,7 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, VmmError> {
         use devices::virtio::net::device::VirtioNetBackend;
+        let mac = parse_mac(mac)?;
         if flags.contains(NetFlags::VNET_HDR) {
             return Err(VmmError::InvalidParam());
         }
@@ -1852,6 +1856,7 @@ impl NetDevice {
         #[cfg(target_os = "linux")]
         {
             use devices::virtio::net::device::VirtioNetBackend;
+            let mac = parse_mac(mac)?;
             Self::new_inner(
                 id,
                 VirtioNetBackend::Tap(tap_name.to_string()),
@@ -1880,6 +1885,7 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, VmmError> {
         use devices::virtio::net::device::VirtioNetBackend;
+        let mac = parse_mac(mac)?;
         let _ = flags;
         Self::new_inner(
             id,
@@ -1897,6 +1903,7 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, VmmError> {
         use devices::virtio::net::device::VirtioNetBackend;
+        let mac = parse_mac(mac)?;
         use std::os::windows::io::RawSocket;
         let _ = flags;
         Self::new_inner(
@@ -1908,15 +1915,21 @@ impl NetDevice {
     }
 }
 
+/// Parses a MAC address before a constructor takes ownership of anything, so
+/// an invalid one never strands an owned descriptor.
+#[cfg(feature = "net")]
+fn parse_mac(mac: &[u8]) -> Result<[u8; 6], VmmError> {
+    mac.try_into().map_err(|_| VmmError::InvalidParam())
+}
+
 #[cfg(feature = "net")]
 impl NetDevice {
     fn new_inner(
         id: &str,
         backend: devices::virtio::net::device::VirtioNetBackend,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
     ) -> Result<Self, VmmError> {
-        let mac: [u8; 6] = mac.try_into().map_err(|_| VmmError::InvalidParam())?;
         let net = devices::virtio::Net::new(id.to_string(), backend, mac, features)
             .map_err(|e| VmmError::Internal(format!("net: {e:?}")))?;
         Ok(Self {
