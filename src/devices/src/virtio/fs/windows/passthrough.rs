@@ -7,6 +7,7 @@ pub use super::super::{CachePolicy, PermissionSemantics};
 use std::collections::BTreeMap;
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::mem::{self, ManuallyDrop};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, RawHandle};
@@ -257,6 +258,30 @@ fn path_to_wide(p: &Path) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+/// Put a path under the `\\?\` prefix that makes Win32 take it verbatim. The shared directory
+/// is stored this way so that a call taking a path, such as `rename` or `link`, reaches the
+/// entry a name spells: Win32 otherwise drops the dots and spaces that end a path, while
+/// `lookup` and `create` go through the NT namespace, which keeps them. `path_to_nt_wide` turns
+/// the prefix into its `\??\` form. A `/` becomes `\`, as a verbatim path takes no `/` for a
+/// separator.
+fn verbatim(path: &Path) -> PathBuf {
+    const SEP: u16 = b'\\' as u16;
+    let prefix = [SEP, SEP, b'?' as u16, SEP];
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .map(|c| if c == b'/' as u16 { SEP } else { c })
+        .collect();
+    if wide.starts_with(&prefix) {
+        PathBuf::from(OsString::from_wide(&wide))
+    } else {
+        let mut prefixed = Vec::with_capacity(prefix.len() + wide.len());
+        prefixed.extend_from_slice(&prefix);
+        prefixed.extend_from_slice(&wide);
+        PathBuf::from(OsString::from_wide(&prefixed))
+    }
 }
 
 fn cstr_to_path(name: &CStr) -> PathBuf {
@@ -606,8 +631,7 @@ fn ads_stream_path(base: &Path, stream_suffix: &str) -> PathBuf {
 }
 
 fn read_override_stat(path: &Path) -> io::Result<(Option<u32>, Option<u32>, Option<u32>)> {
-    let ads = ads_stream_path(path, OVERRIDE_STAT_STREAM);
-    let data = match fs::read(&ads) {
+    let data = match read_ads(&ads_stream_path(path, OVERRIDE_STAT_STREAM)) {
         Ok(d) => d,
         Err(_) => return Ok((None, None, None)),
     };
@@ -661,8 +685,8 @@ fn write_override_stat(
         s
     };
 
-    let ads = ads_stream_path(path, OVERRIDE_STAT_STREAM);
-    fs::write(&ads, buf.as_bytes()).map_err(win_err_to_linux)
+    write_ads(&ads_stream_path(path, OVERRIDE_STAT_STREAM), buf.as_bytes())
+        .map_err(win_err_to_linux)
 }
 
 fn is_valid_owner(owner: Option<(u32, u32)>) -> bool {
@@ -754,48 +778,39 @@ fn write_ads_by_handle(file_handle: HANDLE, stream_suffix: &str, data: &[u8]) ->
     }
 }
 
+/// Open an alternate data stream of the entry a path names, not of the entry a symlink there
+/// names: a symlink's owner, mode and xattrs are its own. `fs::read` and `fs::write` resolve a
+/// symlink before opening its stream.
+fn open_ads(ads: &Path, desired_access: u32, create_disposition: u32) -> io::Result<File> {
+    let handle = open_handle(
+        ads,
+        &OpenFlags {
+            desired_access,
+            create_disposition,
+            create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+        },
+    )?;
+    Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
+}
+
+fn read_ads(ads: &Path) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    open_ads(ads, GENERIC_READ, FILE_OPEN)?.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn write_ads(ads: &Path, data: &[u8]) -> io::Result<()> {
+    open_ads(ads, GENERIC_WRITE, FILE_OVERWRITE_IF)?.write_all(data)
+}
+
+fn ads_exists(ads: &Path) -> bool {
+    open_ads(ads, FILE_READ_ATTRIBUTES, FILE_OPEN).is_ok()
+}
+
 /// Store a security context as an ADS named after `secctx.name`.
-/// When `symlink` is true, opens with `FILE_OPEN_REPARSE_POINT` so the
-/// ADS is placed on the symlink itself rather than following to the target.
-fn write_secctx(path: &Path, secctx: SecContext, symlink: bool) -> io::Result<()> {
+fn write_secctx(path: &Path, secctx: SecContext) -> io::Result<()> {
     let stream_name = format!(":{}", secctx.name.to_string_lossy());
-    let ads = ads_stream_path(path, &stream_name);
-
-    if symlink {
-        let h = open_handle(
-            &ads,
-            &OpenFlags {
-                desired_access: GENERIC_WRITE,
-                create_disposition: FILE_OVERWRITE_IF,
-                create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-            },
-        )
-        .map_err(win_err_to_linux)?;
-
-        let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
-        let status = unsafe {
-            NtWriteFile(
-                h,
-                std::ptr::null_mut(),
-                None,
-                std::ptr::null(),
-                &mut iosb,
-                secctx.secctx.as_ptr() as *const core::ffi::c_void,
-                secctx.secctx.len() as u32,
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
-        unsafe { CloseHandle(h) };
-
-        if status >= 0 {
-            Ok(())
-        } else {
-            Err(nt_status_to_io_error(status))
-        }
-    } else {
-        fs::write(&ads, &secctx.secctx).map_err(win_err_to_linux)
-    }
+    write_ads(&ads_stream_path(path, &stream_name), &secctx.secctx).map_err(win_err_to_linux)
 }
 
 /// Clear suid/sgid bits from mode.
@@ -826,9 +841,9 @@ fn ads_xattr_path(base: &Path, name: &CStr) -> PathBuf {
 ///
 /// An xattr is a stream appended to the entry's path after a `:`, so a name holding one more
 /// reaches a stream the request did not name — `:$DATA` is the entry's own contents — and a name
-/// holding a separator reaches the streams of another entry. Windows drops the dots and spaces
-/// that end a path before NTFS sees it, so a name ending in either reaches the stream named
-/// without them.
+/// holding a separator reaches the streams of another entry. A name may not end in a dot or a
+/// space either: Win32 drops them from a path without the `\\?\` prefix, where such a name would
+/// reach the stream named without them.
 fn check_xattr_name(name: &CStr) -> io::Result<()> {
     let bytes = name.to_bytes();
     if bytes.is_empty()
@@ -1800,7 +1815,7 @@ impl FileSystem for PassthroughFs {
     type Handle = Handle;
 
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
-        let root_path = PathBuf::from(&self.cfg.root_dir);
+        let root_path = verbatim(Path::new(&self.cfg.root_dir));
         let file_info = {
             let mut root_h = self.root_handle.write().unwrap();
             // destroy() closes the root handle; a later init() remounts.
@@ -2398,7 +2413,7 @@ impl FileSystem for PassthroughFs {
         let parent_path = self.inode_path(parent)?;
         let link_path = child_path(parent_path.as_path(), name)?;
         let depth = parent_path
-            .strip_prefix(&self.cfg.root_dir)
+            .strip_prefix(self.inode_path(fuse::ROOT_ID)?.as_path())
             .map_or(0, |below| below.components().count());
         check_symlink_target(linkname, depth)?;
         let target = cstr_to_path(linkname);
@@ -2412,7 +2427,7 @@ impl FileSystem for PassthroughFs {
 
         if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
             if let Some(secctx) = extensions.secctx {
-                write_secctx(&link_path, secctx, true)?;
+                write_secctx(&link_path, secctx)?;
             }
 
             write_override_stat(
@@ -2889,14 +2904,14 @@ impl FileSystem for PassthroughFs {
         let path = self.inode_path(inode)?;
         let stream = ads_xattr_path(&path, name);
 
-        if flags & XATTR_CREATE != 0 && stream.exists() {
+        if flags & XATTR_CREATE != 0 && ads_exists(&stream) {
             return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EEXIST)));
         }
-        if flags & XATTR_REPLACE != 0 && !stream.exists() {
+        if flags & XATTR_REPLACE != 0 && !ads_exists(&stream) {
             return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA)));
         }
 
-        fs::write(&stream, value).map_err(win_err_to_linux)
+        write_ads(&stream, value).map_err(win_err_to_linux)
     }
 
     fn getxattr(
@@ -2926,7 +2941,7 @@ impl FileSystem for PassthroughFs {
         let path = self.inode_path(inode)?;
         let stream = ads_xattr_path(&path, name);
 
-        let data = fs::read(&stream).map_err(|e| {
+        let data = read_ads(&stream).map_err(|e| {
             let code = e.raw_os_error().unwrap_or(0) as u32;
             if code == 2 || code == 3 || code == 123 {
                 // Windows treats ADS as part of the path. If the ADS is missing (2, 3)
@@ -3184,7 +3199,10 @@ impl FileSystem for PassthroughFs {
 mod tests {
     use std::env;
     use std::ffi::CString;
+    use std::os::windows::fs::symlink_file;
     use std::process;
+
+    use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
 
     use super::*;
 
@@ -3374,6 +3392,26 @@ mod tests {
     }
 
     #[test]
+    fn a_symlink_below_the_shared_root_may_name_an_entry_of_the_root() {
+        let share = Share::new("symlink-up");
+        fs::write(share.root.join("top"), b"top").unwrap();
+        let cfg = Config {
+            root_dir: share.root.to_str().unwrap().to_owned(),
+            semantics: PermissionSemantics::LinuxSimplified,
+            ..Default::default()
+        };
+        let fs = PassthroughFs::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
+        fs.init(FsOptions::empty()).unwrap();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+
+        fs.symlink(CTX, c"../top", sub, c"up", Extensions::default())
+            .unwrap();
+
+        let made = fs::symlink_metadata(share.root.join("sub").join("up")).unwrap();
+        assert!(made.file_type().is_symlink());
+    }
+
+    #[test]
     fn an_xattr_name_that_is_not_one_stream_is_refused() {
         for name in [
             c":$DATA",
@@ -3494,5 +3532,255 @@ mod tests {
             );
         }
         assert_eq!(fs::read(&stream).unwrap(), b"0:0:0644");
+    }
+
+    /// The entry names the host directory holds, as NTFS stores them.
+    fn host_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_rename_onto_a_trailing_dot_name_keeps_the_sibling() {
+        let share = Share::new("rename-to-dot");
+        fs::write(share.root.join("a"), b"from a").unwrap();
+        fs::write(share.root.join("b"), b"from b").unwrap();
+        let fs = share.served();
+
+        fs.rename(CTX, fuse::ROOT_ID, c"a", fuse::ROOT_ID, c"b.", 0)
+            .unwrap();
+
+        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+        assert_eq!(
+            fs::read(verbatim(&share.root.join("b."))).unwrap(),
+            b"from a"
+        );
+        assert!(!host_names(&share.root).contains(&"a".to_string()));
+    }
+
+    #[test]
+    fn a_rename_from_a_trailing_dot_name_moves_the_literal_entry() {
+        let share = Share::new("rename-from-dot");
+        fs::write(share.root.join("b"), b"from b").unwrap();
+        fs::write(verbatim(&share.root.join("b.")), b"from b dot").unwrap();
+        let fs = share.served();
+
+        fs.rename(CTX, fuse::ROOT_ID, c"b.", fuse::ROOT_ID, c"c", 0)
+            .unwrap();
+
+        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+        assert_eq!(fs::read(share.root.join("c")).unwrap(), b"from b dot");
+        assert!(!host_names(&share.root).contains(&"b.".to_string()));
+    }
+
+    #[test]
+    fn a_noreplace_rename_through_a_trailing_dot_keeps_the_sibling() {
+        let share = Share::new("noreplace-dot");
+        fs::write(share.root.join("a"), b"from a").unwrap();
+        fs::write(share.root.join("b"), b"from b").unwrap();
+        let fs = share.served();
+
+        fs.rename(
+            CTX,
+            fuse::ROOT_ID,
+            c"a",
+            fuse::ROOT_ID,
+            c"b.",
+            LINUX_RENAME_NOREPLACE as u32,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+        assert_eq!(
+            fs::read(verbatim(&share.root.join("b."))).unwrap(),
+            b"from a"
+        );
+    }
+
+    #[test]
+    fn an_exchange_through_a_trailing_dot_swaps_the_literal_entries() {
+        let share = Share::new("exchange-dot");
+        fs::write(share.root.join("b"), b"victim b").unwrap();
+        fs::write(verbatim(&share.root.join("b.")), b"from b dot").unwrap();
+        fs::write(share.root.join("c"), b"from c").unwrap();
+        let fs = share.served();
+
+        fs.rename(
+            CTX,
+            fuse::ROOT_ID,
+            c"b.",
+            fuse::ROOT_ID,
+            c"c",
+            LINUX_RENAME_EXCHANGE as u32,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"victim b");
+        assert_eq!(
+            fs::read(verbatim(&share.root.join("b."))).unwrap(),
+            b"from c"
+        );
+        assert_eq!(fs::read(share.root.join("c")).unwrap(), b"from b dot");
+    }
+
+    #[test]
+    fn a_link_through_a_trailing_dot_name_keeps_the_sibling() {
+        let share = Share::new("link-dot");
+        fs::write(share.root.join("a"), b"from a").unwrap();
+        fs::write(share.root.join("b"), b"from b").unwrap();
+        let fs = share.served();
+        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
+
+        fs.link(CTX, a, fuse::ROOT_ID, c"b.").unwrap();
+
+        assert_eq!(fs::read(share.root.join("b")).unwrap(), b"from b");
+        assert_eq!(
+            fs::read(verbatim(&share.root.join("b."))).unwrap(),
+            b"from a"
+        );
+    }
+
+    /// Set the owner, the times and an xattr of the symlink `link`, then check each landed on
+    /// the link and left `target`, the entry the link names, as it was.
+    fn a_change_lands_on_the_link(fs: &PassthroughFs, link: Inode, target: &Path) {
+        let target_mtime = fs::metadata(target).unwrap().modified().unwrap();
+
+        let mut owner: stat64 = unsafe { mem::zeroed() };
+        owner.st_uid = 1000;
+        owner.st_gid = 1001;
+        let (st, _) = fs
+            .setattr(
+                CTX,
+                link,
+                owner,
+                None,
+                SetattrValid::UID | SetattrValid::GID,
+            )
+            .unwrap();
+        assert_eq!(st.st_mode & libc::S_IFMT as u32, S_IFLNK as u32);
+        assert_eq!((st.st_uid, st.st_gid), (1000, 1001));
+
+        let mut times: stat64 = unsafe { mem::zeroed() };
+        times.st_mtime = 1_000_000_000;
+        let (st, _) = fs
+            .setattr(CTX, link, times, None, SetattrValid::MTIME)
+            .unwrap();
+        assert_eq!(st.st_mtime, 1_000_000_000);
+
+        fs.setxattr(CTX, link, c"trusted.note", b"on the link", 0)
+            .unwrap();
+        match fs.getxattr(CTX, link, c"trusted.note", 64).unwrap() {
+            GetxattrReply::Value(value) => assert_eq!(value, b"on the link"),
+            GetxattrReply::Count(n) => panic!("asked for the value, got a count of {n}"),
+        }
+        match fs.listxattr(CTX, link, 64).unwrap() {
+            ListxattrReply::Names(names) => assert_eq!(names, b"trusted.note\0"),
+            ListxattrReply::Count(n) => panic!("asked for the names, got a count of {n}"),
+        }
+
+        assert_eq!(ads_list_streams(target).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            fs::metadata(target).unwrap().modified().unwrap(),
+            target_mtime
+        );
+
+        fs.removexattr(CTX, link, c"trusted.note").unwrap();
+        refused(
+            fs.getxattr(CTX, link, c"trusted.note", 64),
+            io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA)),
+            "a removed xattr was still there",
+        );
+    }
+
+    /// Make an NT symlink at `link` naming `target`, the kind of link `symlink` makes for the
+    /// guest. Making one needs SeCreateSymbolicLinkPrivilege, so this reports false without it.
+    fn nt_symlink(target: &str, link: &Path) -> bool {
+        match symlink_file(target, link) {
+            Ok(()) => true,
+            Err(e) => {
+                assert_eq!(e.raw_os_error(), Some(ERROR_PRIVILEGE_NOT_HELD as i32));
+                eprintln!("skipped: making an NT symlink needs SeCreateSymbolicLinkPrivilege");
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn making_a_symlink_leaves_its_target_as_it_was() {
+        let share = Share::new("symlink-target");
+        if !nt_symlink("share", &share.base.join("probe")) {
+            return;
+        }
+        let target = share.root.join("sub").join("inside.txt");
+        let target_stat = ads_stream_path(&target, OVERRIDE_STAT_STREAM);
+        fs::write(&target_stat, b"1000:1000:0100600").unwrap();
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+
+        let link = fs
+            .symlink(CTX, c"inside.txt", sub, c"in", Extensions::default())
+            .unwrap();
+
+        assert_eq!(link.attr.st_mode & libc::S_IFMT as u32, S_IFLNK as u32);
+        assert_eq!(fs::read(&target_stat).unwrap(), b"1000:1000:0100600");
+        let (st, _) = fs.getattr(CTX, inside(&fs), None).unwrap();
+        assert_eq!((st.st_uid, st.st_gid, st.st_mode), (1000, 1000, 0o100600));
+    }
+
+    #[test]
+    fn a_symlink_naming_its_parent_directory_is_made() {
+        let share = Share::new("symlink-parent");
+        if !nt_symlink("share", &share.base.join("probe")) {
+            return;
+        }
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+
+        let link = fs
+            .symlink(CTX, c"..", sub, c"up", Extensions::default())
+            .unwrap();
+
+        assert_eq!(link.attr.st_mode & libc::S_IFMT as u32, S_IFLNK as u32);
+        assert_eq!(
+            fs::read_link(share.root.join("sub").join("up")).unwrap(),
+            Path::new("..")
+        );
+    }
+
+    #[test]
+    fn a_change_to_a_symlink_the_guest_made_lands_on_the_link() {
+        let share = Share::new("symlink-change");
+        if !nt_symlink("share", &share.base.join("probe")) {
+            return;
+        }
+        let fs = share.served();
+        let link = fs
+            .symlink(
+                CTX,
+                c"sub/inside.txt",
+                fuse::ROOT_ID,
+                c"link",
+                Extensions::default(),
+            )
+            .unwrap()
+            .inode;
+
+        a_change_lands_on_the_link(&fs, link, &share.root.join("sub").join("inside.txt"));
+    }
+
+    #[test]
+    fn a_change_to_a_symlink_the_host_made_lands_on_the_link() {
+        let share = Share::new("host-symlink-change");
+        if !nt_symlink("sub\\inside.txt", &share.root.join("link")) {
+            return;
+        }
+        let fs = share.served();
+        let link = fs.lookup(CTX, fuse::ROOT_ID, c"link").unwrap().inode;
+
+        a_change_lands_on_the_link(&fs, link, &share.root.join("sub").join("inside.txt"));
     }
 }
