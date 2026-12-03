@@ -24,6 +24,9 @@ jobs:
       - name: Unit tests
         run: cargo test
 
+      - name: Guest init unit tests
+        run: cargo test --locked --manifest-path init/init-binary/Cargo.toml
+
   unit-tests-linux-aarch64:
     name: Unit tests (Linux aarch64)
     runs-on: self-hosted
@@ -38,6 +41,9 @@ jobs:
 
       - name: Unit tests
         run: cargo test
+
+      - name: Guest init unit tests
+        run: cargo test --locked --manifest-path init/init-binary/Cargo.toml
 
   unit-tests-windows-x86_64:
     name: Unit tests (Windows x86_64)
