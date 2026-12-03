@@ -33,6 +33,7 @@ use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use super::VcpuRunState;
 use super::{Error, Vmm};
 
+use crate::api::ConfigurationError;
 #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
 use crate::api::{AttachContext, AttachDevice, RtcDevice};
 use crate::vmm::device_manager::irq::IrqAllocator;
@@ -206,7 +207,7 @@ pub enum StartMicrovmError {
     /// Cannot open the file containing the kernel code.
     RawOpenKernel(io::Error),
     /// Cannot attach a device via the device manager.
-    AttachDevice(String),
+    AttachDevice(ConfigurationError),
     /// Cannot initialize a MMIO Balloon device or add a device to the MMIO Bus.
     RegisterBalloonDevice(device_manager::mmio::Error),
     /// Cannot initialize a MMIO Block Device or add a device to the MMIO Bus.
@@ -372,7 +373,7 @@ impl Display for StartMicrovmError {
                 "Cannot load initrd due to an invalid memory configuration."
             ),
             InitrdRead(ref err) => write!(f, "Cannot load initrd due to an invalid image: {err}"),
-            Internal(ref err) => write!(f, "Internal error while starting microVM: {err:?}"),
+            Internal(ref err) => write!(f, "Internal error while starting microVM: {err}"),
             InvalidKernelBundle(ref err) => {
                 let mut err_msg = format!("{err}");
                 err_msg = err_msg.replace('\"', "");
@@ -1475,8 +1476,7 @@ pub fn build_microvm(
 
     #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
     if !requirements.iter().any(|r| r.replaces_legacy_rtc) {
-        let rtc =
-            RtcDevice::new().map_err(|e| StartMicrovmError::AttachDevice(format!("{e:?}")))?;
+        let rtc = RtcDevice::new().map_err(StartMicrovmError::AttachDevice)?;
         let mut ctx = AttachContext::new_mmio(
             &mut vmm,
             event_manager,
@@ -1486,7 +1486,7 @@ pub fn build_microvm(
         );
         Box::new(rtc)
             .attach(&mut ctx)
-            .map_err(|e| StartMicrovmError::AttachDevice(format!("{e:?}")))?;
+            .map_err(StartMicrovmError::AttachDevice)?;
     }
 
     #[cfg(windows)]
@@ -1503,7 +1503,7 @@ pub fn build_microvm(
             #[cfg(target_os = "macos")]
             Some(_sender.clone()),
         )
-        .map_err(|e| StartMicrovmError::AttachDevice(format!("{e:?}")))?;
+        .map_err(StartMicrovmError::AttachDevice)?;
 
     if let Some(s) = &vm_resources.kernel_cmdline.epilog {
         vmm.kernel_cmdline.insert_str(s).unwrap();

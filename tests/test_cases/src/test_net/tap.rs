@@ -249,5 +249,5 @@ fn setup_dhcp_backend(
         &mac,
         crate::test_net::COMPAT_NET_FEATURES,
     )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))
 }

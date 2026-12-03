@@ -38,23 +38,23 @@ mod host {
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             devices.add(
                 krun::BlockDevice::new("vda", disk_path.to_str().unwrap(), krun::DiskFormat::Raw)
-                    .map_err(|e| anyhow::anyhow!("BlockDevice: {e:?}"))?,
+                    .map_err(|e| anyhow::anyhow!("BlockDevice: {e}"))?,
             );
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(2)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .acpi(self.acpi)
-                .map_err(|e| anyhow::anyhow!("acpi: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("acpi: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
     }
 }

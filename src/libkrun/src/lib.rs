@@ -98,14 +98,22 @@ impl NitroConfig {
         self,
         vcpus: u8,
         mem_size_mib: usize,
-    ) -> Result<aws_nitro::enclave::NitroEnclave, String> {
-        let rootfs = self.rootfs.ok_or("rootfs not specified")?;
-        let exec_path = self.exec_path.ok_or("exec path not specified")?;
-        let exec_env = self.env.ok_or("execution env not specified")?;
-        let exec_args = self.args.ok_or("execution args not specified")?;
+    ) -> Result<aws_nitro::enclave::NitroEnclave, ConfigurationError> {
+        let rootfs = self
+            .rootfs
+            .ok_or_else(|| ConfigurationError::invalid_arg("rootfs", "not specified"))?;
+        let exec_path = self
+            .exec_path
+            .ok_or_else(|| ConfigurationError::invalid_arg("exec_path", "not specified"))?;
+        let exec_env = self
+            .env
+            .ok_or_else(|| ConfigurationError::invalid_arg("env", "not specified"))?;
+        let exec_args = self
+            .args
+            .ok_or_else(|| ConfigurationError::invalid_arg("args", "not specified"))?;
         let output_path = self
             .console_output
-            .ok_or("console output path not specified")?;
+            .ok_or_else(|| ConfigurationError::invalid_arg("console_output", "not specified"))?;
         Ok(aws_nitro::enclave::NitroEnclave {
             mem_size_mib,
             vcpus,

@@ -64,7 +64,10 @@ pub use devices::virtio::CrossDomainChannel;
 pub use devices::virtio::balloon::FreePageReportingMode;
 #[cfg(feature = "blk")]
 pub use devices::virtio::block::{DiskFormat, SyncMode};
-pub use error::VmmError;
+pub use error::{
+    ConfigurationError, ConflictDetails, InvalidArgDetails, LogError, PayloadError, StartError,
+    VmControlError,
+};
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
 pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
@@ -92,7 +95,12 @@ pub use krun_input::{__ffier_meta_InputEventsImpl, __ffier_meta_InputQueryConfig
 #[cfg(feature = "ffi")]
 ffier::library_definition!("krun", library_tag = 1,
     primitives_prefix = "krun",
-    crate::api::error::VmmError = 1,
+    // Tag 1 belonged to the former catch-all VmmError.
+    crate::api::error::ConfigurationError = 32,
+    crate::api::error::PayloadError = 33,
+    crate::api::error::StartError = 34,
+    crate::api::error::VmControlError = 35,
+    crate::api::error::LogError = 36,
     crate::api::device_builders::MmioDeviceManager<'_> = 2,
     #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))]
     crate::api::device_builders::PciDeviceManager<'_> = 25,
@@ -175,7 +183,11 @@ ffier::library_definition!("krun", library_tag = 1,
     trait crate::api::device_builders::AttachDevice = 28,
     trait ffier_builtins::PushStr = 12,
     trait ffier_builtins::Error = 13,
-    Error for crate::api::error::VmmError,
+    Error for crate::api::error::ConfigurationError,
+    Error for crate::api::error::PayloadError,
+    Error for crate::api::error::StartError,
+    Error for crate::api::error::VmControlError,
+    Error for crate::api::error::LogError,
     enum crate::vmm::vmm_config::external_kernel::KernelFormat,
     #[cfg(feature = "blk")]
     enum devices::virtio::block::DiskFormat,

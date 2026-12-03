@@ -1097,14 +1097,25 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_CONFIG_INTERNAL",
+          "code": 2,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     },
@@ -1120,11 +1131,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1152,6 +1159,21 @@
             "kind": "tuple",
             "fields": []
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_APPLY_INTERNAL",
+          "code": 4,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     },
@@ -1167,11 +1189,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1195,11 +1213,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1213,11 +1227,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1231,11 +1241,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1249,11 +1255,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1277,6 +1279,21 @@
             "kind": "tuple",
             "fields": []
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_CONTROL_INTERNAL",
+          "code": 9,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     }

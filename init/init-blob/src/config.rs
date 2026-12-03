@@ -16,10 +16,10 @@ use crate::oci_schema::OciSchema;
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
 
 #[cfg(feature = "krun")]
-pub type VmmError = krun::VmmError;
+pub type ConfigurationError = krun::ConfigurationError;
 
 #[cfg(feature = "ffi")]
-pub type VmmError = libkrun_via_cdylib::VmmError;
+pub type ConfigurationError = libkrun_via_cdylib::ConfigurationError;
 
 /// Error type for init configuration operations.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -28,8 +28,16 @@ pub type VmmError = libkrun_via_cdylib::VmmError;
 pub enum ConfigError {
     /// The JSON string could not be parsed.
     #[error("invalid config JSON: {0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
     InvalidJson(Box<str>),
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 2, opaque, unknown, message = "internal error")
+    )]
+    Internal(Box<str>),
 }
 
 /// Error returned by [`Config::apply`].
@@ -40,17 +48,25 @@ pub enum ConfigError {
 pub enum ApplyError {
     /// A required libkrun symbol could not be loaded.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
     SymbolNotFound(Box<str>),
     /// An error occurred while adding an overlay file.
     #[error("overlay error: {0}")]
     #[cfg_attr(feature = "ffi", ffier(code = 2, opaque))]
-    OverlayError(VmmError),
+    OverlayError(ConfigurationError),
     /// A control socket was configured but `apply` was used instead of `apply_with_vsock`.
     #[cfg(unix)]
     #[error("the control socket needs a vsock device, use apply_with_vsock")]
     #[cfg_attr(feature = "ffi", ffier(code = 3))]
     ControlSocketWithoutVsock(),
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 4, opaque, unknown, message = "internal error")
+    )]
+    Internal(Box<str>),
 }
 
 /// Guest-side path of the init binary (e.g. for `init=` kernel arg).

@@ -43,20 +43,20 @@ mod host {
             if let Some(enabled) = self.enabled {
                 builder = builder
                     .invariant_tsc(enabled)
-                    .map_err(|e| anyhow::anyhow!("invariant_tsc: {e:?}"))?;
+                    .map_err(|e| anyhow::anyhow!("invariant_tsc: {e}"))?;
             }
             let vmm = builder
                 .vcpus(2)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
     }
 }

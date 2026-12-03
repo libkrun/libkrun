@@ -165,7 +165,7 @@ fn setup_backend_with_socket(
         crate::test_net::COMPAT_NET_FEATURES,
         krun::NetFlags::VFKIT,
     )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))
 }
 
 pub(crate) fn setup_backend(test_setup: &TestSetup) -> anyhow::Result<krun::NetDevice> {

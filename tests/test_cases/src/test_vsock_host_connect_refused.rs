@@ -96,23 +96,23 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
-                .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
             vsock.add_unix_port(READY_PORT, ready_sock.to_str().unwrap(), false);
             vsock.add_unix_port(REFUSED_PORT, refused_sock.to_str().unwrap(), true);
             devices.add(vsock);
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(1024)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {

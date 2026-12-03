@@ -6,7 +6,7 @@ TSIv4 requires a matching guest kernel. The paired Linux implementation is
 Firmware loading requires libkrunfw ABI 6, verified through
 `krunfw_get_version()` before reading kernel data. Linux/macOS use ABI 6 library
 names; Windows checks the same export in `libkrunfw.dll`. Missing exports and
-older or future ABI values are rejected with a boot error. External kernels
+older or future ABI values are rejected with a `PayloadError::Libkrunfw`. External kernels
 must supply the matching TSIv4 implementation.
 
 Control messages carry a 24-byte common header before their operation body:

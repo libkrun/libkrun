@@ -20,7 +20,7 @@ use krun_init_common::control::{ExecSpec, WindowSize};
 pub enum ControlError {
     /// I/O error talking to the control socket.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
     Io(Box<str>),
     /// The guest did not answer before the timeout expired.
     #[error("the guest control server did not answer in time")]
@@ -28,19 +28,19 @@ pub enum ControlError {
     Timeout(),
     /// The guest answered something unexpected.
     #[error("control protocol error: {0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 3))]
+    #[cfg_attr(feature = "ffi", ffier(code = 3, opaque))]
     Protocol(Box<str>),
     /// The executable does not exist in the guest.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 4))]
+    #[cfg_attr(feature = "ffi", ffier(code = 4, opaque))]
     ExecutableNotFound(Box<str>),
     /// The guest could not start the process for another reason.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 5))]
+    #[cfg_attr(feature = "ffi", ffier(code = 5, opaque))]
     SpawnFailed(Box<str>),
     /// The guest refused the request.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 6))]
+    #[cfg_attr(feature = "ffi", ffier(code = 6, opaque))]
     Rejected(Box<str>),
     /// The connection ended before the process did.
     #[error("connection to the guest lost")]
@@ -50,6 +50,14 @@ pub enum ControlError {
     #[error("the process has already been waited for")]
     #[cfg_attr(feature = "ffi", ffier(code = 8))]
     AlreadyWaited(),
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 9, opaque, unknown, message = "internal error")
+    )]
+    Internal(Box<str>),
 }
 
 impl From<ClientError> for ControlError {

@@ -59,7 +59,7 @@ impl ConsoleTestPort {
         let (input, output) = (self.input.as_handle(), self.output.as_handle());
         builder
             .add_inout_port(name, Some(input), Some(output), term_size)
-            .map_err(|err| anyhow::anyhow!("add_inout_port {name}: {err:?}"))?;
+            .map_err(|err| anyhow::anyhow!("add_inout_port {name}: {err}"))?;
         Ok(())
     }
 }
@@ -121,7 +121,7 @@ pub fn init_krun() -> anyhow::Result<()> {
         krun::LogStyle::Auto,
         krun::LogOptions::empty(),
     )
-    .map_err(|e| anyhow::anyhow!("init_log: {e:?}"))?;
+    .map_err(|e| anyhow::anyhow!("init_log: {e}"))?;
     Ok(())
 }
 
@@ -141,16 +141,16 @@ pub fn setup_and_run_with_env(
 
     let vmm = krun::VmmBuilder::new()
         .vcpus(num_cpus)
-        .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(ram_mib)
-        .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
         .devices(devices)
         .build()
-        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!()
+    let error = vmm.run().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run: {error}"))
 }
 
 /// Set up the standard test VM: rootfs + init config + console + balloon + rng.
@@ -216,9 +216,9 @@ fn setup_standard_devices_inner<'a>(
     let root_dir = setup_rootfs(test_setup)?;
 
     let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
-        .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
     let mut payload =
-        krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+        krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
     let mut overlay = krun::FsOverlay::new();
     #[cfg(unix)]
     match vsock {
@@ -247,7 +247,7 @@ fn setup_standard_devices_inner<'a>(
             Some(stdout.as_fd()),
             Some(stderr.as_fd()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     #[cfg(windows)]
     console_builder
         .add_default_console(
@@ -255,16 +255,16 @@ fn setup_standard_devices_inner<'a>(
             Some(stdout.as_handle()),
             Some(stderr.as_handle()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     let console = console_builder
         .build()
-        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
     let mut devices = krun::MmioDeviceManager::new();
     devices.add(rootfs);
     devices.add(console);
-    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e:?}"))?);
-    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e:?}"))?);
+    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e}"))?);
+    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
 
     Ok((devices, payload))
 }
@@ -289,7 +289,7 @@ pub fn build_and_run<'a>(
             Some(stdout.as_fd()),
             Some(stderr.as_fd()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     #[cfg(windows)]
     console_builder
         .add_default_console(
@@ -297,27 +297,27 @@ pub fn build_and_run<'a>(
             Some(stdout.as_handle()),
             Some(stderr.as_handle()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     let console = console_builder
         .build()
-        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
     let mut devices = krun::MmioDeviceManager::new();
     devices.add(rootfs);
     devices.add(console);
-    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e:?}"))?);
-    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e:?}"))?);
+    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e}"))?);
+    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
 
     let vmm = krun::VmmBuilder::new()
         .vcpus(num_cpus)
-        .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(ram_mib)
-        .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
         .devices(devices)
         .build()
-        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!()
+    let error = vmm.run().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run: {error}"))
 }

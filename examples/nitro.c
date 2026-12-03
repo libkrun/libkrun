@@ -228,7 +228,7 @@ int main(int argc, char *const argv[])
     }
 
     // Wrap the NitroConfig in a Payload.
-    CHECK(KrunPayload payload = krun_payload_nitro_enclave(nc, &krun_err));
+    KrunPayload payload = krun_payload_nitro_enclave(nc);
 
     // Build the enclave.
     KrunVmmBuilder builder = krun_vmm_builder_new();
@@ -237,8 +237,6 @@ int main(int argc, char *const argv[])
     krun_vmm_builder_payload(&builder, payload);
 
     CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
-    krun_vmm_run(vmm);
-
-    // Not reached.
-    return 0;
+    CHECK(krun_vmm_run(vmm, &krun_err));
+    return -1;
 }

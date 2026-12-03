@@ -193,11 +193,11 @@ mod host {
                     Some(guest_control.as_fd()),
                     None,
                 )
-                .map_err(|error| anyhow::anyhow!("input control console: {error:?}"))?;
+                .map_err(|error| anyhow::anyhow!("input control console: {error}"))?;
             devices.add(
                 console
                     .build()
-                    .map_err(|error| anyhow::anyhow!("input control console: {error:?}"))?,
+                    .map_err(|error| anyhow::anyhow!("input control console: {error}"))?,
             );
             devices.add(krun::InputDevice::new(
                 InputConfig,
@@ -206,19 +206,19 @@ mod host {
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|error| anyhow::anyhow!("vcpus: {error:?}"))?
+                .map_err(|error| anyhow::anyhow!("vcpus: {error}"))?
                 .ram_mib(256)
-                .map_err(|error| anyhow::anyhow!("ram_mib: {error:?}"))?
+                .map_err(|error| anyhow::anyhow!("ram_mib: {error}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|error| anyhow::anyhow!("build: {error:?}"))?;
+                .map_err(|error| anyhow::anyhow!("build: {error}"))?;
 
             thread::spawn(move || {
                 deliver_events(host_control, sender).expect("deliver guest input events");
             });
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
 
         fn timeout_secs(&self) -> u64 {

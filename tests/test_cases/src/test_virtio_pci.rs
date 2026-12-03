@@ -18,9 +18,9 @@ mod host {
             let root_dir = setup_rootfs(&test_setup)?;
             let init_config = build_init_config(&test_setup.test_case, &[]);
             let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
-                .map_err(|err| anyhow::anyhow!("FsDevice::new: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("FsDevice::new: {err}"))?;
             let mut payload = krun::Payload::load_krunfw()
-                .map_err(|err| anyhow::anyhow!("load_krunfw: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("load_krunfw: {err}"))?;
             let mut overlay = krun::FsOverlay::new();
             init_config
                 .apply(&mut overlay, &mut payload)
@@ -37,35 +37,34 @@ mod host {
                     Some(stdout.as_fd()),
                     Some(stderr.as_fd()),
                 )
-                .map_err(|err| anyhow::anyhow!("add_default_console: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("add_default_console: {err}"))?;
             let console = console_builder
                 .build()
-                .map_err(|err| anyhow::anyhow!("ConsoleDevice::build: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("ConsoleDevice::build: {err}"))?;
 
             let mut devices = krun::PciDeviceManager::new();
             devices.add(rootfs);
             devices.add(console);
             devices.add(
                 krun::BalloonDevice::new()
-                    .map_err(|err| anyhow::anyhow!("BalloonDevice: {err:?}"))?,
+                    .map_err(|err| anyhow::anyhow!("BalloonDevice: {err}"))?,
             );
-            devices
-                .add(krun::RngDevice::new().map_err(|err| anyhow::anyhow!("RngDevice: {err:?}"))?);
+            devices.add(krun::RngDevice::new().map_err(|err| anyhow::anyhow!("RngDevice: {err}"))?);
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|err| anyhow::anyhow!("vcpus: {err:?}"))?
+                .map_err(|err| anyhow::anyhow!("vcpus: {err}"))?
                 .ram_mib(512)
-                .map_err(|err| anyhow::anyhow!("ram_mib: {err:?}"))?
+                .map_err(|err| anyhow::anyhow!("ram_mib: {err}"))?
                 .payload(payload)
                 .acpi(true)
-                .map_err(|err| anyhow::anyhow!("acpi: {err:?}"))?
+                .map_err(|err| anyhow::anyhow!("acpi: {err}"))?
                 .devices(devices)
                 .build()
-                .map_err(|err| anyhow::anyhow!("VmmBuilder::build: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("VmmBuilder::build: {err}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
     }
 }

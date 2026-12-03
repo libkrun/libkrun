@@ -209,7 +209,7 @@ int main(int argc, char *const argv[])
     }
 
     // Load the EFI firmware as the payload.
-    CHECK(KrunPayload payload = krun_payload_load_firmware(KRUN_STR(cmdline.efi_fw), KRUN_STR(""), &krun_err));
+    KrunPayload payload = krun_payload_load_firmware(KRUN_STR(cmdline.efi_fw), KRUN_STR(""));
 
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("root"),
@@ -249,8 +249,6 @@ int main(int argc, char *const argv[])
     // a shutdown signal to the guest.
     pthread_create(&thread, NULL, listen_shutdown_request, (void*) handle);
 
-    krun_vmm_run(vmm); // never returns
-
-    // Not reached.
-    return 0;
+    CHECK(krun_vmm_run(vmm, &krun_err));
+    return -1;
 }

@@ -36,10 +36,10 @@ mod host {
             let stderr = io::stderr();
             let init_config = build_init_config(&test_setup.test_case, &[]);
             let mut rootfs = krun::FsDevice::new_read_only("/dev/root", root_dir.to_str().unwrap())
-                .map_err(|e| anyhow::anyhow!("FsDevice::new_read_only: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("FsDevice::new_read_only: {e}"))?;
 
             let mut payload =
-                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
             let mut overlay = krun::FsOverlay::new();
             init_config
                 .apply(&mut overlay, &mut payload)

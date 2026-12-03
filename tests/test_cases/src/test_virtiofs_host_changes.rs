@@ -83,29 +83,29 @@ mod host {
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
 
             let mut fs_dev = krun::FsDevice::new(TAG, shared.to_str().unwrap())
-                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
             fs_dev
                 .set_cache_timeouts(0, 0)
-                .map_err(|e| anyhow::anyhow!("set_cache_timeouts: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("set_cache_timeouts: {e}"))?;
             devices.add(fs_dev);
 
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
-                .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
             vsock.add_unix_port(CONTROL_PORT, control_sock.to_str().unwrap(), false);
             devices.add(vsock);
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
     }
 }
