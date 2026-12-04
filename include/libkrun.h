@@ -1148,6 +1148,9 @@ typedef KrunVhostUserDevice (*krun_vhost_user_device_new_fn)(uint32_t device_typ
 void krun_vhost_user_device_set_display_backend(KrunVhostUserDevice handle, KrunDisplayBackend backend /* consumed, also on failure */);
 typedef void (*krun_vhost_user_device_set_display_backend_fn)(KrunVhostUserDevice handle, KrunDisplayBackend backend /* consumed, also on failure */);
 
+void krun_vhost_user_device_set_shm_size(KrunVhostUserDevice handle, uint8_t _shmid, size_t size);
+typedef void (*krun_vhost_user_device_set_shm_size_fn)(KrunVhostUserDevice handle, uint8_t _shmid, size_t size);
+
 void krun_vhost_user_device_destroy(KrunVhostUserDevice handle);
 typedef void (*krun_vhost_user_device_destroy_fn)(KrunVhostUserDevice handle);
 #endif

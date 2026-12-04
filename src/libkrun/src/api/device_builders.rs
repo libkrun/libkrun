@@ -67,7 +67,7 @@ pub struct DeviceRequirements {
     pub shm_size: Option<usize>,
     // TODO: unify fs and gpu shm into a single SHM abstraction
     /// GPU shared memory size, if this is a GPU device.
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub gpu_shm: Option<usize>,
     /// Whether this device needs process-shareable memory (vhost-user).
     pub process_shareable_memory: bool,
@@ -223,15 +223,13 @@ impl<'ctx, 'vmm> AttachContext<'ctx, 'vmm> {
         self.vmm.shm_manager.fs_region(self.device_index)
     }
 
-    /// The resolved GPU SHM region, if GPU is enabled and a region was allocated.
-    /// Use [`Self::gpu_shm_mapping`] to retain the backing in a worker.
-    #[cfg(feature = "gpu")]
+    /// The resolved GPU SHM region, if GPU or vhost-user is enabled and a region was allocated.
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub fn resolved_gpu_shm_region(&self) -> Option<ResolvedShmRegion> {
         self.gpu_shm_mapping().map(|region| region.as_ref().into())
     }
 
-    /// The backing for the GPU SHM window.
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub fn gpu_shm_mapping(&self) -> Option<&Arc<GuestRegionMmap>> {
         self.vmm.shm_manager.gpu_region()
     }
@@ -2499,12 +2497,9 @@ impl<'vmm> AttachDevice<'vmm> for GpuDevice {
 /// `create_guest_memory`'s `use_vhost_user` argument automatically.
 #[cfg(all(feature = "vhost-user", target_os = "linux"))]
 pub struct VhostUserDevice {
-    device_type: u32,
-    socket_path: PathBuf,
-    name: String,
-    num_queues: u16,
-    queue_sizes: Vec<u16>,
-    backend: Option<DisplayBackend>,
+    device: devices::virtio::VhostUserDevice,
+    shm_size: Option<usize>,
+    backend_shm_size: Option<usize>,
 }
 
 #[cfg_attr(
@@ -2538,19 +2533,39 @@ impl VhostUserDevice {
         } else {
             name.to_string()
         };
-        Ok(Self {
+
+        let device = devices::virtio::VhostUserDevice::new(
+            socket_path,
             device_type,
-            socket_path: socket_path.to_path_buf(),
             name,
             num_queues,
-            queue_sizes: queue_sizes.to_vec(),
-            backend: None,
+            queue_sizes,
+            Vec::new(),
+            None,
+        )
+        .map_err(|e| ConfigurationError::Internal(format!("vhost-user: {e}").into()))?;
+
+        let backend_shm_size = if device_type == devices::virtio::vhost_user::VIRTIO_ID_GPU {
+            device.query_shmem_size()
+        } else {
+            None
+        };
+
+        Ok(Self {
+            device,
+            shm_size: None,
+            backend_shm_size,
         })
     }
 
     /// Set the display backend for this device (for vhost-user GPU devices).
     pub fn set_display_backend(&mut self, backend: DisplayBackend) {
-        self.backend = Some(backend);
+        self.device.set_gpu_display_info(backend.displays);
+        self.device.set_display_backend(backend.inner);
+    }
+
+    pub fn set_shm_size(&mut self, _shmid: u8, size: usize) {
+        self.shm_size = Some(size);
     }
 }
 
@@ -2568,8 +2583,16 @@ impl sealed::Device for VhostUserDevice {}
 impl<'vmm> AttachDevice<'vmm> for VhostUserDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
+        let gpu_shm = if self.device.device_type() == devices::virtio::vhost_user::VIRTIO_ID_GPU {
+            self.shm_size.or(self.backend_shm_size)
+        } else {
+            None
+        };
+
         DeviceRequirements {
             process_shareable_memory: true,
+            #[cfg(any(feature = "gpu", feature = "vhost-user"))]
+            gpu_shm,
             ..Default::default()
         }
     }
@@ -2579,21 +2602,16 @@ impl<'vmm> AttachDevice<'vmm> for VhostUserDevice {
         self: Box<Self>,
         ctx: &mut AttachContext<'_, 'vmm>,
     ) -> Result<(), ConfigurationError> {
-        let (gpu_displays, display_backend) = match self.backend {
-            Some(b) => (b.displays, Some(b.inner)),
-            None => (Vec::new(), None),
-        };
-        let device = devices::virtio::VhostUserDevice::new(
-            &self.socket_path,
-            self.device_type,
-            self.name.clone(),
-            self.num_queues,
-            &self.queue_sizes,
-            gpu_displays,
-            display_backend,
-        )
-        .map_err(os_error("set up the vhost-user device"))?;
-        let inner = Arc::new(Mutex::new(device));
+        let is_gpu = self.device.device_type() == devices::virtio::vhost_user::VIRTIO_ID_GPU;
+        let inner = Arc::new(Mutex::new(self.device));
+
+        #[cfg(any(feature = "gpu", feature = "vhost-user"))]
+        if is_gpu {
+            if let Some(region) = ctx.resolved_gpu_shm_region() {
+                inner.lock().unwrap().set_shm_region(region.into());
+            }
+        }
+
         ctx.subscribe_events(inner.clone())?;
         ctx.register(inner)
     }
