@@ -26,7 +26,6 @@ use crate::vmm::Vmm;
 ))]
 use crate::vmm::builder::attach_pci_device;
 use crate::vmm::builder::{attach_mmio_device, setup_terminal_raw_mode};
-use crate::vmm::device_manager::shm::ShmManager;
 #[cfg(any(feature = "gpu", feature = "vhost-user"))]
 use devices::display::{DisplayInfo, DisplayInfoEdid, PhysicalSize};
 use devices::legacy::IrqChip;
@@ -49,8 +48,8 @@ use devices::virtio::{PortDescription, VirtioDevice, VirtioShmRegion, VmmExitObs
 use krun_input;
 use polly::event_manager::{EventManager, Subscriber};
 use vm_memory::GuestMemoryMmap;
-#[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
-use vm_memory::{Address, GuestMemoryBackend};
+#[cfg(any(feature = "gpu", not(any(feature = "tee", feature = "aws-nitro"))))]
+use vm_memory::GuestRegionMmap;
 
 use super::error::VmmError;
 use super::export_bitflags;
@@ -87,8 +86,6 @@ pub struct DeviceRequirements {
 pub struct AttachContext<'a> {
     vmm: &'a mut Vmm,
     event_manager: &'a mut EventManager,
-    #[allow(dead_code)]
-    shm_manager: &'a ShmManager,
     intc: IrqChip,
     device_index: usize,
     register_fn:
@@ -101,7 +98,6 @@ impl<'a> AttachContext<'a> {
     pub(crate) fn new_mmio(
         vmm: &'a mut Vmm,
         event_manager: &'a mut EventManager,
-        shm_manager: &'a ShmManager,
         intc: IrqChip,
         device_index: usize,
         #[cfg(target_os = "macos")] map_sender: Option<
@@ -111,7 +107,6 @@ impl<'a> AttachContext<'a> {
         Self {
             vmm,
             event_manager,
-            shm_manager,
             intc,
             device_index,
             register_fn: Box::new(|vmm, intc, device| {
@@ -131,14 +126,12 @@ impl<'a> AttachContext<'a> {
     pub(crate) fn new_pci(
         vmm: &'a mut Vmm,
         event_manager: &'a mut EventManager,
-        shm_manager: &'a ShmManager,
         intc: IrqChip,
         device_index: usize,
     ) -> Self {
         Self {
             vmm,
             event_manager,
-            shm_manager,
             intc,
             device_index,
             register_fn: Box::new(|vmm, intc, device| {
@@ -187,37 +180,30 @@ impl<'a> AttachContext<'a> {
 
     /// The resolved SHM region for the current device index, if one was
     /// allocated based on [`DeviceRequirements::shm_size`].
+    /// Use [`Self::shm_mapping`] to retain the backing in a worker.
     #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
     pub fn resolved_shm_region(&self) -> Option<ResolvedShmRegion> {
-        self.shm_manager.fs_region(self.device_index).map(|r| {
-            let host_addr = self
-                .vmm
-                .guest_memory
-                .get_host_address(r.guest_addr)
-                .expect("shm region host address");
-            ResolvedShmRegion {
-                host_addr: host_addr as u64,
-                guest_addr: r.guest_addr.raw_value(),
-                size: r.size,
-            }
-        })
+        self.shm_mapping().map(|region| region.as_ref().into())
+    }
+
+    /// The backing for this device's SHM window. A worker can retain a clone
+    /// for as long as it uses the host address.
+    #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
+    pub fn shm_mapping(&self) -> Option<&Arc<GuestRegionMmap>> {
+        self.vmm.shm_manager.fs_region(self.device_index)
     }
 
     /// The resolved GPU SHM region, if GPU is enabled and a region was allocated.
+    /// Use [`Self::gpu_shm_mapping`] to retain the backing in a worker.
     #[cfg(feature = "gpu")]
     pub fn resolved_gpu_shm_region(&self) -> Option<ResolvedShmRegion> {
-        self.shm_manager.gpu_region().map(|r| {
-            let host_addr = self
-                .vmm
-                .guest_memory
-                .get_host_address(r.guest_addr)
-                .expect("gpu shm region host address");
-            ResolvedShmRegion {
-                host_addr: host_addr as u64,
-                guest_addr: r.guest_addr.raw_value(),
-                size: r.size,
-            }
-        })
+        self.gpu_shm_mapping().map(|region| region.as_ref().into())
+    }
+
+    /// The backing for the GPU SHM window.
+    #[cfg(feature = "gpu")]
+    pub fn gpu_shm_mapping(&self) -> Option<&Arc<GuestRegionMmap>> {
+        self.vmm.shm_manager.gpu_region()
     }
 
     /// The index of the current device within its device manager.
@@ -275,8 +261,8 @@ impl<'a> AttachContext<'a> {
 
 /// A resolved shared memory region with both host and guest addresses.
 ///
-/// Returned by [`AttachContext::resolved_shm_region`] after guest memory has been
-/// created and the SHM region mapped.
+/// The VMM owns the backing mapping. This value contains only the address and
+/// size information for the window.
 pub struct ResolvedShmRegion {
     /// Host virtual address of the start of the SHM region.
     pub host_addr: u64,
@@ -284,6 +270,18 @@ pub struct ResolvedShmRegion {
     pub guest_addr: u64,
     /// Size of the SHM region in bytes.
     pub size: usize,
+}
+
+#[cfg(any(feature = "gpu", not(any(feature = "tee", feature = "aws-nitro"))))]
+impl From<&GuestRegionMmap> for ResolvedShmRegion {
+    fn from(region: &GuestRegionMmap) -> Self {
+        let region = VirtioShmRegion::from(region);
+        Self {
+            host_addr: region.host_addr,
+            guest_addr: region.guest_addr,
+            size: region.size,
+        }
+    }
 }
 
 impl From<ResolvedShmRegion> for VirtioShmRegion {
@@ -322,7 +320,7 @@ pub trait AttachDevice<'a>: Send + 'a {
 }
 
 mod sealed {
-    use super::{DeviceRequirements, EventManager, IrqChip, ShmManager, Vmm, VmmError};
+    use super::{DeviceRequirements, EventManager, IrqChip, Vmm, VmmError};
 
     pub trait Sealed {
         /// Collect requirements from all devices (called before guest memory creation).
@@ -338,7 +336,6 @@ mod sealed {
             self: Box<Self>,
             vmm: &mut Vmm,
             event_manager: &mut EventManager,
-            shm_manager: &ShmManager,
             intc: IrqChip,
             #[cfg(target_os = "macos")] map_sender: Option<
                 crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
@@ -419,7 +416,6 @@ impl sealed::Sealed for MmioDeviceManager<'_> {
         self: Box<Self>,
         vmm: &mut Vmm,
         event_manager: &mut EventManager,
-        shm_manager: &ShmManager,
         intc: IrqChip,
         #[cfg(target_os = "macos")] map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
@@ -429,7 +425,6 @@ impl sealed::Sealed for MmioDeviceManager<'_> {
             let mut ctx = AttachContext::new_mmio(
                 vmm,
                 event_manager,
-                shm_manager,
                 intc.clone(),
                 i,
                 #[cfg(target_os = "macos")]
@@ -512,15 +507,13 @@ impl sealed::Sealed for PciDeviceManager<'_> {
         self: Box<Self>,
         vmm: &mut Vmm,
         event_manager: &mut EventManager,
-        shm_manager: &ShmManager,
         intc: IrqChip,
         #[cfg(target_os = "macos")] _map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
         >,
     ) -> Result<(), VmmError> {
         for (index, device) in self.devices.into_iter().enumerate() {
-            let mut ctx =
-                AttachContext::new_pci(vmm, event_manager, shm_manager, intc.clone(), index);
+            let mut ctx = AttachContext::new_pci(vmm, event_manager, intc.clone(), index);
             device.attach(&mut ctx)?;
         }
         Ok(())
@@ -828,8 +821,8 @@ impl<'a> AttachDevice<'a> for FsDevice<'a> {
             }
             // Set up SHM region if allocated
             #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
-            if let Some(region) = ctx.resolved_shm_region() {
-                fs.set_shm_region(region.into());
+            if let Some(region) = ctx.shm_mapping() {
+                fs.set_shm_mapping(Arc::clone(region));
             }
         }
 
@@ -2269,8 +2262,8 @@ impl<'a> AttachDevice<'a> for GpuDevice {
 
         let inner = Arc::new(Mutex::new(gpu));
 
-        if let Some(region) = ctx.resolved_gpu_shm_region() {
-            inner.lock().unwrap().set_shm_region(region.into());
+        if let Some(region) = ctx.gpu_shm_mapping() {
+            inner.lock().unwrap().set_shm_mapping(Arc::clone(region));
         }
 
         ctx.register(inner)

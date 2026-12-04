@@ -13,7 +13,7 @@ use super::{ActivateResult, Queue, device_status};
 use crate::virtio::AsAny;
 use utils::eventfd::{EFD_NONBLOCK, EventFd};
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
-use vm_memory::GuestMemoryMmap;
+use vm_memory::{GuestMemoryMmap, GuestMemoryRegion, GuestRegionMmap};
 
 /// Configuration for a single virtqueue.
 /// This is used by devices to declare their queue requirements,
@@ -310,6 +310,42 @@ pub struct VirtioShmRegion {
     pub host_addr: u64,
     pub guest_addr: u64,
     pub size: usize,
+}
+
+impl From<&GuestRegionMmap> for VirtioShmRegion {
+    fn from(mapping: &GuestRegionMmap) -> Self {
+        Self {
+            host_addr: mapping.as_ptr() as u64,
+            guest_addr: mapping.start_addr().0,
+            size: mapping.size(),
+        }
+    }
+}
+
+#[cfg_attr(any(feature = "tee", feature = "aws-nitro"), allow(dead_code))]
+#[derive(Clone)]
+pub(crate) struct DeviceShm {
+    pub region: VirtioShmRegion,
+    // A worker can outlive its device and the VMM that registered the window.
+    _mapping: Option<Arc<GuestRegionMmap>>,
+}
+
+impl From<Arc<GuestRegionMmap>> for DeviceShm {
+    fn from(mapping: Arc<GuestRegionMmap>) -> Self {
+        Self {
+            region: mapping.as_ref().into(),
+            _mapping: Some(mapping),
+        }
+    }
+}
+
+impl From<VirtioShmRegion> for DeviceShm {
+    fn from(region: VirtioShmRegion) -> Self {
+        Self {
+            region,
+            _mapping: None,
+        }
+    }
 }
 
 /// Trait for virtio devices to be driven by a virtio transport.

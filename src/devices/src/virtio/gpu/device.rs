@@ -1,12 +1,13 @@
 use std::io::Write;
 use std::mem::size_of;
+use std::sync::Arc;
 
 #[cfg(target_os = "macos")]
 use crossbeam_channel::Sender;
-use vm_memory::{ByteValued, GuestMemoryMmap};
+use vm_memory::{ByteValued, GuestMemoryMmap, GuestRegionMmap};
 
 use super::super::{
-    ActivateError, ActivateResult, DeviceQueue, DeviceState, QueueConfig, VirtioDevice,
+    ActivateError, ActivateResult, DeviceQueue, DeviceShm, DeviceState, QueueConfig, VirtioDevice,
     VirtioShmRegion, fs::ExportTable,
 };
 use super::defs;
@@ -37,7 +38,7 @@ pub struct Gpu {
     pub(crate) avail_features: u64,
     pub(crate) acked_features: u64,
     pub(crate) device_state: DeviceState,
-    shm_region: Option<VirtioShmRegion>,
+    shm_region: Option<DeviceShm>,
     num_capsets: u32,
     backend_config: Option<GpuBackendConfig>,
     #[cfg(target_os = "macos")]
@@ -77,9 +78,15 @@ impl Gpu {
         defs::GPU_DEV_ID
     }
 
+    /// Configure an externally owned SHM window. The caller must keep the
+    /// mapping alive while the device and its worker can access it.
     pub fn set_shm_region(&mut self, shm_region: VirtioShmRegion) {
         debug!("virtio_gpu: set_shm_region");
-        self.shm_region = Some(shm_region);
+        self.shm_region = Some(shm_region.into());
+    }
+
+    pub fn set_shm_mapping(&mut self, mapping: Arc<GuestRegionMmap>) {
+        self.shm_region = Some(mapping.into());
     }
 
     pub fn set_export_table(&mut self, export_table: ExportTable) {
@@ -250,7 +257,7 @@ impl VirtioDevice for Gpu {
 
     fn shm_region(&self) -> Option<&VirtioShmRegion> {
         debug!("virtio_gpu: GET_shm_region");
-        self.shm_region.as_ref()
+        self.shm_region.as_ref().map(|shm| &shm.region)
     }
 }
 

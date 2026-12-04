@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use arch::ArchMemoryInfo;
-use vm_memory::GuestAddress;
-use vmm_sys_util::align_upwards;
+use vm_memory::mmap::FromRangesError;
+use vm_memory::region::GuestRegionCollectionError;
+use vm_memory::{GuestAddress, GuestMemoryMmap, GuestRegionMmap};
 
 #[allow(unused)]
 #[derive(Debug)]
@@ -10,12 +12,7 @@ pub enum Error {
     #[cfg(feature = "gpu")]
     DuplicatedGpuRegion,
     OutOfSpace,
-}
-
-#[derive(Clone)]
-pub struct ShmRegion {
-    pub guest_addr: GuestAddress,
-    pub size: usize,
+    Mapping(FromRangesError),
 }
 
 pub struct ShmManager {
@@ -23,10 +20,10 @@ pub struct ShmManager {
     next_guest_addr: u64,
     #[allow(unused)]
     page_size: usize,
-    fs_regions: BTreeMap<usize, ShmRegion>,
-    gpu_region: Option<ShmRegion>,
+    fs_regions: BTreeMap<usize, Arc<GuestRegionMmap>>,
+    gpu_region: Option<Arc<GuestRegionMmap>>,
     #[cfg(feature = "vhost-user")]
-    vhost_user_regions: BTreeMap<usize, ShmRegion>,
+    vhost_user_regions: BTreeMap<usize, Arc<GuestRegionMmap>>,
 }
 
 impl ShmManager {
@@ -41,50 +38,45 @@ impl ShmManager {
         }
     }
 
-    pub fn regions(&self) -> Vec<(GuestAddress, usize)> {
-        let mut regions: Vec<(GuestAddress, usize)> = Vec::new();
-
-        for region in self.fs_regions.iter() {
-            regions.push((region.1.guest_addr, region.1.size));
-        }
-
-        if let Some(region) = &self.gpu_region {
-            regions.push((region.guest_addr, region.size));
-        }
-
+    pub fn regions(&self) -> impl Iterator<Item = &Arc<GuestRegionMmap>> {
+        let regions = self.fs_regions.values().chain(&self.gpu_region);
         #[cfg(feature = "vhost-user")]
-        for region in self.vhost_user_regions.values() {
-            regions.push((region.guest_addr, region.size));
-        }
-
+        let regions = regions.chain(self.vhost_user_regions.values());
         regions
     }
 
+    pub fn hypervisor_memory(
+        &self,
+        ram: &GuestMemoryMmap,
+    ) -> Result<GuestMemoryMmap, GuestRegionCollectionError> {
+        self.regions().try_fold(ram.clone(), |mem, region| {
+            mem.insert_region(Arc::clone(region))
+        })
+    }
+
     #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
-    pub fn fs_region(&self, index: usize) -> Option<&ShmRegion> {
+    pub fn fs_region(&self, index: usize) -> Option<&Arc<GuestRegionMmap>> {
         self.fs_regions.get(&index)
     }
 
     #[cfg(feature = "gpu")]
-    pub fn gpu_region(&self) -> Option<&ShmRegion> {
+    pub fn gpu_region(&self) -> Option<&Arc<GuestRegionMmap>> {
         self.gpu_region.as_ref()
     }
 
     #[allow(unused)]
-    fn create_region(&mut self, size: usize) -> Result<ShmRegion, Error> {
-        let size = align_upwards!(size, self.page_size);
-
-        let region = ShmRegion {
-            guest_addr: GuestAddress(self.next_guest_addr),
-            size,
-        };
-
-        if let Some(addr) = self.next_guest_addr.checked_add(size as u64) {
-            self.next_guest_addr = addr;
-            Ok(region)
-        } else {
-            Err(Error::OutOfSpace)
-        }
+    fn create_region(&mut self, size: usize) -> Result<Arc<GuestRegionMmap>, Error> {
+        let size = size
+            .checked_next_multiple_of(self.page_size)
+            .ok_or(Error::OutOfSpace)?;
+        let next_guest_addr = self
+            .next_guest_addr
+            .checked_add(size as u64)
+            .ok_or(Error::OutOfSpace)?;
+        let region = GuestRegionMmap::from_range(GuestAddress(self.next_guest_addr), size, None)
+            .map_err(Error::Mapping)?;
+        self.next_guest_addr = next_guest_addr;
+        Ok(Arc::new(region))
     }
 
     #[cfg(feature = "gpu")]
@@ -112,7 +104,25 @@ impl ShmManager {
     }
 
     #[cfg(feature = "vhost-user")]
-    pub fn vhost_user_region(&self, index: usize) -> Option<&ShmRegion> {
+    pub fn vhost_user_region(&self, index: usize) -> Option<&Arc<GuestRegionMmap>> {
         self.vhost_user_regions.get(&index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_region_rejects_an_overflowing_guest_address() {
+        let info = ArchMemoryInfo {
+            shm_start_addr: u64::MAX - 0xfff,
+            page_size: 0x1000,
+            ..Default::default()
+        };
+        let mut shm = ShmManager::new(&info);
+
+        assert!(matches!(shm.create_region(1), Err(Error::OutOfSpace)));
+        assert_eq!(shm.next_guest_addr, info.shm_start_addr);
     }
 }
