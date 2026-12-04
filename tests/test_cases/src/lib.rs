@@ -200,6 +200,11 @@ mod test_virtiofs_misc;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_misc::TestVirtioFsMisc;
 
+#[cfg(target_os = "linux")]
+mod test_virtiofs_readdirplus_refs;
+#[cfg(target_os = "linux")]
+use test_virtiofs_readdirplus_refs::TestVirtiofsReaddirplusRefs;
+
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_virtiofs_fixed_owner;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
@@ -684,6 +689,11 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
+        #[cfg(target_os = "linux")]
+        TestCase::new(
+            "virtiofs-readdirplus-refs",
+            Box::new(TestVirtiofsReaddirplusRefs),
+        ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-fixed-owner", Box::new(TestVirtiofsFixedOwner)),
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
