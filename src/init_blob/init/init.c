@@ -1094,6 +1094,13 @@ int reopen_fd(int fd, char *path, int flags)
         return -1;
     }
 
+    // fd was already closed, so open() returned fd itself. The device is
+    // already open onto the target with the requested flags; keep it instead
+    // of closing it and failing the dup2 below.
+    if (newfd == fd) {
+        return 0;
+    }
+
     close(fd);
     if (dup2(newfd, fd) < 0) {
         perror("dup2");
@@ -1106,8 +1113,27 @@ int reopen_fd(int fd, char *path, int flags)
 
 int setup_redirects()
 {
-    DIR *ports_dir = opendir("/sys/class/virtio-ports");
+    int ports_fd =
+        open("/sys/class/virtio-ports", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (ports_fd < 0) {
+        printf("Unable to open ports directory!\n");
+        return -4;
+    }
+
+    // Keep the directory descriptor out of the slots reopen_fd() replaces.
+    if (ports_fd <= STDERR_FILENO) {
+        int dir_fd = fcntl(ports_fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        close(ports_fd);
+        if (dir_fd < 0) {
+            printf("Unable to move ports directory descriptor!\n");
+            return -4;
+        }
+        ports_fd = dir_fd;
+    }
+
+    DIR *ports_dir = fdopendir(ports_fd);
     if (ports_dir == NULL) {
+        close(ports_fd);
         printf("Unable to open ports directory!\n");
         return -4;
     }
@@ -1125,6 +1151,7 @@ int setup_redirects()
         // result was truncated
         if (result_len > sizeof(name_buf) - 1) {
             printf("Path buffer too small");
+            closedir(ports_dir);
             return -1;
         }
 
