@@ -64,7 +64,7 @@ pub struct DeviceRequirements {
     pub shm_size: Option<usize>,
     // TODO: unify fs and gpu shm into a single SHM abstraction
     /// GPU shared memory size, if this is a GPU device.
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub gpu_shm: Option<usize>,
     /// Whether this device needs process-shareable memory (vhost-user).
     pub process_shareable_memory: bool,
@@ -204,7 +204,7 @@ impl<'a> AttachContext<'a> {
     }
 
     /// The resolved GPU SHM region, if GPU is enabled and a region was allocated.
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub fn resolved_gpu_shm_region(&self) -> Option<ResolvedShmRegion> {
         self.shm_manager.gpu_region().map(|r| {
             let host_addr = self
@@ -2292,6 +2292,7 @@ pub struct VhostUserDevice {
     num_queues: u16,
     queue_sizes: Vec<u16>,
     backend: Option<DisplayBackend>,
+    gpu_shm_size: Option<usize>,
 }
 
 #[cfg_attr(
@@ -2303,6 +2304,8 @@ pub struct VhostUserDevice {
     cfg(all(feature = "vhost-user", target_os = "linux"))
 )]
 impl VhostUserDevice {
+    const DEFAULT_GPU_SHM_SIZE: usize = 1 << 33;
+
     /// Create a new vhost-user device.
     ///
     /// # Arguments
@@ -2325,6 +2328,11 @@ impl VhostUserDevice {
         } else {
             name.to_string()
         };
+        let gpu_shm_size = if device_type == devices::virtio::vhost_user::VIRTIO_ID_GPU {
+            Some(Self::DEFAULT_GPU_SHM_SIZE)
+        } else {
+            None
+        };
         Ok(Self {
             device_type,
             socket_path: socket_path.to_string(),
@@ -2332,12 +2340,19 @@ impl VhostUserDevice {
             num_queues,
             queue_sizes: queue_sizes.to_vec(),
             backend: None,
+            gpu_shm_size,
         })
     }
 
     /// Set the display backend for this device (for vhost-user GPU devices).
     pub fn set_display_backend(&mut self, backend: DisplayBackend) {
         self.backend = Some(backend);
+    }
+
+    /// Set the GPU shared memory (host-visible VRAM) size in bytes.
+    /// Only meaningful for GPU device type; defaults to 8 GiB.
+    pub fn set_gpu_shm_size(&mut self, size: usize) {
+        self.gpu_shm_size = Some(size);
     }
 }
 
@@ -2354,6 +2369,8 @@ impl<'a> AttachDevice<'a> for VhostUserDevice {
     fn requirements(&self) -> DeviceRequirements {
         DeviceRequirements {
             process_shareable_memory: true,
+            #[cfg(any(feature = "gpu", feature = "vhost-user"))]
+            gpu_shm: self.gpu_shm_size,
             ..Default::default()
         }
     }
@@ -2375,6 +2392,14 @@ impl<'a> AttachDevice<'a> for VhostUserDevice {
         )
         .map_err(|e| VmmError::Internal(format!("vhost-user: {e}")))?;
         let inner = Arc::new(Mutex::new(device));
+
+        #[cfg(any(feature = "gpu", feature = "vhost-user"))]
+        if self.device_type == devices::virtio::vhost_user::VIRTIO_ID_GPU {
+            if let Some(region) = ctx.resolved_gpu_shm_region() {
+                inner.lock().unwrap().set_shm_region(region.into());
+            }
+        }
+
         ctx.subscribe_events(inner.clone())?;
         ctx.register(inner)
     }

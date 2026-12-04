@@ -7,7 +7,7 @@ use vmm_sys_util::align_upwards;
 #[allow(unused)]
 #[derive(Debug)]
 pub enum Error {
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     DuplicatedGpuRegion,
     OutOfSpace,
 }
@@ -65,7 +65,7 @@ impl ShmManager {
         self.fs_regions.get(&index)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub fn gpu_region(&self) -> Option<&ShmRegion> {
         self.gpu_region.as_ref()
     }
@@ -87,7 +87,7 @@ impl ShmManager {
         }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub fn create_gpu_region(&mut self, size: usize) -> Result<(), Error> {
         if self.gpu_region.is_some() {
             Err(Error::DuplicatedGpuRegion)
