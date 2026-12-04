@@ -1094,6 +1094,13 @@ int reopen_fd(int fd, char *path, int flags)
         return -1;
     }
 
+    // fd was already closed, so open() returned fd itself. The device is
+    // already open onto the target with the requested flags; keep it instead
+    // of closing it and failing the dup2 below.
+    if (newfd == fd) {
+        return 0;
+    }
+
     close(fd);
     if (dup2(newfd, fd) < 0) {
         perror("dup2");
