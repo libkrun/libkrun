@@ -87,7 +87,7 @@ impl<F: FileSystem + Sync> Server<F> {
         mut r: Reader,
         w: Writer,
         allow_idmap: bool,
-        shm_region: &Option<VirtioShmRegion>,
+        shm_region: Option<&VirtioShmRegion>,
         exit_code: &Arc<AtomicI32>,
         #[cfg(target_os = "macos")] map_sender: &Option<Sender<WorkerMessage>>,
     ) -> Result<usize> {
@@ -148,7 +148,7 @@ impl<F: FileSystem + Sync> Server<F> {
             x if x == Opcode::Lseek as u32 => self.lseek(in_header, r, w),
             x if x == Opcode::CopyFileRange as u32 => self.copyfilerange(in_header, r, w),
             x if (x == Opcode::SetupMapping as u32) && shm_region.is_some() => {
-                let shm = shm_region.as_ref().unwrap();
+                let shm = shm_region.unwrap();
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 let shm_base_addr = shm.host_addr;
                 #[cfg(target_os = "macos")]
@@ -164,7 +164,7 @@ impl<F: FileSystem + Sync> Server<F> {
                 )
             }
             x if (x == Opcode::RemoveMapping as u32) && shm_region.is_some() => {
-                let shm = shm_region.as_ref().unwrap();
+                let shm = shm_region.unwrap();
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 let shm_base_addr = shm.host_addr;
                 #[cfg(target_os = "macos")]
