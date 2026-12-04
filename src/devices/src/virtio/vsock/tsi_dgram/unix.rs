@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
+#[cfg(target_os = "macos")]
+use nix::sys::socket::getsockopt;
 use nix::sys::socket::{
     AddressFamily, ControlMessage, ControlMessageOwned, MsgFlags, SockFlag, SockProtocol, SockType,
     SockaddrLike, SockaddrStorage, bind, connect, getpeername, getsockname, recvmsg,
@@ -78,6 +80,17 @@ pub(crate) fn create(
     let icmp = if matches!(req.protocol, 1 | 58) {
         Some(IcmpSocket::new(&fd, req.protocol == 58).map_err(ProxyError::CreatingSocket)?)
     } else {
+        // macOS uses SO_SNDBUF as a per-datagram limit.
+        let result = getsockopt(&fd, sockopt::SndBuf).and_then(|size| {
+            if size < DGRAM_MAX_SIZE {
+                setsockopt(&fd, sockopt::SndBuf, &DGRAM_MAX_SIZE)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = result {
+            warn!("couldn't raise the UDP send buffer: id={id}, err={error}");
+        }
         None
     };
 
