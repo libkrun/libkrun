@@ -166,6 +166,8 @@ mod host {
             eprintln!("socket contract: ipv6={} hijack={}", self.ipv6, self.hijack);
             let ip = self.loopback();
             let udp = Arc::new(UdpSocket::bind((ip, 0))?);
+            #[cfg(target_os = "macos")]
+            setsockopt(udp.as_ref(), sockopt::SndBuf, &65536)?;
             let other = Arc::new(UdpSocket::bind((ip, 0))?);
             let tcp = TcpListener::bind((ip, 0))?;
             setsockopt(&tcp, sockopt::RcvBuf, &65536)?;
