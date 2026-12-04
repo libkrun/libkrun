@@ -920,6 +920,8 @@ typedef KrunVhostUserDevice (*krun_vhost_user_device_new_fn)(uint32_t device_typ
 /** Set the display backend for this device (for vhost-user GPU devices). */
 void krun_vhost_user_device_set_display_backend(KrunVhostUserDevice handle, KrunDisplayBackend backend);
 typedef void (*krun_vhost_user_device_set_display_backend_fn)(KrunVhostUserDevice handle, KrunDisplayBackend backend);
+void krun_vhost_user_device_set_shm_size(KrunVhostUserDevice handle, size_t size);
+typedef void (*krun_vhost_user_device_set_shm_size_fn)(KrunVhostUserDevice handle, size_t size);
 void krun_vhost_user_device_destroy(KrunVhostUserDevice handle);
 typedef void (*krun_vhost_user_device_destroy_fn)(KrunVhostUserDevice handle);
 #endif
