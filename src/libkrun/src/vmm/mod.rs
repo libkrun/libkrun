@@ -40,6 +40,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use crate::vmm::windows::vstate;
 
+use device_manager::shm::ShmManager;
 use std::fmt::{Display, Formatter};
 use std::io;
 #[cfg(not(target_os = "windows"))]
@@ -182,6 +183,9 @@ pub struct Vmm {
         any(target_os = "linux", target_os = "windows")
     ))]
     pub(crate) pci_device_manager: Option<PciHostManager>,
+
+    #[cfg_attr(any(feature = "tee", feature = "aws-nitro"), allow(dead_code))]
+    pub(crate) shm_manager: ShmManager,
 
     // Out-of-band live pause/resume requests: the C API sends `VmCtl` from
     // another thread; the event loop freezes or wakes the vCPUs. A single
