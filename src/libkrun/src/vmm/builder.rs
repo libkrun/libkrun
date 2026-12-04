@@ -807,7 +807,7 @@ pub fn build_microvm(
     #[cfg(all(
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows"),
-        feature = "gpu"
+        any(feature = "gpu", feature = "vhost-user")
     ))]
     if pci_enabled
         && requirements
@@ -817,9 +817,9 @@ pub fn build_microvm(
         return Err(StartMicrovmError::PciSharedMemoryNotSupported);
     }
     let fs_shm_sizes: Vec<Option<usize>> = requirements.iter().map(|r| r.shm_size).collect();
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     let gpu_shm_size = requirements.iter().filter_map(|r| r.gpu_shm).next();
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", feature = "vhost-user")))]
     let gpu_shm_size: Option<usize> = None;
     let use_vhost_user = requirements.iter().any(|r| r.process_shareable_memory);
     #[cfg(target_os = "macos")]
@@ -2183,13 +2183,13 @@ pub fn create_guest_memory(
                 .map_err(StartMicrovmError::ShmCreate)?;
         }
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     if let Some(size) = gpu_shm_size {
         shm_manager
             .create_gpu_region(size)
             .map_err(StartMicrovmError::ShmCreate)?;
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(any(feature = "gpu", feature = "vhost-user")))]
     let _ = gpu_shm_size;
 
     let _ = use_vhost_user;
