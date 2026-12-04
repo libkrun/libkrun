@@ -1,8 +1,7 @@
 //! Unified virtio-net integration tests
 //!
-//! All tests follow the same pattern:
-//! 1. Host: Start backend + TCP server
-//! 2. Guest: Connect to host TCP server (eth0 configured via DHCP by init)
+//! Connectivity tests start a backend and TCP server on the host. The guest
+//! connects to that server after init configures eth0 via DHCP.
 
 use crate::tcp_tester::TcpTester;
 use macros::{guest, host};
@@ -107,6 +106,8 @@ impl TestNet {
 /// its lease before the test ends (Linux only; see `tap.rs`).
 pub struct TestTapRenew;
 
+pub struct TestTapClassless;
+
 #[host]
 mod host {
     use super::*;
@@ -115,7 +116,58 @@ mod host {
     #[cfg(feature = "dynamic-linking")]
     use krun::{DeviceManager, ffi::Symbol};
 
-    use std::thread;
+    use std::{env, io, thread};
+
+    fn check_guest_output(stdout: Vec<u8>) -> TestOutcome {
+        if stdout == b"OK\n" {
+            TestOutcome::Pass
+        } else {
+            TestOutcome::Fail(format!(
+                "expected exactly {:?}, got {:?}",
+                "OK\n",
+                String::from_utf8_lossy(&stdout)
+            ))
+        }
+    }
+
+    fn start_network_vm(
+        test_setup: TestSetup,
+        setup_backend: fn(&TestSetup) -> anyhow::Result<krun::NetDevice>,
+        renew: bool,
+    ) -> anyhow::Result<()> {
+        let init_config = init_config_builder(&test_setup, &[])
+            .dhcp(true)
+            .dhcp_renew(renew)
+            .build();
+        let stdin = io::stdin();
+        let stdout = io::stdout();
+        let stderr = io::stderr();
+        let (mut devices, payload) =
+            setup_standard_devices_from(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
+
+        devices.add(setup_backend(&test_setup)?);
+
+        let vmm = krun::VmmBuilder::new()
+            .vcpus(1)
+            .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+            .ram_mib(512)
+            .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+            .payload(payload)
+            .devices(devices)
+            .build()
+            .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+
+        vmm.run();
+        unreachable!()
+    }
+
+    fn tap_should_run() -> ShouldRun {
+        #[cfg(feature = "dynamic-linking")]
+        if !Symbol::KrunNetDeviceNewTap.is_available() {
+            return ShouldRun::No("feature not enabled in this libkrun build");
+        }
+        tap::should_run()
+    }
 
     impl Test for TestNet {
         fn should_run(&self) -> ShouldRun {
@@ -130,12 +182,7 @@ mod host {
             if let Some(cleanup) = self.cleanup {
                 cleanup();
             }
-            let output = String::from_utf8(stdout).unwrap();
-            if output == "OK\n" {
-                TestOutcome::Pass
-            } else {
-                TestOutcome::Fail(format!("expected exactly {:?}, got {:?}", "OK\n", output))
-            }
+            check_guest_output(stdout)
         }
 
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
@@ -143,38 +190,13 @@ mod host {
             let listener = tcp_tester.create_server_socket();
             thread::spawn(move || tcp_tester.run_server(listener));
 
-            let init_config = init_config_builder(&test_setup, &[]).dhcp(true).build();
-            let stdin = std::io::stdin();
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let (mut devices, payload) =
-                setup_standard_devices_from(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
-
-            let net_device = (self.setup_backend)(&test_setup)?;
-            devices.add(net_device);
-
-            let vmm = krun::VmmBuilder::new()
-                .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
-                .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
-                .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
-
-            vmm.run();
-            unreachable!()
+            start_network_vm(test_setup, self.setup_backend, false)
         }
     }
 
     impl Test for TestTapRenew {
         fn should_run(&self) -> ShouldRun {
-            #[cfg(feature = "dynamic-linking")]
-            if !Symbol::KrunNetDeviceNewTap.is_available() {
-                return ShouldRun::No("feature not enabled in this libkrun build");
-            }
-            tap::should_run()
+            tap_should_run()
         }
 
         fn timeout_secs(&self) -> u64 {
@@ -198,30 +220,25 @@ mod host {
         }
 
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
-            let init_config = init_config_builder(&test_setup, &[])
-                .dhcp(true)
-                .dhcp_renew(true)
-                .build();
-            let stdin = std::io::stdin();
-            let stdout = std::io::stdout();
-            let stderr = std::io::stderr();
-            let (mut devices, payload) =
-                setup_standard_devices_from(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
+            start_network_vm(test_setup, tap::setup_renew_backend, true)
+        }
+    }
 
-            devices.add(tap::setup_renew_backend(&test_setup)?);
+    impl Test for TestTapClassless {
+        fn should_run(&self) -> ShouldRun {
+            if env::var_os("LIBKRUN_TAP_NAME").is_some() {
+                return ShouldRun::No("requires a TAP with test-managed DHCP");
+            }
+            tap_should_run()
+        }
 
-            let vmm = krun::VmmBuilder::new()
-                .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
-                .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
-                .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+        fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {
+            tap::cleanup();
+            check_guest_output(stdout)
+        }
 
-            vmm.run();
-            unreachable!()
+        fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
+            start_network_vm(test_setup, tap::setup_classless_backend, true)
         }
     }
 }
@@ -230,6 +247,39 @@ mod host {
 mod guest {
     use super::*;
     use crate::Test;
+    use std::collections::HashSet;
+    use std::fs;
+    use std::net::Ipv4Addr;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug, PartialEq, Eq, Hash)]
+    struct Ipv4Route {
+        destination: Ipv4Addr,
+        gateway: Ipv4Addr,
+        netmask: Ipv4Addr,
+    }
+
+    fn eth0_ipv4_routes() -> HashSet<Ipv4Route> {
+        let parse_addr =
+            |field: &str| Ipv4Addr::from(u32::from_str_radix(field, 16).unwrap().to_ne_bytes());
+        fs::read_to_string("/proc/net/route")
+            .unwrap()
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                if fields.next() != Some("eth0") {
+                    return None;
+                }
+                Some(Ipv4Route {
+                    destination: parse_addr(fields.next().unwrap()),
+                    gateway: parse_addr(fields.next().unwrap()),
+                    netmask: parse_addr(fields.nth(4).unwrap()),
+                })
+            })
+            .collect()
+    }
 
     impl Test for TestNet {
         fn in_guest(self: Box<Self>) {
@@ -243,6 +293,47 @@ mod guest {
         fn in_guest(self: Box<Self>) {
             // Outlast T1 (half of the 120s lease) so at least one renewal occurs.
             std::thread::sleep(std::time::Duration::from_secs(70));
+            println!("OK");
+        }
+    }
+
+    impl Test for TestTapClassless {
+        fn in_guest(self: Box<Self>) {
+            let gateway = Ipv4Addr::new(10, 0, 0, 1);
+            let expected_routes = |destination| {
+                HashSet::from([
+                    Ipv4Route {
+                        destination: gateway,
+                        gateway: Ipv4Addr::UNSPECIFIED,
+                        netmask: Ipv4Addr::BROADCAST,
+                    },
+                    Ipv4Route {
+                        destination: Ipv4Addr::UNSPECIFIED,
+                        gateway,
+                        netmask: Ipv4Addr::UNSPECIFIED,
+                    },
+                    Ipv4Route {
+                        destination,
+                        gateway,
+                        netmask: Ipv4Addr::new(255, 255, 255, 0),
+                    },
+                ])
+            };
+
+            assert_eq!(
+                eth0_ipv4_routes(),
+                expected_routes(Ipv4Addr::new(192, 0, 2, 0)),
+                "routes from initial DHCP ACK"
+            );
+
+            let expected = expected_routes(Ipv4Addr::new(198, 51, 100, 0));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut actual = eth0_ipv4_routes();
+            while actual != expected && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(50));
+                actual = eth0_ipv4_routes();
+            }
+            assert_eq!(actual, expected, "routes after DHCP renewal");
             println!("OK");
         }
     }

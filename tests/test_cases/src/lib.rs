@@ -152,7 +152,7 @@ use test_tsi_unix_host_close::TestTsiUnixHostClose;
 #[cfg(unix)]
 pub(crate) mod test_net;
 #[cfg(unix)]
-use test_net::{TestNet, TestTapRenew};
+use test_net::{TestNet, TestTapClassless, TestTapRenew};
 
 #[cfg(unix)]
 mod test_net_perf;
@@ -674,6 +674,7 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new("tsi-unix-host-close", Box::new(TestTsiUnixHostClose)),
         TestCase::new("net-passt", Box::new(TestNet::new_passt())),
         TestCase::new("net-tap", Box::new(TestNet::new_tap())),
+        TestCase::new("net-tap-classless", Box::new(TestTapClassless)),
         TestCase::new("net-tap-renew", Box::new(TestTapRenew)),
         TestCase::new("net-gvproxy", Box::new(TestNet::new_gvproxy())),
         TestCase::new(
