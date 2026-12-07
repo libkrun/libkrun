@@ -6,6 +6,7 @@ pub const LINUX_ESRCH: i32 = 3;
 pub const LINUX_EINTR: i32 = 4;
 pub const LINUX_EIO: i32 = 5;
 pub const LINUX_ENXIO: i32 = 6;
+pub const LINUX_E2BIG: i32 = 7;
 pub const LINUX_ENOEXEC: i32 = 8;
 pub const LINUX_EBADF: i32 = 9;
 pub const LINUX_ECHILD: i32 = 10;
@@ -154,6 +155,7 @@ pub fn linux_errno_raw(errno: i32) -> i32 {
         libc::EINTR => LINUX_EINTR,
         libc::EIO => LINUX_EIO,
         libc::ENXIO => LINUX_ENXIO,
+        libc::E2BIG => LINUX_E2BIG,
         libc::ENOEXEC => LINUX_ENOEXEC,
         libc::EBADF => LINUX_EBADF,
         libc::ECHILD => LINUX_ECHILD,
@@ -181,6 +183,7 @@ pub fn linux_errno_raw(errno: i32) -> i32 {
         libc::EMLINK => LINUX_EMLINK,
         libc::EPIPE => LINUX_EPIPE,
         libc::EDOM => LINUX_EDOM,
+        libc::ERANGE => LINUX_ERANGE,
         libc::EAGAIN => LINUX_EAGAIN,
         libc::EINPROGRESS => LINUX_EINPROGRESS,
         libc::EALREADY => LINUX_EALREADY,
@@ -285,4 +288,17 @@ pub fn erofs() -> io::Error {
 }
 pub fn enxio() -> io::Error {
     io::Error::from_raw_os_error(LINUX_ENXIO)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A missing arm falls back to EIO, which turns an xattr buffer that is
+    // too small into an I/O error instead of the ERANGE callers retry on.
+    #[test]
+    fn limit_errors_keep_their_linux_value() {
+        assert_eq!(linux_errno_raw(libc::E2BIG), LINUX_E2BIG);
+        assert_eq!(linux_errno_raw(libc::ERANGE), LINUX_ERANGE);
+    }
 }
