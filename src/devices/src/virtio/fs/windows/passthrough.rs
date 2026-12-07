@@ -1633,6 +1633,27 @@ impl PassthroughFs {
         Ok(self.inode_data(inode)?.get_path())
     }
 
+    /// Point the cached paths a rename moved from `old` to `new` at their new
+    /// names. The guest keeps the inode it held before the rename, so without
+    /// this a path-based operation on the moved entry, or on a child of a moved
+    /// directory, would use the name it had before the rename and fail.
+    fn update_paths_after_rename(&self, moves: &[(&Path, &Path)]) {
+        let inodes = self.inodes.read().unwrap();
+        for data in inodes.values() {
+            let path = data.get_path();
+            let Some(&(old, new)) = moves.iter().find(|(old, _)| path.starts_with(old)) else {
+                continue;
+            };
+            let rest = path.strip_prefix(old).unwrap_or(Path::new(""));
+            let target = if rest.as_os_str().is_empty() {
+                new.to_path_buf()
+            } else {
+                new.join(rest)
+            };
+            data.update_path_if_changed(&target);
+        }
+    }
+
     /// The attributes of `data`, from `info` queried on `handle`, or by name when there is no
     /// handle.
     fn attr_of(
@@ -2949,6 +2970,7 @@ impl FileSystem for PassthroughFs {
                 return Err(win_err_to_linux(e));
             }
             fs::rename(&tmp, &old_path).map_err(win_err_to_linux)?;
+            self.update_paths_after_rename(&[(&old_path, &new_path), (&new_path, &old_path)]);
             return Ok(());
         }
 
@@ -2964,10 +2986,13 @@ impl FileSystem for PassthroughFs {
             if res == 0 {
                 return Err(win_err_to_linux(io::Error::last_os_error()));
             }
+            self.update_paths_after_rename(&[(&old_path, &new_path)]);
             return Ok(());
         }
 
-        fs::rename(&old_path, &new_path).map_err(win_err_to_linux)
+        fs::rename(&old_path, &new_path).map_err(win_err_to_linux)?;
+        self.update_paths_after_rename(&[(&old_path, &new_path)]);
+        Ok(())
     }
 
     fn link(
@@ -4086,6 +4111,62 @@ mod tests {
             b"from c"
         );
         assert_eq!(fs::read(share.root.join("c")).unwrap(), b"from b dot");
+    }
+
+    #[test]
+    fn a_rename_moves_the_cached_paths_of_the_entry_and_its_children() {
+        let share = Share::new("rename-cached-path");
+        let fs = share.served();
+        let file = inside(&fs);
+        fs.setxattr(CTX, file, c"user.keep", b"kept", 0).unwrap();
+
+        fs.rename(CTX, fuse::ROOT_ID, c"sub", fuse::ROOT_ID, c"moved", 0)
+            .unwrap();
+
+        assert_eq!(
+            xattr(&fs, file, c"user.keep").as_deref(),
+            Some(b"kept".as_slice())
+        );
+
+        let mut attr: stat64 = unsafe { mem::zeroed() };
+        attr.st_mode = S_IFREG as u32 | 0o600;
+        fs.setattr(CTX, file, attr, None, SetattrValid::MODE)
+            .unwrap();
+        assert_eq!(
+            fs.getattr(CTX, file, None).unwrap().0.st_mode & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn an_exchange_moves_both_cached_paths() {
+        let share = Share::new("exchange-cached-path");
+        fs::write(share.root.join("a"), b"from a").unwrap();
+        fs::write(share.root.join("b"), b"from b").unwrap();
+        let fs = share.served();
+        let a = fs.lookup(CTX, fuse::ROOT_ID, c"a").unwrap().inode;
+        let b = fs.lookup(CTX, fuse::ROOT_ID, c"b").unwrap().inode;
+        fs.setxattr(CTX, a, c"user.which", b"a", 0).unwrap();
+        fs.setxattr(CTX, b, c"user.which", b"b", 0).unwrap();
+
+        fs.rename(
+            CTX,
+            fuse::ROOT_ID,
+            c"a",
+            fuse::ROOT_ID,
+            c"b",
+            LINUX_RENAME_EXCHANGE as u32,
+        )
+        .unwrap();
+
+        assert_eq!(
+            xattr(&fs, a, c"user.which").as_deref(),
+            Some(b"a".as_slice())
+        );
+        assert_eq!(
+            xattr(&fs, b, c"user.which").as_deref(),
+            Some(b"b".as_slice())
+        );
     }
 
     #[test]
