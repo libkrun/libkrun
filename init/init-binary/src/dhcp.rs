@@ -1,13 +1,16 @@
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::Error as IoError;
+use std::fs;
+use std::io::{Error as IoError, Read};
 use std::mem;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::slice;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail, ensure};
 use nix::errno::Errno;
 use nix::net::if_;
 use nix::sys::socket::{
@@ -16,7 +19,8 @@ use nix::sys::socket::{
 use nix::sys::time::{TimeVal, TimeValLike};
 use nix::unistd::{self, ForkResult};
 
-const DHCP_BUFFER_SIZE: usize = 576;
+const DHCP_MAX_MESSAGE_SIZE: u16 = 4096;
+const DHCP_BUFFER_SIZE: usize = u16::MAX as usize;
 /// How long to keep retransmitting a request before giving up. A TAP attached
 /// to a bridge with STP can take several seconds to start forwarding, so a
 /// single-shot request is easily lost.
@@ -27,8 +31,15 @@ const DHCP_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const DHCP_RENEW_TIMEOUT: Duration = Duration::from_secs(3);
 /// BOOTP vendor-specific area size (64) - magic cookie (4)
 const DHCP_OPTIONS_SIZE: usize = 60;
+const DHCP_SNAME_FIELD: Range<usize> = 44..108;
+const DHCP_FILE_FIELD: Range<usize> = 108..236;
 const DHCP_OPTIONS_OFFSET: usize = 240;
 const DHCP_OPTIONS_END: u8 = 0xff;
+const DHCP_OPTION_OVERLOAD: u8 = 52;
+const DHCP_CLASSLESS_ROUTES: u8 = 121;
+const DHCP_REQUESTED_OPTIONS: &[u8] = &[1, DHCP_CLASSLESS_ROUTES, 3, 6, 26];
+const DHCP_ROUTE_METRIC: u32 = 1;
+const CONNECTED_ROUTE_METRIC: u32 = DHCP_ROUTE_METRIC + 1;
 const DHCP_MSG_OFFER: u8 = 2;
 const DHCP_MSG_REQUEST: u8 = 3;
 const DHCP_MSG_ACK: u8 = 5;
@@ -39,6 +50,7 @@ const DHCP_SERVER_PORT: u16 = 67;
 const DHCP_CLIENT_PORT: u16 = 68;
 /// RFC 2131: client-to-server message
 const BOOTREQUEST: u8 = 1;
+const BOOTREPLY: u8 = 2;
 /// IANA hardware type for Ethernet
 const HTYPE_ETHERNET: u8 = 1;
 /// Ethernet MAC address length in bytes
@@ -68,6 +80,8 @@ struct IfAddrMsg {
     ifa_scope: u8,
     ifa_index: u32,
 }
+
+const IFA_RT_PRIORITY: u16 = 9;
 
 #[repr(C)]
 struct RtMsg {
@@ -148,16 +162,18 @@ impl<'a> DhcpOptionsWriter<'a> {
         self.pos += 2 + data.len();
     }
 
-    fn finish(self) {
+    fn finish_request(mut self) {
+        self.push(55, DHCP_REQUESTED_OPTIONS);
+        self.push(57, &DHCP_MAX_MESSAGE_SIZE.to_be_bytes());
         self.buf[self.pos] = DHCP_OPTIONS_END;
     }
 }
 
 /// Iterator over DHCP options in a TLV (type-length-value) encoded buffer (RFC 2132).
 ///
-/// Each call to `next()` yields `(option_code, data)`. Padding bytes (0x00)
+/// Each call to `next()` yields `Ok((option_code, data))`. Padding bytes (0x00)
 /// are skipped automatically. Iteration stops at the end marker (0xFF) or
-/// when the buffer is too short to contain a well-formed option.
+/// after yielding `Err(option_code)` for a truncated option.
 struct DhcpOptions<'a> {
     remaining: &'a [u8],
 }
@@ -169,7 +185,7 @@ impl<'a> DhcpOptions<'a> {
 }
 
 impl<'a> Iterator for DhcpOptions<'a> {
-    type Item = (u8, &'a [u8]);
+    type Item = Result<(u8, &'a [u8]), u8>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -182,10 +198,16 @@ impl<'a> Iterator for DhcpOptions<'a> {
             if opt == 0 {
                 continue;
             }
-            let (&len, rest) = self.remaining.split_first()?;
-            let (data, rest) = rest.split_at_checked(len as usize)?;
+            let Some((data, rest)) = self
+                .remaining
+                .split_first()
+                .and_then(|(&len, rest)| rest.split_at_checked(len as usize))
+            else {
+                self.remaining = &[];
+                return Some(Err(opt));
+            };
             self.remaining = rest;
-            return Some((opt, data));
+            return Some(Ok((opt, data)));
         }
     }
 }
@@ -263,7 +285,7 @@ fn add_rtattr(buf: &mut [u8], msg_len: &mut usize, rta_type: u16, data: &[u8]) {
     buf[0..4].copy_from_slice(&(*msg_len as u32).to_ne_bytes());
 }
 
-fn nl_check_ack(buf: &[u8], recv_len: usize, op: &str) -> anyhow::Result<()> {
+fn nl_check_ack(buf: &[u8], recv_len: usize, op: &'static str) -> anyhow::Result<()> {
     let min = mem::size_of::<libc::nlmsghdr>() + mem::size_of::<libc::nlmsgerr>();
     if recv_len < min {
         bail!("{op}: netlink response too short");
@@ -275,7 +297,7 @@ fn nl_check_ack(buf: &[u8], recv_len: usize, op: &str) -> anyhow::Result<()> {
     let err_offset = mem::size_of::<libc::nlmsghdr>();
     let err = i32::from_ne_bytes(buf[err_offset..err_offset + 4].try_into().unwrap());
     if err != 0 {
-        bail!("{op}: netlink error {err}");
+        return Err(Errno::from_raw(-err)).context(op);
     }
     Ok(())
 }
@@ -334,12 +356,12 @@ fn mod_addr4(
     let base = mem::size_of::<libc::nlmsghdr>() + mem::size_of::<IfAddrMsg>();
     let mut msg_len = base;
 
-    nl_hdr(
-        &mut buf,
-        base,
-        cmd,
-        (libc::NLM_F_REQUEST | libc::NLM_F_CREATE | libc::NLM_F_ACK) as u16,
-    );
+    let adding = cmd == libc::RTM_NEWADDR;
+    let mut flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK;
+    if adding {
+        flags |= libc::NLM_F_CREATE;
+    }
+    nl_hdr(&mut buf, base, cmd, flags as u16);
 
     let ifa = IfAddrMsg {
         ifa_family: libc::AF_INET as u8,
@@ -354,6 +376,15 @@ fn mod_addr4(
     let addr_bytes = addr.to_ne_bytes();
     add_rtattr(&mut buf, &mut msg_len, libc::IFA_LOCAL, &addr_bytes);
     add_rtattr(&mut buf, &mut msg_len, libc::IFA_ADDRESS, &addr_bytes);
+    if adding {
+        // An advertised route can cover the same prefix as the leased address.
+        add_rtattr(
+            &mut buf,
+            &mut msg_len,
+            IFA_RT_PRIORITY,
+            &CONNECTED_ROUTE_METRIC.to_ne_bytes(),
+        );
+    }
 
     nl_send(nl_sock, &buf[..msg_len])?;
     // Receive ACK
@@ -361,32 +392,42 @@ fn mod_addr4(
     nl_check_ack(&buf, recv_len, "mod_addr4")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Route4 {
+    destination: Ipv4Addr,
+    prefix_len: u8,
+    gateway: Option<Ipv4Addr>,
+}
+
 /// Add or delete IPv4 route
 fn mod_route4(
     nl_sock: libc::c_int,
     iface_index: i32,
     cmd: u16,
-    gateway: u32,
+    route: &Route4,
 ) -> anyhow::Result<()> {
     let mut buf = [0u8; 4096];
     let base = mem::size_of::<libc::nlmsghdr>() + mem::size_of::<RtMsg>();
     let mut msg_len = base;
 
-    nl_hdr(
-        &mut buf,
-        base,
-        cmd,
-        (libc::NLM_F_REQUEST | libc::NLM_F_CREATE | libc::NLM_F_ACK) as u16,
-    );
+    let mut flags = libc::NLM_F_REQUEST | libc::NLM_F_ACK;
+    if cmd == libc::RTM_NEWROUTE {
+        flags |= libc::NLM_F_CREATE;
+    }
+    nl_hdr(&mut buf, base, cmd, flags as u16);
 
     let rtm = RtMsg {
         rtm_family: libc::AF_INET as u8,
-        rtm_dst_len: 0,
+        rtm_dst_len: route.prefix_len,
         rtm_src_len: 0,
         rtm_tos: 0,
         rtm_table: libc::RT_TABLE_MAIN,
         rtm_protocol: libc::RTPROT_BOOT,
-        rtm_scope: libc::RT_SCOPE_UNIVERSE,
+        rtm_scope: if route.gateway.is_some() {
+            libc::RT_SCOPE_UNIVERSE
+        } else {
+            libc::RT_SCOPE_LINK
+        },
         rtm_type: libc::RTN_UNICAST,
         rtm_flags: 0,
     };
@@ -399,12 +440,21 @@ fn mod_route4(
         libc::RTA_OIF,
         &(iface_index as u32).to_ne_bytes(),
     );
-    add_rtattr(&mut buf, &mut msg_len, libc::RTA_DST, &0u32.to_ne_bytes());
     add_rtattr(
         &mut buf,
         &mut msg_len,
-        libc::RTA_GATEWAY,
-        &gateway.to_ne_bytes(),
+        libc::RTA_DST,
+        &route.destination.octets(),
+    );
+    if let Some(gateway) = route.gateway {
+        add_rtattr(&mut buf, &mut msg_len, libc::RTA_GATEWAY, &gateway.octets());
+    }
+    // Linux treats a zero metric as a wildcard when deleting routes.
+    add_rtattr(
+        &mut buf,
+        &mut msg_len,
+        libc::RTA_PRIORITY,
+        &DHCP_ROUTE_METRIC.to_ne_bytes(),
     );
 
     nl_send(nl_sock, &buf[..msg_len])?;
@@ -413,25 +463,157 @@ fn mod_route4(
     nl_check_ack(&buf, recv_len, "mod_route4")
 }
 
-/// Return the raw data for the first occurrence of `code` in a response.
-fn dhcp_option(response: &[u8], code: u8) -> Option<&[u8]> {
-    DhcpOptions::new(response.get(DHCP_OPTIONS_OFFSET..).unwrap_or(&[]))
-        .find(|&(c, _)| c == code)
-        .map(|(_, data)| data)
-}
-
-/// Return the big-endian u32 value of a four-octet option, if present.
-fn dhcp_option_u32(response: &[u8], code: u8) -> Option<u32> {
-    dhcp_option(response, code)
-        .and_then(|data| data.get(..4))
-        .map(|data| u32::from_be_bytes(data.try_into().unwrap()))
-}
-
 /// Return the DHCP message type (option 53) from a response, or 0
 fn dhcp_msg_type(response: &[u8]) -> u8 {
-    dhcp_option(response, 53)
+    DhcpOptions::new(response.get(DHCP_OPTIONS_OFFSET..).unwrap_or(&[]))
+        .map_while(Result::ok)
+        .find(|&(code, _)| code == 53)
+        .map(|(_, data)| data)
         .and_then(|data| data.first().copied())
         .unwrap_or(0)
+}
+
+fn transaction_id() -> Result<u32, IoError> {
+    let mut bytes = [0; 4];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(u32::from_ne_bytes(bytes))
+}
+
+fn matches_reply(response: &[u8], request: &DhcpPacket) -> bool {
+    response.len() > DHCP_OPTIONS_OFFSET
+        && response[0] == BOOTREPLY
+        && response[1] == HTYPE_ETHERNET
+        && response[2] == HLEN_ETHERNET
+        && response[4..8] == request.xid.to_ne_bytes()
+        && response[28..34] == request.chaddr[..usize::from(HLEN_ETHERNET)]
+        && response[236..240] == DHCP_MAGIC_COOKIE.to_be_bytes()
+}
+
+fn recv_dhcp_reply(
+    sock: &OwnedFd,
+    response: &mut [u8],
+    request: &DhcpPacket,
+    message_types: &[u8],
+    timeout: Duration,
+) -> nix::Result<(usize, Option<SockaddrIn>)> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Errno::EAGAIN);
+        }
+        let timeout = TimeVal::microseconds(remaining.as_micros().max(1) as i64);
+        socket::setsockopt(sock, sockopt::ReceiveTimeout, &timeout)?;
+
+        let (len, from) = match socket::recvfrom::<SockaddrIn>(sock.as_raw_fd(), response) {
+            Err(Errno::EINTR) => continue,
+            result => result?,
+        };
+        if matches_reply(&response[..len], request)
+            && message_types.contains(&dhcp_msg_type(&response[..len]))
+        {
+            return Ok((len, from));
+        }
+    }
+}
+
+struct DhcpAck {
+    addr: u32,
+    options: BTreeMap<u8, Vec<u8>>,
+    truncated_classless_routes: bool,
+}
+
+impl DhcpAck {
+    fn parse(response: &[u8]) -> anyhow::Result<Self> {
+        ensure!(
+            response.len() > DHCP_OPTIONS_OFFSET,
+            "DHCPACK too short ({} bytes)",
+            response.len()
+        );
+        let addr = u32::from_ne_bytes(response[16..20].try_into().unwrap());
+        ensure!(addr != libc::INADDR_ANY, "DHCPACK: yiaddr is 0.0.0.0");
+
+        let mut ack = Self {
+            addr,
+            options: BTreeMap::new(),
+            truncated_classless_routes: false,
+        };
+        ack.collect_options(&response[DHCP_OPTIONS_OFFSET..])?;
+        if let Some(&[overload @ 1..=3]) = ack.option(DHCP_OPTION_OVERLOAD) {
+            // RFC 3396 processes file before sname regardless of their wire order.
+            for (flag, field) in [(1, DHCP_FILE_FIELD), (2, DHCP_SNAME_FIELD)] {
+                if overload & flag != 0 {
+                    ack.collect_options(&response[field])?;
+                }
+            }
+        }
+        Ok(ack)
+    }
+
+    fn collect_options(&mut self, field: &[u8]) -> anyhow::Result<()> {
+        for option in DhcpOptions::new(field) {
+            match option {
+                Ok((code, data)) => self
+                    .options
+                    .entry(code)
+                    .or_default()
+                    .extend_from_slice(data),
+                Err(DHCP_CLASSLESS_ROUTES) => self.truncated_classless_routes = true,
+                Err(code) => bail!("truncated DHCP option {code}"),
+            }
+        }
+        Ok(())
+    }
+
+    fn option(&self, code: u8) -> Option<&[u8]> {
+        self.options.get(&code).map(Vec::as_slice)
+    }
+
+    fn option_bytes<const N: usize>(&self, code: u8) -> Option<[u8; N]> {
+        self.option(code)?.first_chunk().copied()
+    }
+
+    fn prefix_len(&self) -> Option<u8> {
+        self.option_bytes(1)
+            .map(|mask| u32::from_be_bytes(mask).leading_ones() as u8)
+    }
+
+    fn routes_for_renewal(&self) -> anyhow::Result<Option<Vec<Route4>>> {
+        // A lease-only ACK can extend the lease using the current configuration.
+        let has_configuration = self.truncated_classless_routes
+            || DHCP_REQUESTED_OPTIONS
+                .iter()
+                .any(|code| self.options.contains_key(code));
+        has_configuration.then(|| self.routes()).transpose()
+    }
+
+    fn routes(&self) -> anyhow::Result<Vec<Route4>> {
+        let router = self
+            .option_bytes(3)
+            .map(Ipv4Addr::from)
+            .filter(|gateway| !gateway.is_unspecified());
+        let classless = if self.truncated_classless_routes {
+            Err(anyhow!("truncated DHCP option 121"))
+        } else {
+            self.option(DHCP_CLASSLESS_ROUTES)
+                .map(parse_classless_routes)
+                .transpose()
+        };
+        match classless {
+            Ok(Some(routes)) => return Ok(routes),
+            Ok(None) => {}
+            Err(error) if router.is_none() => return Err(error),
+            Err(error) => eprintln!("Warning: {error}; using DHCP Router option"),
+        }
+        Ok(router
+            .into_iter()
+            .map(|gateway| Route4 {
+                destination: Ipv4Addr::UNSPECIFIED,
+                prefix_len: 0,
+                gateway: Some(gateway),
+            })
+            .collect())
+    }
 }
 
 /// The address and timers granted by a DHCPACK (RFC 2131 section 4.4.5).
@@ -444,100 +626,262 @@ struct Lease {
 }
 
 impl Lease {
-    fn parse(response: &[u8]) -> anyhow::Result<Self> {
-        // Need at least 240 bytes (DHCP header + magic cookie) + 1 for options
-        if response.len() < DHCP_OPTIONS_OFFSET + 1 {
-            bail!("DHCPACK too short ({} bytes)", response.len());
-        }
-
-        // yiaddr is at offset 16-19 in network byte order
-        let addr = u32::from_ne_bytes(response[16..20].try_into().unwrap());
-        if addr == libc::INADDR_ANY {
-            bail!("DHCPACK: yiaddr is 0.0.0.0");
-        }
-
-        let lease_secs = dhcp_option_u32(response, 51).unwrap_or(0);
-        let server_id = dhcp_option(response, 54)
-            .and_then(|data| data.get(..4))
-            .map(|data| <[u8; 4]>::try_from(data).unwrap())
-            .unwrap_or([0; 4]);
+    fn from_ack(ack: &DhcpAck) -> Self {
+        let lease_secs = ack.option_bytes(51).map(u32::from_be_bytes).unwrap_or(0);
+        let server_id = ack.option_bytes(54).unwrap_or([0; 4]);
         // RFC 2131 section 4.4.5 defaults when the server sends no T1/T2.
-        let t1 = dhcp_option_u32(response, 58).unwrap_or(lease_secs / 2);
-        let t2 = dhcp_option_u32(response, 59).unwrap_or(lease_secs - lease_secs / 8);
+        let t1 = ack
+            .option_bytes(58)
+            .map(u32::from_be_bytes)
+            .unwrap_or(lease_secs / 2);
+        let t2 = ack
+            .option_bytes(59)
+            .map(u32::from_be_bytes)
+            .unwrap_or(lease_secs - lease_secs / 8);
 
-        Ok(Self {
-            addr,
+        Self {
+            addr: ack.addr,
             server_id,
             lease_secs,
             t1,
             t2,
-        })
+        }
     }
 }
 
-/// Parse a DHCP ACK and configure the interface
-fn handle_dhcp_ack(
-    nl_sock: libc::c_int,
-    iface_index: i32,
-    response: &[u8],
-) -> anyhow::Result<Lease> {
-    let lease = Lease::parse(response)?;
+fn parse_classless_routes(mut bytes: &[u8]) -> anyhow::Result<Vec<Route4>> {
+    ensure!(!bytes.is_empty(), "empty DHCP option 121");
+    let mut routes = Vec::new();
 
-    let mut netmask: u32 = 0;
-    let mut router: u32 = 0;
-    // Clamp MTU to passt's limit
-    let mut mtu: u16 = 65520;
-    let mut resolv_conf = String::new();
+    while let Some((&prefix_len, rest)) = bytes.split_first() {
+        ensure!(prefix_len <= 32, "invalid DHCP route prefix: {prefix_len}");
+        let (prefix, rest) = rest
+            .split_at_checked(usize::from(prefix_len).div_ceil(8))
+            .context("truncated DHCP route destination")?;
+        let (gateway, rest) = rest
+            .split_first_chunk::<4>()
+            .context("truncated DHCP route gateway")?;
 
-    // Parse DHCP options (start at offset 240 after magic cookie)
-    for (opt, data) in DhcpOptions::new(response.get(DHCP_OPTIONS_OFFSET..).unwrap_or(&[])) {
-        match opt {
-            // Subnet mask
-            1 if data.len() >= 4 => {
-                netmask = u32::from_ne_bytes(data[..4].try_into().unwrap());
-            }
-            // Router
-            3 if data.len() >= 4 => {
-                router = u32::from_ne_bytes(data[..4].try_into().unwrap());
-            }
-            // Domain Name Server
-            6 => {
-                for chunk in data.as_chunks::<4>().0 {
-                    let ip = Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]);
-                    let _ = writeln!(resolv_conf, "nameserver {ip}");
-                }
-            }
-            // Interface MTU
-            26 if data.len() >= 2 => {
-                // We don't know yet if IPv6 is available: don't go below 1280 B
-                mtu = u16::from_be_bytes(data[..2].try_into().unwrap()).clamp(1280, 65520);
-            }
-            _ => {}
+        let mut destination = Ipv4Addr::UNSPECIFIED.octets();
+        destination[..prefix.len()].copy_from_slice(prefix);
+        let partial_bits = prefix_len % 8;
+        if partial_bits != 0 {
+            destination[prefix.len() - 1] &= u8::MAX << (8 - partial_bits);
+        }
+        let gateway = Ipv4Addr::from(*gateway);
+        routes.push(Route4 {
+            destination: Ipv4Addr::from(destination),
+            prefix_len,
+            gateway: (!gateway.is_unspecified()).then_some(gateway),
+        });
+        bytes = rest;
+    }
+
+    Ok(routes)
+}
+
+fn same_prefix(a: Ipv4Addr, b: Ipv4Addr, prefix_len: u8) -> bool {
+    (a.to_bits() ^ b.to_bits()).leading_zeros() >= u32::from(prefix_len)
+}
+
+fn prepare_routes(routes: &[Route4], addr: Ipv4Addr, prefix_len: u8) -> Vec<Route4> {
+    let mut seen = HashSet::new();
+    let (mut link_routes, via_gateway): (Vec<_>, Vec<_>) = routes
+        .iter()
+        .copied()
+        .filter(|route| seen.insert(*route))
+        .partition(|route| route.gateway.is_none());
+
+    // Linux validates the next hop when adding a route through a gateway.
+    for gateway in via_gateway.iter().filter_map(|route| route.gateway) {
+        let connected = prefix_len != 0 && same_prefix(addr, gateway, prefix_len);
+        if !connected
+            && !link_routes
+                .iter()
+                .any(|route| same_prefix(route.destination, gateway, route.prefix_len))
+        {
+            link_routes.push(Route4 {
+                destination: gateway,
+                prefix_len: 32,
+                gateway: None,
+            });
         }
     }
+    link_routes.extend(via_gateway);
+    link_routes
+}
 
-    if !resolv_conf.is_empty()
-        && let Err(e) = std::fs::write("/etc/resolv.conf", &resolv_conf)
-    {
-        eprintln!("Warning: couldn't write /etc/resolv.conf: {e}");
+fn change_route(
+    installed: &mut HashSet<Route4>,
+    cmd: u16,
+    route: Route4,
+    modify: &mut impl FnMut(u16, &Route4) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    let adding = cmd == libc::RTM_NEWROUTE;
+    let result = modify(cmd, &route);
+    match result {
+        Ok(()) => {
+            if adding {
+                installed.insert(route);
+            } else {
+                installed.remove(&route);
+            }
+            Ok(true)
+        }
+        // A matching route may belong to another network configuration.
+        Err(error) if adding && error.downcast_ref() == Some(&Errno::EEXIST) => Ok(false),
+        Err(error) if !adding && error.downcast_ref() == Some(&Errno::ESRCH) => {
+            installed.remove(&route);
+            Ok(false)
+        }
+        Err(error) => Err(error).with_context(|| {
+            let action = if adding { "add" } else { "remove" };
+            format!("{action} DHCP route {route:?}")
+        }),
+    }
+}
+
+fn reconcile_routes(
+    installed: &mut HashSet<Route4>,
+    desired: &[Route4],
+    mut modify: impl FnMut(u16, &Route4) -> anyhow::Result<()>,
+    restore_prefix: impl FnOnce(),
+) -> anyhow::Result<()> {
+    let mut undo = Vec::new();
+    let result = (|| {
+        for &route in desired {
+            if change_route(installed, libc::RTM_NEWROUTE, route, &mut modify)? {
+                undo.push((libc::RTM_DELROUTE, route));
+            }
+        }
+
+        let desired: HashSet<_> = desired.iter().copied().collect();
+        let mut stale: Vec<_> = installed.difference(&desired).copied().collect();
+        stale.sort_by_key(|route| route.gateway.is_none());
+        for route in stale {
+            if change_route(installed, libc::RTM_DELROUTE, route, &mut modify)? {
+                undo.push((libc::RTM_NEWROUTE, route));
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // Restoring an old gateway route may require its connected prefix.
+        restore_prefix();
+        for (cmd, route) in undo.into_iter().rev() {
+            if let Err(error) = change_route(installed, cmd, route, &mut modify) {
+                eprintln!("[krun-dhcp] could not roll back route change: {error:#}");
+            }
+        }
+    }
+    result
+}
+
+fn change_prefix(
+    netlink: libc::c_int,
+    index: i32,
+    addr: u32,
+    current: &mut u8,
+    desired: u8,
+) -> anyhow::Result<()> {
+    if *current == desired {
+        return Ok(());
     }
 
-    // Calculate the prefix length from netmask
-    let prefix_len = u32::from_be(netmask).leading_ones() as u8;
+    mod_addr4(netlink, index, libc::RTM_NEWADDR, addr, desired)
+        .context("add renewed DHCP address prefix")?;
+    if let Err(error) = mod_addr4(netlink, index, libc::RTM_DELADDR, addr, *current) {
+        if let Err(error) = mod_addr4(netlink, index, libc::RTM_DELADDR, addr, desired) {
+            eprintln!("[krun-dhcp] could not roll back subnet prefix: {error:#}");
+        }
+        return Err(error).context("remove prior DHCP address prefix");
+    }
+    *current = desired;
+    Ok(())
+}
 
-    mod_addr4(
-        nl_sock,
-        iface_index,
-        libc::RTM_NEWADDR,
-        lease.addr,
-        prefix_len,
-    )
-    .context("add address from DHCP")?;
-    mod_route4(nl_sock, iface_index, libc::RTM_NEWROUTE, router)
-        .context("add default route from DHCP")?;
-    let _ = set_mtu(nl_sock, iface_index, mtu as u32);
+struct DhcpInterface {
+    netlink: OwnedFd,
+    index: i32,
+    prefix_len: u8,
+    installed_routes: HashSet<Route4>,
+}
 
-    Ok(lease)
+impl DhcpInterface {
+    fn configure(&mut self, response: &[u8]) -> anyhow::Result<Lease> {
+        let ack = DhcpAck::parse(response)?;
+        let prefix_len = ack.prefix_len().unwrap_or(32);
+        let routes = prepare_routes(&ack.routes()?, ipv4(ack.addr), prefix_len);
+        let mut resolv_conf = String::new();
+
+        for address in ack.option(6).unwrap_or_default().as_chunks::<4>().0 {
+            let _ = writeln!(resolv_conf, "nameserver {}", Ipv4Addr::from(*address));
+        }
+        if !resolv_conf.is_empty()
+            && let Err(e) = fs::write("/etc/resolv.conf", &resolv_conf)
+        {
+            eprintln!("Warning: couldn't write /etc/resolv.conf: {e}");
+        }
+
+        mod_addr4(
+            self.netlink.as_raw_fd(),
+            self.index,
+            libc::RTM_NEWADDR,
+            ack.addr,
+            prefix_len,
+        )
+        .context("add address from DHCP")?;
+        self.prefix_len = prefix_len;
+        self.apply_routing(ack.addr, prefix_len, &routes)?;
+
+        // Keep the MTU within the limits of IPv6 and passt.
+        let mtu = ack
+            .option_bytes(26)
+            .map(u16::from_be_bytes)
+            .unwrap_or(65520)
+            .clamp(1280, 65520);
+        let _ = set_mtu(self.netlink.as_raw_fd(), self.index, u32::from(mtu));
+
+        Ok(Lease::from_ack(&ack))
+    }
+
+    fn apply_renewal(&mut self, ack: &DhcpAck, lease: &Lease) -> anyhow::Result<Lease> {
+        ensure!(
+            ack.addr == lease.addr,
+            "DHCP renewal changed the leased address"
+        );
+        if let Some(advertised) = ack.routes_for_renewal()? {
+            let prefix_len = ack.prefix_len().unwrap_or(self.prefix_len);
+            let routes = prepare_routes(&advertised, ipv4(ack.addr), prefix_len);
+            self.apply_routing(ack.addr, prefix_len, &routes)?;
+        }
+        Ok(Lease::from_ack(ack))
+    }
+
+    fn apply_routing(
+        &mut self,
+        addr: u32,
+        prefix_len: u8,
+        routes: &[Route4],
+    ) -> anyhow::Result<()> {
+        let netlink = self.netlink.as_raw_fd();
+        let index = self.index;
+        let previous_prefix = self.prefix_len;
+        change_prefix(netlink, index, addr, &mut self.prefix_len, prefix_len)?;
+
+        reconcile_routes(
+            &mut self.installed_routes,
+            routes,
+            |cmd, route| mod_route4(netlink, index, cmd, route),
+            || {
+                if let Err(error) =
+                    change_prefix(netlink, index, addr, &mut self.prefix_len, previous_prefix)
+                {
+                    eprintln!("[krun-dhcp] could not restore subnet prefix: {error:#}");
+                }
+            },
+        )
+    }
 }
 
 fn ipv4(addr: u32) -> Ipv4Addr {
@@ -553,32 +897,55 @@ enum Reply {
 /// Send a DHCPREQUEST for the current lease and wait DHCP_RENEW_TIMEOUT for a
 /// reply. Per RFC 2131 section 4.4.5 the request carries the client's address
 /// in 'ciaddr' and, while RENEWING, is unicast to the issuing server.
-fn renew(sock: &OwnedFd, mac: [u8; 16], lease: &Lease, server: Ipv4Addr) -> Reply {
+fn renew(
+    sock: &OwnedFd,
+    interface: &mut DhcpInterface,
+    mac: [u8; 16],
+    lease: &Lease,
+    server: Ipv4Addr,
+) -> Reply {
+    let Ok(xid) = transaction_id().inspect_err(|error| {
+        eprintln!("[krun-dhcp] could not get a transaction ID: {error}");
+    }) else {
+        return Reply::None;
+    };
     let mut pkt = DhcpPacket::zeroed();
     pkt.op = BOOTREQUEST;
     pkt.htype = HTYPE_ETHERNET;
     pkt.hlen = HLEN_ETHERNET;
-    pkt.xid = (unistd::getpid().as_raw() as u32).to_be();
+    pkt.xid = xid;
     pkt.ciaddr = lease.addr;
     pkt.magic = DHCP_MAGIC_COOKIE.to_be();
     pkt.chaddr = mac;
     let mut opts = DhcpOptionsWriter::new(&mut pkt.options);
     opts.push(53, &[DHCP_MSG_REQUEST]);
-    opts.finish();
+    opts.finish_request();
 
     let dest = SockaddrIn::from(SocketAddrV4::new(server, DHCP_SERVER_PORT));
     if socket::sendto(sock.as_raw_fd(), pkt.as_bytes(), &dest, MsgFlags::empty()).is_err() {
         return Reply::None;
     }
 
-    let mut response = [0u8; DHCP_BUFFER_SIZE];
-    let Ok((n, _)) = socket::recvfrom::<SockaddrIn>(sock.as_raw_fd(), &mut response) else {
+    let mut response = vec![0u8; DHCP_BUFFER_SIZE];
+    let Ok((len, _)) = recv_dhcp_reply(
+        sock,
+        &mut response,
+        &pkt,
+        &[DHCP_MSG_ACK, DHCP_MSG_NAK],
+        DHCP_RENEW_TIMEOUT,
+    ) else {
         return Reply::None;
     };
-    match dhcp_msg_type(&response[..n]) {
-        DHCP_MSG_ACK => Lease::parse(&response[..n]).map_or(Reply::None, Reply::Ack),
-        DHCP_MSG_NAK => Reply::Nak,
-        _ => Reply::None,
+    let response = &response[..len];
+    if dhcp_msg_type(response) == DHCP_MSG_NAK {
+        return Reply::Nak;
+    }
+    match DhcpAck::parse(response).and_then(|ack| interface.apply_renewal(&ack, lease)) {
+        Ok(next) => Reply::Ack(next),
+        Err(error) => {
+            eprintln!("[krun-dhcp] could not apply renewed lease: {error:#}");
+            Reply::None
+        }
     }
 }
 
@@ -589,24 +956,27 @@ fn renew(sock: &OwnedFd, mac: [u8; 16], lease: &Lease, server: Ipv4Addr) -> Repl
 /// execs the workload in PID1 mode (a thread would be destroyed by exec; a
 /// separate process is not). Safe to call here because do_dhcp() runs before
 /// any other threads exist.
-fn spawn_renewer(sock: &OwnedFd, mac: [u8; 16], lease: Lease) {
+fn spawn_renewer(sock: &OwnedFd, mut interface: DhcpInterface, mac: [u8; 16], lease: Lease) {
     if let Ok(ForkResult::Child) = unsafe { unistd::fork() } {
-        renew_loop(sock, mac, lease);
+        renew_loop(sock, &mut interface, mac, lease);
         unsafe { libc::_exit(0) };
     }
 }
 
 /// Renew at T1 (unicast) and rebind at T2 (broadcast), per RFC 2131 section
 /// 4.4.5. Gives up on NAK; otherwise keeps rebinding until a server answers.
-fn renew_loop(sock: &OwnedFd, mac: [u8; 16], mut lease: Lease) {
-    let timeout = TimeVal::seconds(DHCP_RENEW_TIMEOUT.as_secs() as i64);
-    let _ = socket::setsockopt(sock, sockopt::ReceiveTimeout, &timeout);
-
+fn renew_loop(sock: &OwnedFd, interface: &mut DhcpInterface, mac: [u8; 16], mut lease: Lease) {
     'renew: loop {
         std::thread::sleep(Duration::from_secs(lease.t1.max(1) as u64));
 
         // RENEWING: unicast to the server that issued the lease.
-        match renew(sock, mac, &lease, Ipv4Addr::from(lease.server_id)) {
+        match renew(
+            sock,
+            interface,
+            mac,
+            &lease,
+            Ipv4Addr::from(lease.server_id),
+        ) {
             Reply::Ack(next) => {
                 lease = next;
                 eprintln!(
@@ -626,7 +996,7 @@ fn renew_loop(sock: &OwnedFd, mac: [u8; 16], mut lease: Lease) {
         // after expiry too: the workload is already running, so the client
         // cannot stop using the address.
         loop {
-            match renew(sock, mac, &lease, Ipv4Addr::BROADCAST) {
+            match renew(sock, interface, mac, &lease, Ipv4Addr::BROADCAST) {
                 Reply::Ack(next) => {
                     lease = next;
                     eprintln!(
@@ -660,12 +1030,12 @@ fn renew_loop(sock: &OwnedFd, mac: [u8; 16], mut lease: Lease) {
 ///     - If no response: returns success (VM may be IPv6-only)
 /// 4. Parses the ACK and configures:
 ///     - IPv4 address with appropriate prefix length
-///     - Default gateway route
+///     - Classless static routes or a default gateway
 ///     - DNS servers (overwriting /etc/resolv.conf)
 ///     - Interface MTU
 ///
 /// When `renew` is set, a worker is also forked to keep the lease renewed
-/// (RFC 2131 section 4.4.5) so the server keeps listing the VM as a client.
+/// (RFC 2131 section 4.4.5) and apply route changes from renewed leases.
 pub fn do_dhcp(iface: &str, renew: bool) -> anyhow::Result<()> {
     let iface_index =
         if_::if_nametoindex(iface).with_context(|| format!("if_nametoindex({iface})"))?;
@@ -687,6 +1057,12 @@ pub fn do_dhcp(iface: &str, renew: bool) -> anyhow::Result<()> {
         )
     })
     .context("bind(netlink)")?;
+    let mut interface = DhcpInterface {
+        netlink: nl_sock,
+        index: iface_index as i32,
+        prefix_len: 32,
+        installed_routes: HashSet::new(),
+    };
 
     // Send Request (DHCPDISCOVER)
     let sock = socket::socket(
@@ -710,7 +1086,7 @@ pub fn do_dhcp(iface: &str, renew: bool) -> anyhow::Result<()> {
     pkt.op = BOOTREQUEST;
     pkt.htype = HTYPE_ETHERNET;
     pkt.hlen = HLEN_ETHERNET;
-    pkt.xid = (unistd::getpid().as_raw() as u32).to_be();
+    pkt.xid = transaction_id().context("get DHCP transaction ID")?;
     pkt.flags = DHCP_FLAG_BROADCAST.to_be();
     pkt.magic = DHCP_MAGIC_COOKIE.to_be();
 
@@ -742,26 +1118,26 @@ pub fn do_dhcp(iface: &str, renew: bool) -> anyhow::Result<()> {
     let mut opts = DhcpOptionsWriter::new(&mut pkt.options);
     opts.push(53, &[1]); // Discover
     opts.push(80, &[]); // Rapid Commit
-    opts.finish();
+    opts.finish_request();
 
     let dest = SockaddrIn::from(SocketAddrV4::new(Ipv4Addr::BROADCAST, DHCP_SERVER_PORT));
 
     let interval = jitter(DHCP_RETRY_INTERVAL);
-    socket::setsockopt(
-        &sock,
-        sockopt::ReceiveTimeout,
-        &TimeVal::microseconds(interval.as_micros() as i64),
-    )
-    .context("setsockopt(SO_RCVTIMEO)")?;
-
     let pkt_bytes = pkt.as_bytes();
-    let mut response = [0u8; DHCP_BUFFER_SIZE];
+    let mut response = vec![0u8; DHCP_BUFFER_SIZE];
     let deadline = Instant::now() + DHCP_RETRY_WINDOW;
     let (recv_len, from) = loop {
         socket::sendto(sock.as_raw_fd(), pkt_bytes, &dest, MsgFlags::empty())
             .context("sendto(DISCOVER)")?;
 
-        match socket::recvfrom::<SockaddrIn>(sock.as_raw_fd(), &mut response) {
+        let timeout = interval.min(deadline.saturating_duration_since(Instant::now()));
+        match recv_dhcp_reply(
+            &sock,
+            &mut response,
+            &pkt,
+            &[DHCP_MSG_OFFER, DHCP_MSG_ACK],
+            timeout,
+        ) {
             Ok(r) => break r,
             Err(Errno::EAGAIN) => {
                 if !renew || Instant::now() >= deadline {
@@ -772,63 +1148,45 @@ pub fn do_dhcp(iface: &str, renew: bool) -> anyhow::Result<()> {
         }
     };
 
-    let msg_type = dhcp_msg_type(&response[..recv_len]);
-
-    let lease = match msg_type {
-        // Rapid Commit - server sent ACK directly
-        DHCP_MSG_ACK => handle_dhcp_ack(
-            nl_sock.as_raw_fd(),
-            iface_index as i32,
-            &response[..recv_len],
-        )?,
+    let lease = if dhcp_msg_type(&response[..recv_len]) == DHCP_MSG_ACK {
+        interface.configure(&response[..recv_len])?
+    } else {
         // DHCPOFFER - complete the 4-way handshake by sending DHCPREQUEST and waiting for DHCPACK.
         // Servers without Rapid Commit (e.g. gvproxy) require this.
-        DHCP_MSG_OFFER => {
-            let offered_addr = u32::from_ne_bytes(response[16..20].try_into().unwrap());
-            let server_addr = from.map(|a| a.ip().octets()).unwrap_or([0; 4]);
+        let offered_addr = u32::from_ne_bytes(response[16..20].try_into().unwrap());
+        let server_addr = from.map(|a| a.ip().octets()).unwrap_or([0; 4]);
 
-            pkt.options = [0; DHCP_OPTIONS_SIZE];
-            let mut opts = DhcpOptionsWriter::new(&mut pkt.options);
-            opts.push(53, &[3]); // Request
-            opts.push(50, &offered_addr.to_ne_bytes()); // Requested IP
-            opts.push(54, &server_addr); // Server ID
-            opts.finish();
+        pkt.options = [0; DHCP_OPTIONS_SIZE];
+        let mut opts = DhcpOptionsWriter::new(&mut pkt.options);
+        opts.push(53, &[DHCP_MSG_REQUEST]);
+        opts.push(50, &offered_addr.to_ne_bytes()); // Requested IP
+        opts.push(54, &server_addr); // Server ID
+        opts.finish_request();
 
-            let pkt_bytes = pkt.as_bytes();
-            let deadline = Instant::now() + DHCP_RETRY_WINDOW;
-            let (recv_len2, _) = loop {
-                socket::sendto(sock.as_raw_fd(), pkt_bytes, &dest, MsgFlags::empty())
-                    .context("sendto(REQUEST)")?;
+        let pkt_bytes = pkt.as_bytes();
+        let deadline = Instant::now() + DHCP_RETRY_WINDOW;
+        let (recv_len2, _) = loop {
+            socket::sendto(sock.as_raw_fd(), pkt_bytes, &dest, MsgFlags::empty())
+                .context("sendto(REQUEST)")?;
 
-                match socket::recvfrom::<SockaddrIn>(sock.as_raw_fd(), &mut response) {
-                    Ok(r) => {
-                        // Retransmitted DISCOVERs can leave duplicate OFFERs in
-                        // the socket buffer; only an ACK completes the handshake.
-                        if dhcp_msg_type(&response[..r.0]) == DHCP_MSG_ACK {
-                            break r;
-                        }
+            let timeout = interval.min(deadline.saturating_duration_since(Instant::now()));
+            match recv_dhcp_reply(&sock, &mut response, &pkt, &[DHCP_MSG_ACK], timeout) {
+                Ok(r) => break r,
+                Err(Errno::EAGAIN) => {
+                    if !renew || Instant::now() >= deadline {
+                        bail!("no DHCPACK received");
                     }
-                    Err(Errno::EAGAIN) => {
-                        if !renew || Instant::now() >= deadline {
-                            bail!("no DHCPACK received");
-                        }
-                    }
-                    Err(e) => bail!("recvfrom(DHCPACK): {e}"),
                 }
-            };
-            handle_dhcp_ack(
-                nl_sock.as_raw_fd(),
-                iface_index as i32,
-                &response[..recv_len2],
-            )?
-        }
-        _ => bail!("unexpected DHCP message type {msg_type}"),
+                Err(e) => bail!("recvfrom(DHCPACK): {e}"),
+            }
+        };
+        interface.configure(&response[..recv_len2])?
     };
 
     // Only keep the lease alive when the caller asks for it; a zero or
     // infinite lease has nothing to renew.
     if renew && lease.lease_secs > 0 && lease.lease_secs != u32::MAX {
-        spawn_renewer(&sock, pkt.chaddr, lease);
+        spawn_renewer(&sock, interface, pkt.chaddr, lease);
     }
 
     Ok(())
@@ -837,11 +1195,10 @@ pub fn do_dhcp(iface: &str, renew: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
-    fn ack(addr: [u8; 4], opts: &[(u8, &[u8])]) -> Vec<u8> {
-        let mut buf = vec![0u8; DHCP_OPTIONS_OFFSET - 4];
-        buf[16..20].copy_from_slice(&addr);
-        buf.extend_from_slice(&DHCP_MAGIC_COOKIE.to_be_bytes());
+    fn option_field(opts: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut buf = Vec::new();
         for (code, data) in opts {
             buf.push(*code);
             buf.push(data.len() as u8);
@@ -851,13 +1208,438 @@ mod tests {
         buf
     }
 
+    fn ack(addr: [u8; 4], opts: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut buf = vec![0u8; DHCP_OPTIONS_OFFSET - 4];
+        buf[16..20].copy_from_slice(&addr);
+        buf.extend_from_slice(&DHCP_MAGIC_COOKIE.to_be_bytes());
+        buf.extend(option_field(opts));
+        buf
+    }
+
+    #[test]
+    fn replies_must_match_the_request_transaction_and_client() {
+        let mut request = DhcpPacket::zeroed();
+        request.xid = 0x0102_0304u32.to_be();
+        request.chaddr[..6].copy_from_slice(&[2, 3, 4, 5, 6, 7]);
+
+        let mut response = ack([192, 0, 2, 17], &[(53, &[DHCP_MSG_ACK])]);
+        response[..3].copy_from_slice(&[BOOTREPLY, HTYPE_ETHERNET, HLEN_ETHERNET]);
+        response[4..8].copy_from_slice(&request.xid.to_ne_bytes());
+        response[28..34].copy_from_slice(&request.chaddr[..6]);
+
+        assert!(matches_reply(&response, &request));
+        assert!(!matches_reply(&response[..DHCP_OPTIONS_OFFSET], &request));
+        response[4] ^= 1;
+        assert!(!matches_reply(&response, &request));
+        response[4] ^= 1;
+        response[28] ^= 1;
+        assert!(!matches_reply(&response, &request));
+    }
+
+    #[test]
+    fn classless_routes_span_overloaded_fields_and_override_router() {
+        let addr = [192, 0, 2, 17];
+        let mut response = ack(
+            addr,
+            &[
+                (DHCP_CLASSLESS_ROUTES, &[0, 192]),
+                (DHCP_OPTION_OVERLOAD, &[3]),
+                (3, &[192, 0, 2, 254]),
+            ],
+        );
+        let file = option_field(&[(DHCP_CLASSLESS_ROUTES, &[0, 2])]);
+        response[DHCP_FILE_FIELD][..file.len()].copy_from_slice(&file);
+        let sname = option_field(&[(
+            DHCP_CLASSLESS_ROUTES,
+            &[
+                1, // End of the default route
+                32, 192, 0, 2, 1, 0, 0, 0, 0, // Gateway link route
+                32, 192, 0, 2, 1, 0, 0, 0, 0, // Duplicate link route
+                25, 198, 51, 100, 193, 192, 0, 2, 1, // Non-byte-aligned prefix
+            ],
+        )]);
+        response[DHCP_SNAME_FIELD][..sname.len()].copy_from_slice(&sname);
+        let routes = DhcpAck::parse(&response).unwrap().routes().unwrap();
+        let gateway = Ipv4Addr::new(192, 0, 2, 1);
+        assert_eq!(
+            prepare_routes(&routes, Ipv4Addr::from(addr), 32),
+            [
+                Route4 {
+                    destination: gateway,
+                    prefix_len: 32,
+                    gateway: None,
+                },
+                Route4 {
+                    destination: Ipv4Addr::UNSPECIFIED,
+                    prefix_len: 0,
+                    gateway: Some(gateway),
+                },
+                Route4 {
+                    destination: Ipv4Addr::new(198, 51, 100, 128),
+                    prefix_len: 25,
+                    gateway: Some(gateway),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn classless_default_route_in_overloaded_file() {
+        let mut response = ack([192, 0, 2, 17], &[(DHCP_OPTION_OVERLOAD, &[1])]);
+        let file = option_field(&[(DHCP_CLASSLESS_ROUTES, &[0, 192, 0, 2, 1])]);
+        response[DHCP_FILE_FIELD][..file.len()].copy_from_slice(&file);
+
+        assert_eq!(
+            DhcpAck::parse(&response).unwrap().routes().unwrap(),
+            [Route4 {
+                destination: Ipv4Addr::UNSPECIFIED,
+                prefix_len: 0,
+                gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            }]
+        );
+    }
+
+    #[test]
+    fn off_subnet_gateway_gets_one_link_route() {
+        let gateway = Ipv4Addr::new(198, 51, 100, 1);
+        let default_route = Route4 {
+            destination: Ipv4Addr::UNSPECIFIED,
+            prefix_len: 0,
+            gateway: Some(gateway),
+        };
+        let network_route = Route4 {
+            destination: Ipv4Addr::new(203, 0, 113, 0),
+            prefix_len: 24,
+            gateway: Some(gateway),
+        };
+        assert_eq!(
+            prepare_routes(
+                &[default_route, network_route],
+                Ipv4Addr::new(192, 0, 2, 17),
+                32,
+            ),
+            [
+                Route4 {
+                    destination: gateway,
+                    prefix_len: 32,
+                    gateway: None,
+                },
+                default_route,
+                network_route,
+            ]
+        );
+    }
+
+    #[test]
+    fn gateway_gets_link_route_without_a_connected_prefix() {
+        let addr = [192, 0, 2, 17];
+        let gateway = Ipv4Addr::new(198, 51, 100, 1);
+        for (mask, prefix_len) in [(None, 32), (Some([0; 4]), 0)] {
+            let routes = [0, 198, 51, 100, 1];
+            let mut options = vec![(DHCP_CLASSLESS_ROUTES, routes.as_slice())];
+            if let Some(mask) = &mask {
+                options.push((1, mask));
+            }
+            let response = ack(addr, &options);
+            let ack = DhcpAck::parse(&response).unwrap();
+            assert_eq!(ack.prefix_len(), mask.map(|_| prefix_len));
+            assert_eq!(
+                prepare_routes(
+                    &ack.routes().unwrap(),
+                    ipv4(ack.addr),
+                    ack.prefix_len().unwrap_or(32),
+                ),
+                [
+                    Route4 {
+                        destination: gateway,
+                        prefix_len: 32,
+                        gateway: None,
+                    },
+                    Route4 {
+                        destination: Ipv4Addr::UNSPECIFIED,
+                        prefix_len: 0,
+                        gateway: Some(gateway),
+                    },
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn reconcile_routes_updates_owned_routes_and_preserves_existing_routes() {
+        let old_gateway = Ipv4Addr::new(198, 51, 100, 1);
+        let new_gateway = Ipv4Addr::new(198, 51, 100, 2);
+        let old_link = Route4 {
+            destination: old_gateway,
+            prefix_len: 32,
+            gateway: None,
+        };
+        let old_default = Route4 {
+            destination: Ipv4Addr::UNSPECIFIED,
+            prefix_len: 0,
+            gateway: Some(old_gateway),
+        };
+        let existing_link = Route4 {
+            destination: new_gateway,
+            ..old_link
+        };
+        let new_default = Route4 {
+            gateway: Some(new_gateway),
+            ..old_default
+        };
+
+        let mut installed = HashSet::from([old_link, old_default]);
+        let mut changes = Vec::new();
+        reconcile_routes(
+            &mut installed,
+            &[existing_link, new_default],
+            |cmd, route| {
+                changes.push((cmd, *route));
+                if *route == existing_link {
+                    return Err(Errno::EEXIST).context("mod_route4");
+                }
+                Ok(())
+            },
+            || panic!("unexpected route rollback"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            changes,
+            [
+                (libc::RTM_NEWROUTE, existing_link),
+                (libc::RTM_NEWROUTE, new_default),
+                (libc::RTM_DELROUTE, old_default),
+                (libc::RTM_DELROUTE, old_link),
+            ]
+        );
+        assert_eq!(installed, HashSet::from([new_default]));
+    }
+
+    #[test]
+    fn reconcile_routes_rolls_back_additions_after_a_failure() {
+        let link = Route4 {
+            destination: Ipv4Addr::new(198, 51, 100, 1),
+            prefix_len: 32,
+            gateway: None,
+        };
+        let default = Route4 {
+            destination: Ipv4Addr::UNSPECIFIED,
+            prefix_len: 0,
+            gateway: Some(link.destination),
+        };
+        let mut installed = HashSet::new();
+        let mut changes = Vec::new();
+        let error = reconcile_routes(
+            &mut installed,
+            &[link, default],
+            |cmd, route| {
+                changes.push((cmd, *route));
+                if *route == default {
+                    return Err(Errno::ENETUNREACH).context("mod_route4");
+                }
+                Ok(())
+            },
+            || {},
+        )
+        .unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&Errno::ENETUNREACH));
+        assert!(installed.is_empty());
+        assert_eq!(
+            changes,
+            [
+                (libc::RTM_NEWROUTE, link),
+                (libc::RTM_NEWROUTE, default),
+                (libc::RTM_DELROUTE, link),
+            ]
+        );
+    }
+
+    #[test]
+    fn reconcile_routes_restores_removed_routes_after_a_failure() {
+        let old_link = Route4 {
+            destination: Ipv4Addr::new(198, 51, 100, 1),
+            prefix_len: 32,
+            gateway: None,
+        };
+        let old_default = Route4 {
+            destination: Ipv4Addr::UNSPECIFIED,
+            prefix_len: 0,
+            gateway: Some(old_link.destination),
+        };
+        let new_default = Route4 {
+            gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            ..old_default
+        };
+        let mut installed = HashSet::from([old_default, old_link]);
+        let prefix_restored = Cell::new(false);
+        let mut changes = Vec::new();
+
+        let error = reconcile_routes(
+            &mut installed,
+            &[new_default],
+            |cmd, route| {
+                changes.push((cmd, *route));
+                if (cmd, *route) == (libc::RTM_DELROUTE, old_link) {
+                    return Err(Errno::EPERM).context("mod_route4");
+                }
+                if (cmd, *route) == (libc::RTM_NEWROUTE, old_default) {
+                    assert!(prefix_restored.get());
+                }
+                Ok(())
+            },
+            || prefix_restored.set(true),
+        )
+        .unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&Errno::EPERM));
+        assert_eq!(installed, HashSet::from([old_default, old_link]));
+        assert_eq!(
+            changes,
+            [
+                (libc::RTM_NEWROUTE, new_default),
+                (libc::RTM_DELROUTE, old_default),
+                (libc::RTM_DELROUTE, old_link),
+                (libc::RTM_NEWROUTE, old_default),
+                (libc::RTM_DELROUTE, new_default),
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_classless_routes_from_a_large_ack() {
+        let bytes = (1..=40)
+            .flat_map(|host| [32, 203, 0, 113, host, 0, 0, 0, 0])
+            .chain([0, 192, 0, 2, 1])
+            .collect::<Vec<_>>();
+        let options = bytes
+            .chunks(255)
+            .map(|chunk| (DHCP_CLASSLESS_ROUTES, chunk))
+            .collect::<Vec<_>>();
+        let response = ack([192, 0, 2, 17], &options);
+        assert!((577..=DHCP_BUFFER_SIZE).contains(&response.len()));
+        let routes = DhcpAck::parse(&response).unwrap().routes().unwrap();
+        assert_eq!(routes.len(), 41);
+        assert_eq!(
+            routes[40],
+            Route4 {
+                destination: Ipv4Addr::UNSPECIFIED,
+                prefix_len: 0,
+                gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            }
+        );
+    }
+
+    #[test]
+    fn client_messages_request_routes_and_advertise_maximum_size() {
+        let mut buf = [0; DHCP_OPTIONS_SIZE];
+        DhcpOptionsWriter::new(&mut buf).finish_request();
+        assert_eq!(
+            DhcpOptions::new(&buf)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            [
+                (55, &[1, DHCP_CLASSLESS_ROUTES, 3, 6, 26][..]),
+                (57, &DHCP_MAX_MESSAGE_SIZE.to_be_bytes()[..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn router_option_supplies_default_route_without_classless_routes() {
+        let router = Ipv4Addr::new(192, 0, 2, 1);
+        let response = ack([192, 0, 2, 17], &[(3, &router.octets())]);
+        assert_eq!(
+            DhcpAck::parse(&response).unwrap().routes().unwrap(),
+            [Route4 {
+                destination: Ipv4Addr::UNSPECIFIED,
+                prefix_len: 0,
+                gateway: Some(router),
+            }]
+        );
+    }
+
+    #[test]
+    fn renewal_with_network_settings_can_withdraw_all_routes() {
+        let response = ack(
+            [192, 0, 2, 17],
+            &[(1, &[255, 255, 255, 0]), (26, &1500u16.to_be_bytes())],
+        );
+        let ack = DhcpAck::parse(&response).unwrap();
+        assert_eq!(ack.routes_for_renewal().unwrap(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn lease_only_renewal_leaves_routes_in_place() {
+        let response = ack(
+            [192, 0, 2, 17],
+            &[(51, &1200u32.to_be_bytes()), (54, &[192, 0, 2, 1])],
+        );
+        let ack = DhcpAck::parse(&response).unwrap();
+        assert_eq!(ack.routes_for_renewal().unwrap(), None);
+    }
+
+    #[test]
+    fn malformed_classless_routes_fall_back_to_router_option() {
+        let router = Ipv4Addr::new(192, 0, 2, 1);
+        let fallback = [Route4 {
+            destination: Ipv4Addr::UNSPECIFIED,
+            prefix_len: 0,
+            gateway: Some(router),
+        }];
+        for bytes in [
+            &[][..],
+            &[33][..],
+            &[32, 192, 0][..],
+            &[0, 192, 0, 2][..],
+            &[0, 192, 0, 2, 254, 33][..],
+        ] {
+            let response = ack(
+                [192, 0, 2, 17],
+                &[(DHCP_CLASSLESS_ROUTES, bytes), (3, &router.octets())],
+            );
+            assert_eq!(
+                DhcpAck::parse(&response).unwrap().routes().unwrap(),
+                fallback
+            );
+        }
+
+        let mut response = ack(
+            [192, 0, 2, 17],
+            &[(3, &router.octets()), (DHCP_CLASSLESS_ROUTES, &[0; 5])],
+        );
+        response.truncate(response.len() - 2);
+        assert_eq!(
+            DhcpAck::parse(&response).unwrap().routes().unwrap(),
+            fallback
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_classless_routes_without_router_option() {
+        for (bytes, expected) in [
+            (&[][..], "empty DHCP option 121"),
+            (&[33][..], "invalid DHCP route prefix: 33"),
+            (&[32, 192, 0][..], "truncated DHCP route destination"),
+            (&[0, 192, 0, 2][..], "truncated DHCP route gateway"),
+        ] {
+            let response = ack([192, 0, 2, 17], &[(DHCP_CLASSLESS_ROUTES, bytes)]);
+            let error = DhcpAck::parse(&response).unwrap().routes().unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+
+        let mut response = ack([192, 0, 2, 17], &[(DHCP_CLASSLESS_ROUTES, &[0; 5])]);
+        response.truncate(response.len() - 2);
+        let error = DhcpAck::parse(&response).unwrap().routes().unwrap_err();
+        assert_eq!(error.to_string(), "truncated DHCP option 121");
+    }
+
     #[test]
     fn lease_defaults_to_rfc_timers() {
         let r = ack(
             [192, 168, 1, 5],
             &[(51, &3600u32.to_be_bytes()), (54, &[192, 168, 1, 1])],
         );
-        let lease = Lease::parse(&r).unwrap();
+        let lease = Lease::from_ack(&DhcpAck::parse(&r).unwrap());
         assert_eq!(lease.addr, u32::from_ne_bytes([192, 168, 1, 5]));
         assert_eq!(lease.lease_secs, 3600);
         assert_eq!(lease.server_id, [192, 168, 1, 1]);
@@ -874,14 +1656,14 @@ mod tests {
                 (59, &262u32.to_be_bytes()),
             ],
         );
-        let lease = Lease::parse(&r).unwrap();
+        let lease = Lease::from_ack(&DhcpAck::parse(&r).unwrap());
         assert_eq!((lease.t1, lease.t2), (150, 262));
     }
 
     #[test]
     fn infinite_lease_does_not_overflow() {
         let r = ack([10, 0, 0, 5], &[(51, &u32::MAX.to_be_bytes())]);
-        let lease = Lease::parse(&r).unwrap();
+        let lease = Lease::from_ack(&DhcpAck::parse(&r).unwrap());
         assert_eq!(lease.lease_secs, u32::MAX);
         assert!(lease.t2 >= lease.t1);
     }
@@ -889,18 +1671,24 @@ mod tests {
     #[test]
     fn rejects_unset_yiaddr() {
         let r = ack([0, 0, 0, 0], &[(51, &3600u32.to_be_bytes())]);
-        assert!(Lease::parse(&r).is_err());
+        assert!(DhcpAck::parse(&r).is_err());
     }
 
     #[test]
     fn reads_options_and_message_type() {
+        let lease_secs = 3600u32.to_be_bytes();
         let r = ack(
             [10, 0, 0, 5],
-            &[(53, &[DHCP_MSG_ACK]), (51, &3600u32.to_be_bytes())],
+            &[
+                (53, &[DHCP_MSG_ACK]),
+                (51, &lease_secs[..2]),
+                (51, &lease_secs[2..]),
+            ],
         );
         assert_eq!(dhcp_msg_type(&r), DHCP_MSG_ACK);
-        assert_eq!(dhcp_option_u32(&r, 51), Some(3600));
-        assert_eq!(dhcp_option_u32(&r, 58), None);
+        let reply = DhcpAck::parse(&r).unwrap();
+        assert_eq!(reply.option_bytes(51), Some(lease_secs));
+        assert!(reply.option(58).is_none());
     }
 
     #[test]

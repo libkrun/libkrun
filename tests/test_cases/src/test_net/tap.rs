@@ -12,6 +12,7 @@ use crate::{ShouldRun, TestSetup};
 const DEFAULT_TAP_NAME: &str = "tap0";
 const HOST_IP: [u8; 4] = [10, 0, 0, 1];
 const NETMASK: [u8; 4] = [255, 255, 255, 0];
+const ROUTER_OPTION: &str = "--dhcp-option=3,10.0.0.1";
 
 fn interface_exists(name: &str) -> bool {
     std::path::Path::new(&format!("/sys/class/net/{}", name)).exists()
@@ -148,6 +149,7 @@ fn start_dhcp_server(
     test_setup: &TestSetup,
     lease_secs: Option<u32>,
     log_dhcp: bool,
+    options: &[&str],
 ) -> anyhow::Result<()> {
     let lease_file = test_setup.tmp_dir.join("dnsmasq.leases");
     let range = match lease_secs {
@@ -159,7 +161,7 @@ fn start_dhcp_server(
     cmd.arg("--no-daemon")
         .arg(format!("--interface={tap_name}"))
         .arg(range)
-        .arg("--dhcp-option=3,10.0.0.1") // gateway
+        .args(options)
         .arg("--dhcp-rapid-commit") // init's DHCP client uses Rapid Commit
         .arg("--no-ping") // skip ARP probe delay before assigning
         .arg(format!("--dhcp-leasefile={}", lease_file.display()))
@@ -199,35 +201,43 @@ const RENEW_LEASE_SECS: u32 = 120;
 /// Like `setup_backend`, but with a short lease and DHCP logging so a renewal
 /// can be observed from the host.
 pub(crate) fn setup_renew_backend(test_setup: &TestSetup) -> anyhow::Result<krun::NetDevice> {
-    let tap_name = if let Ok(name) = std::env::var("LIBKRUN_TAP_NAME") {
-        name
-    } else {
-        create_tap(DEFAULT_TAP_NAME)?;
-        configure_host_interface(DEFAULT_TAP_NAME, HOST_IP, NETMASK)
-            .map_err(|e| anyhow::anyhow!("Failed to configure TAP: {}", e))?;
-        start_dhcp_server(DEFAULT_TAP_NAME, test_setup, Some(RENEW_LEASE_SECS), true)?;
-        DEFAULT_TAP_NAME.to_string()
-    };
-
-    let mac: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
-
-    krun::NetDevice::new_tap(
-        "net0",
-        &tap_name,
-        &mac,
-        crate::test_net::COMPAT_NET_FEATURES,
-    )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    setup_dhcp_backend(test_setup, Some(RENEW_LEASE_SECS), true, &[ROUTER_OPTION])
 }
 
 pub(crate) fn setup_backend(test_setup: &TestSetup) -> anyhow::Result<krun::NetDevice> {
+    setup_dhcp_backend(test_setup, None, false, &[ROUTER_OPTION])
+}
+
+pub(crate) fn setup_classless_backend(test_setup: &TestSetup) -> anyhow::Result<krun::NetDevice> {
+    setup_dhcp_backend(
+        test_setup,
+        Some(RENEW_LEASE_SECS),
+        true,
+        &[
+            // With Rapid Commit, DISCOVER gets the initial ACK and REQUEST gets the renewal.
+            "--dhcp-match=set:discover,53,1b",
+            "--dhcp-option-force=option:netmask,255.255.255.255",
+            "--dhcp-option-force=option:router,10.0.0.254",
+            "--dhcp-option-force=option:T1,5",
+            "--dhcp-option=tag:discover,option:classless-static-route,0.0.0.0/0,10.0.0.1,192.0.2.0/24,10.0.0.1",
+            "--dhcp-option=tag:!discover,option:classless-static-route,0.0.0.0/0,10.0.0.1,198.51.100.0/24,10.0.0.1",
+        ],
+    )
+}
+
+fn setup_dhcp_backend(
+    test_setup: &TestSetup,
+    lease_secs: Option<u32>,
+    log_dhcp: bool,
+    options: &[&str],
+) -> anyhow::Result<krun::NetDevice> {
     let tap_name = if let Ok(name) = std::env::var("LIBKRUN_TAP_NAME") {
         name
     } else {
         create_tap(DEFAULT_TAP_NAME)?;
         configure_host_interface(DEFAULT_TAP_NAME, HOST_IP, NETMASK)
             .map_err(|e| anyhow::anyhow!("Failed to configure TAP: {}", e))?;
-        start_dhcp_server(DEFAULT_TAP_NAME, test_setup, None, false)?;
+        start_dhcp_server(DEFAULT_TAP_NAME, test_setup, lease_secs, log_dhcp, options)?;
         DEFAULT_TAP_NAME.to_string()
     };
 

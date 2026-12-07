@@ -27,6 +27,11 @@ mod windows;
 #[cfg(windows)]
 use windows as sys;
 
+#[cfg(unix)]
+const READ_EVENTS: EventSet = EventSet::IN;
+#[cfg(windows)]
+use windows::READ_EVENTS;
+
 // Fields are marked pub(crate) so the OS submodules can access them
 pub struct UnixProxy {
     pub(crate) id: u64,
@@ -269,6 +274,7 @@ impl Proxy for UnixProxy {
         pkt: &VsockPacket,
         _req: TsiConnectReq,
         #[cfg(windows)] _epoll: &Epoll,
+        #[cfg(windows)] _poll_token: u64,
     ) -> ProxyUpdate {
         self.connect_mapped(pkt)
     }
@@ -282,6 +288,9 @@ impl Proxy for UnixProxy {
     }
 
     fn sendmsg(&mut self, pkt: &VsockPacket) -> ProxyUpdate {
+        if self.status == ProxyStatus::Closed {
+            return ProxyUpdate::default();
+        }
         sys::sendmsg(self, pkt)
     }
 
@@ -311,7 +320,7 @@ impl Proxy for UnixProxy {
 
         self.status = ProxyStatus::Connected;
         ProxyUpdate {
-            polling: (!self.rx_starved).then(|| (self.id, self.as_raw_fd(), EventSet::IN)),
+            polling: (!self.rx_starved).then(|| (self.id, self.as_raw_fd(), READ_EVENTS)),
             ..Default::default()
         }
     }
@@ -321,6 +330,9 @@ impl Proxy for UnixProxy {
     }
 
     fn process_op_response(&mut self, pkt: &VsockPacket) -> ProxyUpdate {
+        if self.status == ProxyStatus::Closed {
+            return ProxyUpdate::default();
+        }
         sys::process_op_response(self, pkt)
     }
 
@@ -355,7 +367,19 @@ impl Proxy for UnixProxy {
         sys::release(self)
     }
 
+    fn reset(&mut self) -> ProxyUpdate {
+        let update = self.release();
+        self.status = ProxyStatus::Closed;
+        ProxyUpdate {
+            polling: Some((self.id, self.as_raw_fd(), EventSet::empty())),
+            ..update
+        }
+    }
+
     fn process_event(&mut self, evset: EventSet) -> ProxyUpdate {
+        if self.status == ProxyStatus::Closed {
+            return ProxyUpdate::default();
+        }
         sys::process_event(self, evset)
     }
 
@@ -363,7 +387,7 @@ impl Proxy for UnixProxy {
         let was_starved = self.rx_starved;
         self.rx_starved = false;
         (was_starved && self.status == ProxyStatus::Connected)
-            .then(|| (self.id, self.as_raw_fd(), EventSet::IN))
+            .then(|| (self.id, self.as_raw_fd(), READ_EVENTS))
     }
 }
 
@@ -401,6 +425,7 @@ impl Proxy for UnixAcceptorProxy {
         _: &VsockPacket,
         _: TsiConnectReq,
         #[cfg(windows)] _: &Epoll,
+        #[cfg(windows)] _: u64,
     ) -> ProxyUpdate {
         unreachable!()
     }

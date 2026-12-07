@@ -23,6 +23,7 @@ use super::muxer_rxq::{MuxerRxQ, rx_to_pkt};
 use super::muxer_thread::MuxerThread;
 use super::packet::{TsiGetnameRsp, VsockPacket, address_family};
 use super::proxy::{Proxy, ProxyRemoval, ProxyStatus, ProxyUpdate};
+use super::proxy_map::{ProxyKey, ProxyMap, ProxyTable};
 use super::reaper::ReaperThread;
 #[cfg(target_os = "macos")]
 use super::timesync::TimesyncThread;
@@ -41,8 +42,6 @@ use vm_memory::GuestMemoryMmap;
 
 use crate::virtio::InterruptTransport;
 use std::net::{Ipv4Addr, SocketAddrV4};
-
-pub type ProxyMap = Arc<RwLock<HashMap<u64, Mutex<Box<dyn Proxy>>>>>;
 
 /// A muxer RX queue item.
 #[derive(Debug)]
@@ -184,7 +183,7 @@ pub struct VsockMuxer {
     epoll: Epoll,
     interrupt: Option<InterruptTransport>,
     proxy_map: ProxyMap,
-    reaper_sender: Option<Sender<u64>>,
+    reaper_sender: Option<Sender<ProxyKey>>,
     unix_ipc_port_map: Option<HashMap<u32, (PathBuf, bool)>>,
     tsi_flags: TsiFlags,
     rx_available_evt: EventFd,
@@ -226,7 +225,7 @@ impl VsockMuxer {
             rxq,
             epoll: Epoll::new().unwrap(),
             interrupt: None,
-            proxy_map: Arc::new(RwLock::new(HashMap::new())),
+            proxy_map: Arc::new(RwLock::new(ProxyTable::default())),
             reaper_sender: None,
             unix_ipc_port_map,
             tsi_flags,
@@ -312,17 +311,19 @@ impl VsockMuxer {
         push_packet(self.cid, rx, &self.rxq, queue_mutex, mem);
     }
 
-    pub fn update_polling(&self, id: u64, fd: RawFd, evset: EventSet) {
-        debug!("update_polling id={id} fd={fd:?} evset={evset:?}");
+    fn update_polling(&self, key: ProxyKey, fd: RawFd, evset: EventSet) {
+        debug!("update_polling key={key:?} fd={fd:?} evset={evset:?}");
         #[cfg(unix)]
         {
             let _ = self
                 .epoll
                 .ctl(ControlOperation::Delete, fd, &EpollEvent::default());
             if !evset.is_empty() {
-                let _ = self
-                    .epoll
-                    .ctl(ControlOperation::Add, fd, &EpollEvent::new(evset, id));
+                let _ = self.epoll.ctl(
+                    ControlOperation::Add,
+                    fd,
+                    &EpollEvent::new(evset, key.token),
+                );
             }
         }
         #[cfg(windows)]
@@ -332,9 +333,11 @@ impl VsockMuxer {
                 .epoll
                 .ctl_socket(ControlOperation::Delete, sock, &EpollEvent::default());
             if !evset.is_empty() {
-                let _ =
-                    self.epoll
-                        .ctl_socket(ControlOperation::Add, sock, &EpollEvent::new(evset, id));
+                let _ = self.epoll.ctl_socket(
+                    ControlOperation::Add,
+                    sock,
+                    &EpollEvent::new(evset, key.token),
+                );
             }
         }
     }
@@ -342,28 +345,30 @@ impl VsockMuxer {
     /// Apply a proxy's polling mask while its lock is still held, so the
     /// event thread cannot install a stale interest for the same fd in
     /// between.
-    fn apply_polling_under_lock(&self, update: &mut ProxyUpdate) {
-        if let Some((id, fd, events)) = update.polling.take() {
-            self.update_polling(id, fd, events);
+    fn prepare_proxy_update(
+        &self,
+        key: ProxyKey,
+        mut update: ProxyUpdate,
+    ) -> (ProxyKey, ProxyUpdate) {
+        if let Some((_, fd, events)) = update.polling.take() {
+            self.update_polling(key, fd, events);
         }
+        (key, update)
     }
 
-    fn process_proxy_update(&self, id: u64, update: ProxyUpdate) {
-        if let Some(polling) = update.polling {
-            self.update_polling(polling.0, polling.1, polling.2);
-        }
+    fn process_proxy_update(&self, (key, update): (ProxyKey, ProxyUpdate)) {
         match update.remove_proxy {
             ProxyRemoval::Keep => {}
             ProxyRemoval::Immediate => {
-                info!("immediately removing proxy: {id}");
-                self.proxy_map.write().unwrap().remove(&id);
+                info!("immediately removing proxy: {key:?}");
+                self.proxy_map.write().unwrap().remove(key);
             }
             ProxyRemoval::Deferred => {
-                info!("deferring proxy removal: {id}");
+                info!("deferring proxy removal: {key:?}");
                 if let Some(reaper_sender) = &self.reaper_sender
-                    && reaper_sender.send(id).is_err()
+                    && reaper_sender.send(key).is_err()
                 {
-                    self.proxy_map.write().unwrap().remove(&id);
+                    self.proxy_map.write().unwrap().remove(key);
                 }
             }
         }
@@ -508,7 +513,7 @@ impl VsockMuxer {
         if proxies.contains_key(&id) {
             return Err(-tsi_wire::EADDRINUSE);
         }
-        proxies.insert(id, Mutex::new(proxy));
+        proxies.insert(id, proxy);
         Ok(())
     }
 
@@ -546,23 +551,24 @@ impl VsockMuxer {
                 self.control_error(pkt, -libc::EACCES);
                 return;
             }
-            let update = self.proxy_map.read().unwrap().get(&id).map(|proxy| {
-                let mut proxy = proxy.lock().unwrap();
+            let update = self.proxy_map.read().unwrap().get(&id).map(|entry| {
+                let mut proxy = entry.lock().unwrap();
                 let (_, family) = proxy.tsi_socket().ok_or(-tsi_wire::EINVAL)?;
                 if address_family(&req.addr) != Some(family) {
                     return Err(-tsi_wire::EAFNOSUPPORT);
                 }
-                let mut update = proxy.connect(
+                let update = proxy.connect(
                     pkt,
                     req,
                     #[cfg(windows)]
                     &self.epoll,
+                    #[cfg(windows)]
+                    entry.key.token,
                 );
-                self.apply_polling_under_lock(&mut update);
-                Ok(update)
+                Ok(self.prepare_proxy_update(entry.key, update))
             });
             match update.unwrap_or(Err(-tsi_wire::ECONNREFUSED)) {
-                Ok(update) => self.process_proxy_update(id, update),
+                Ok(update) => self.process_proxy_update(update),
                 Err(result) => self.control_error(pkt, result),
             }
         } else {
@@ -581,14 +587,18 @@ impl VsockMuxer {
         let id = ((port as u64) << 32) | defs::TSI_PROXY_PORT as u64;
         let update = {
             let proxies = self.proxy_map.read().unwrap();
-            let Some(proxy) = proxies.get(&id) else {
+            let Some(entry) = proxies.get(&id) else {
                 self.control_error(pkt, -tsi_wire::EINVAL);
                 return;
             };
-            proxy.lock().unwrap().disconnect(pkt)
+            entry
+                .lock()
+                .unwrap()
+                .disconnect(pkt)
+                .map(|update| self.prepare_proxy_update(entry.key, update))
         };
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         } else {
             self.control_error(pkt, -tsi_wire::EOPNOTSUPP);
         }
@@ -602,11 +612,11 @@ impl VsockMuxer {
         let id = ((req.peer_port as u64) << 32) | defs::TSI_PROXY_PORT as u64;
         let result = {
             let proxies = self.proxy_map.read().unwrap();
-            let Some(proxy) = proxies.get(&id) else {
+            let Some(entry) = proxies.get(&id) else {
                 self.control_error(pkt, -tsi_wire::EINVAL);
                 return;
             };
-            let mut proxy = proxy.lock().unwrap();
+            let mut proxy = entry.lock().unwrap();
             let Some((defs::SOCK_DGRAM, family)) = proxy.tsi_socket() else {
                 self.control_error(pkt, -tsi_wire::EOPNOTSUPP);
                 return;
@@ -615,11 +625,13 @@ impl VsockMuxer {
                 self.control_error(pkt, -tsi_wire::EAFNOSUPPORT);
                 return;
             }
-            proxy.bind_datagram(req, &self.host_port_map)
+            proxy
+                .bind_datagram(req, &self.host_port_map)
+                .map(|result| result.map(|update| self.prepare_proxy_update(entry.key, update)))
         };
         let error = match result {
             Some(Ok(update)) => {
-                self.process_proxy_update(id, update);
+                self.process_proxy_update(update);
                 0
             }
             Some(Err(error)) => error,
@@ -744,15 +756,14 @@ impl VsockMuxer {
         let (update, result) = {
             let proxies = self.proxy_map.read().unwrap();
             match proxies.get(&id) {
-                Some(proxy) => {
-                    let mut proxy = proxy.lock().unwrap();
+                Some(entry) => {
+                    let mut proxy = entry.lock().unwrap();
                     match proxy.tsi_socket() {
                         Some((defs::SOCK_STREAM, family))
                             if address_family(&req.addr) == Some(family) =>
                         {
-                            let mut update = proxy.listen(pkt, req, &self.host_port_map);
-                            self.apply_polling_under_lock(&mut update);
-                            (Some(update), 0)
+                            let update = proxy.listen(pkt, req, &self.host_port_map);
+                            (Some(self.prepare_proxy_update(entry.key, update)), 0)
                         }
                         Some((defs::SOCK_STREAM, _)) => (None, -tsi_wire::EAFNOSUPPORT),
                         _ => (None, -tsi_wire::EOPNOTSUPP),
@@ -762,7 +773,7 @@ impl VsockMuxer {
             }
         };
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         } else {
             self.push_packet(MuxerRx::ListenResponse {
                 request_id: pkt.control_request_id(),
@@ -787,8 +798,8 @@ impl VsockMuxer {
         let update = {
             let proxies = self.proxy_map.read().unwrap();
             match proxies.get(&id).filter(|_| !self.is_host_listener_id(id)) {
-                Some(proxy) => {
-                    let mut proxy = proxy.lock().unwrap();
+                Some(entry) => {
+                    let mut proxy = entry.lock().unwrap();
                     if !matches!(proxy.tsi_socket(), Some((defs::SOCK_STREAM, _)))
                         || !matches!(
                             proxy.status(),
@@ -798,9 +809,8 @@ impl VsockMuxer {
                         self.control_error(pkt, -tsi_wire::EOPNOTSUPP);
                         None
                     } else {
-                        let mut update = proxy.accept(req);
-                        self.apply_polling_under_lock(&mut update);
-                        Some(update)
+                        let update = proxy.accept(req);
+                        Some(self.prepare_proxy_update(entry.key, update))
                     }
                 }
                 None => {
@@ -815,7 +825,7 @@ impl VsockMuxer {
             }
         };
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         }
     }
 
@@ -833,17 +843,16 @@ impl VsockMuxer {
                 .unwrap()
                 .get(&id)
                 .filter(|_| !self.is_host_listener_id(id))
-                .and_then(|proxy| {
-                    let mut proxy = proxy.lock().unwrap();
+                .and_then(|entry| {
+                    let mut proxy = entry.lock().unwrap();
                     proxy.is_tsi().then(|| {
-                        let mut update = proxy.release();
-                        self.apply_polling_under_lock(&mut update);
-                        update
+                        let update = proxy.release();
+                        self.prepare_proxy_update(entry.key, update)
                     })
                 });
 
             if let Some(update) = update {
-                self.process_proxy_update(id, update);
+                self.process_proxy_update(update);
             }
         }
         debug!(
@@ -869,10 +878,10 @@ impl VsockMuxer {
         let id = ((pkt.src_port() as u64) << 32) | defs::TSI_PROXY_PORT as u64;
         let update = {
             let proxies = self.proxy_map.read().unwrap();
-            let Some(proxy) = proxies.get(&id).filter(|_| !self.is_host_listener_id(id)) else {
+            let Some(entry) = proxies.get(&id).filter(|_| !self.is_host_listener_id(id)) else {
                 return;
             };
-            let mut proxy = proxy.lock().unwrap();
+            let mut proxy = entry.lock().unwrap();
             let Some((defs::SOCK_DGRAM, family)) = proxy.tsi_socket() else {
                 return;
             };
@@ -884,9 +893,10 @@ impl VsockMuxer {
                 proxy.record_datagram_error(tsi_wire::EACCES);
                 return;
             }
-            proxy.send_datagram(datagram)
+            let update = proxy.send_datagram(datagram);
+            self.prepare_proxy_update(entry.key, update)
         };
-        self.process_proxy_update(id, update);
+        self.process_proxy_update(update);
     }
 
     fn process_capabilities(&self, pkt: &VsockPacket) {
@@ -1023,13 +1033,19 @@ impl VsockMuxer {
         let update = {
             let mut proxy_map = self.proxy_map.write().unwrap();
 
-            if let Some(proxy) = proxy_map.get(&id) {
-                let mut proxy = proxy.lock().unwrap();
-                let mut update = proxy.confirm_connect(pkt);
-                if let Some(update) = &mut update {
-                    self.apply_polling_under_lock(update);
-                }
-                update
+            let closed = proxy_map.get(&id).and_then(|entry| {
+                let proxy = entry.lock().unwrap();
+                (proxy.status() == ProxyStatus::Closed && !proxy.is_tsi()).then_some(entry.key)
+            });
+            if let Some(key) = closed {
+                proxy_map.remove(key);
+            }
+
+            if let Some(entry) = proxy_map.get(&id) {
+                let mut proxy = entry.lock().unwrap();
+                proxy
+                    .confirm_connect(pkt)
+                    .map(|update| self.prepare_proxy_update(entry.key, update))
             } else if let Some(ipc_map) = &mut self.unix_ipc_port_map
                 && let Some((path, listen)) = ipc_map.get(&pkt.dst_port())
             {
@@ -1054,6 +1070,12 @@ impl VsockMuxer {
                     push_packet(self.cid, rx, &self.rxq, queue, mem);
                     return;
                 }
+
+                // The new response can reach the guest before a reset queued for the previous stream.
+                self.rxq
+                    .lock()
+                    .unwrap()
+                    .discard_stream_packets(pkt.dst_port(), pkt.src_port());
                 let rxq = self.rxq.clone();
 
                 let mut unix = match UnixProxy::new(
@@ -1078,7 +1100,7 @@ impl VsockMuxer {
                         return;
                     }
                 };
-                let mut update = unix.connect_mapped(pkt);
+                let update = unix.connect_mapped(pkt);
                 if !matches!(
                     unix.status(),
                     ProxyStatus::Connected | ProxyStatus::Connecting
@@ -1094,9 +1116,8 @@ impl VsockMuxer {
                     });
                     return;
                 }
-                proxy_map.insert(id, Mutex::new(Box::new(unix)));
-                self.apply_polling_under_lock(&mut update);
-                Some(update)
+                let key = proxy_map.insert(id, Box::new(unix));
+                Some(self.prepare_proxy_update(key, update))
             } else {
                 debug!(
                     "no unix socket mapped for port {}, sending rst",
@@ -1110,83 +1131,73 @@ impl VsockMuxer {
             }
         };
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         }
     }
 
     fn process_op_response(&self, pkt: &VsockPacket) {
         debug!("OP_RESPONSE");
         let id: u64 = ((pkt.src_port() as u64) << 32) | (pkt.dst_port() as u64);
-        let update = self.proxy_map.read().unwrap().get(&id).map(|proxy| {
-            let mut proxy = proxy.lock().unwrap();
-            let mut update = proxy.process_op_response(pkt);
-            self.apply_polling_under_lock(&mut update);
-            update
+        let update = self.proxy_map.read().unwrap().get(&id).map(|entry| {
+            let mut proxy = entry.lock().unwrap();
+            let update = proxy.process_op_response(pkt);
+            self.prepare_proxy_update(entry.key, update)
         });
-        update
-            .as_ref()
-            .and_then(|u| u.push_accept)
-            .and_then(|(_id, parent_id)| {
-                self.proxy_map
-                    .read()
-                    .unwrap()
-                    .get(&parent_id)
-                    .map(|proxy| proxy.lock().unwrap().enqueue_accept())
-            });
-
-        if let Some(update) = update {
-            self.process_proxy_update(id, update);
+        if let Some((key, update)) = update {
+            if let Some(parent) = update.push_accept
+                && let Some(listener) = self.proxy_map.read().unwrap().get_instance(parent)
+            {
+                listener.lock().unwrap().enqueue_accept();
+            }
+            self.process_proxy_update((key, update));
         }
     }
 
     fn process_op_shutdown(&self, pkt: &VsockPacket) {
         debug!("OP_SHUTDOWN");
         let id: u64 = ((pkt.src_port() as u64) << 32) | (pkt.dst_port() as u64);
-        let update = self.proxy_map.read().unwrap().get(&id).map(|proxy| {
-            let mut proxy = proxy.lock().unwrap();
-            let mut update = proxy.shutdown(pkt);
-            self.apply_polling_under_lock(&mut update);
-            update
+        let update = self.proxy_map.read().unwrap().get(&id).map(|entry| {
+            let mut proxy = entry.lock().unwrap();
+            let update = proxy.shutdown(pkt);
+            self.prepare_proxy_update(entry.key, update)
         });
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         }
     }
 
     fn process_op_credit_update(&self, pkt: &VsockPacket) {
         debug!("OP_CREDIT_UPDATE");
         let id: u64 = ((pkt.src_port() as u64) << 32) | (pkt.dst_port() as u64);
-        let update = self.proxy_map.read().unwrap().get(&id).map(|proxy| {
-            let mut proxy = proxy.lock().unwrap();
-            let mut update = proxy.update_peer_credit(pkt);
+        let update = self.proxy_map.read().unwrap().get(&id).map(|entry| {
+            let mut proxy = entry.lock().unwrap();
+            let update = proxy.update_peer_credit(pkt);
             // Apply the polling change under the proxy lock so a later event on
             // the same connection cannot rearm it after we stopped polling.
-            self.apply_polling_under_lock(&mut update);
-            update
+            self.prepare_proxy_update(entry.key, update)
         });
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         }
     }
 
     fn process_stream_rw(&self, pkt: &VsockPacket) {
         debug!("OP_RW");
         let id: u64 = ((pkt.src_port() as u64) << 32) | (pkt.dst_port() as u64);
-        let update = self.proxy_map.read().unwrap().get(&id).map(|proxy_lock| {
+        let update = self.proxy_map.read().unwrap().get(&id).map(|entry| {
             debug!(
                 "allowing OP_RW: src={} dst={}",
                 pkt.src_port(),
                 pkt.dst_port()
             );
-            let mut proxy = proxy_lock.lock().unwrap();
-            let mut update = proxy.sendmsg(pkt);
+            let mut proxy = entry.lock().unwrap();
+            let update = proxy.sendmsg(pkt);
             // Apply the polling mask under the proxy lock so the event
             // thread cannot rearm a stale interest in between.
-            self.apply_polling_under_lock(&mut update);
-            update
+            self.prepare_proxy_update(entry.key, update)
         });
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         } else {
             debug!("invalid OP_RW for {}, sending reset", pkt.src_port());
             let mem = match self.mem.as_ref() {
@@ -1216,25 +1227,23 @@ impl VsockMuxer {
     fn process_stream_rst(&self, pkt: &VsockPacket) {
         debug!("OP_RST");
         let id: u64 = ((pkt.src_port() as u64) << 32) | (pkt.dst_port() as u64);
-        let update = if let Some(proxy_lock) = self.proxy_map.read().unwrap().get(&id) {
+        let update = if let Some(entry) = self.proxy_map.read().unwrap().get(&id) {
             debug!(
                 "allowing OP_RST: id={} src={} dst={}",
                 id,
                 pkt.src_port(),
                 pkt.dst_port()
             );
-            let mut proxy = proxy_lock.lock().unwrap();
-            let mut update = proxy.reset();
-            self.apply_polling_under_lock(&mut update);
-            drop(proxy);
-            Some(update)
+            let mut proxy = entry.lock().unwrap();
+            let update = proxy.reset();
+            Some(self.prepare_proxy_update(entry.key, update))
         } else {
             debug!("invalid OP_RST for {}", pkt.src_port());
             None
         };
 
         if let Some(update) = update {
-            self.process_proxy_update(id, update);
+            self.process_proxy_update(update);
         }
     }
 
@@ -1321,6 +1330,467 @@ fn same_file(a: &Path, b: &Path) -> bool {
         match (fs::canonicalize(a), fs::canonicalize(b)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    #[cfg(unix)]
+    use std::os::unix::net::UnixStream;
+    use std::process;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use vm_memory::{Bytes, GuestAddress};
+
+    use super::*;
+    use crate::virtio::descriptor_utils::{DescriptorType, create_descriptor_chain};
+    use crate::virtio::queue::{VIRTQ_DESC_F_WRITE, tests::VirtQueue as TestQueue};
+    use crate::virtio::vsock::packet::VSOCK_PKT_HDR_SIZE;
+    #[cfg(unix)]
+    use crate::virtio::vsock::proxy::AddressFamily;
+    use crate::virtio::vsock::unix_proxy::UnixAcceptorProxy;
+
+    #[cfg(unix)]
+    fn guest_stream_packet(
+        mem: &GuestMemoryMmap,
+        op: u16,
+        guest_port: u32,
+        host_port: u32,
+    ) -> VsockPacket {
+        guest_stream_packet_with_body(mem, op, guest_port, host_port, 0, &[])
+    }
+
+    fn guest_stream_packet_with_body(
+        mem: &GuestMemoryMmap,
+        op: u16,
+        guest_port: u32,
+        host_port: u32,
+        flags: u32,
+        data: &[u8],
+    ) -> VsockPacket {
+        let packet_len = VSOCK_PKT_HDR_SIZE + data.len();
+        let chain = create_descriptor_chain(
+            mem,
+            GuestAddress(0x3000),
+            GuestAddress(0x4000),
+            vec![(DescriptorType::Readable, packet_len as u32)],
+            0,
+        )
+        .unwrap();
+        let mut header = [0; VSOCK_PKT_HDR_SIZE];
+        header[8..16].copy_from_slice(&uapi::VSOCK_HOST_CID.to_le_bytes());
+        header[16..20].copy_from_slice(&guest_port.to_le_bytes());
+        header[20..24].copy_from_slice(&host_port.to_le_bytes());
+        header[24..28].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        header[28..30].copy_from_slice(&uapi::VSOCK_TYPE_STREAM.to_le_bytes());
+        header[30..32].copy_from_slice(&op.to_le_bytes());
+        header[32..36].copy_from_slice(&flags.to_le_bytes());
+        header[36..40].copy_from_slice(&4096u32.to_le_bytes());
+        mem.write_slice(&header, GuestAddress(0x4000)).unwrap();
+        mem.write_slice(data, GuestAddress(0x4000 + VSOCK_PKT_HDR_SIZE as u64))
+            .unwrap();
+        VsockPacket::from_tx_virtq_head(&chain).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mapped_unix_terminal_teardown() {
+        use crate::Error;
+        use crate::virtio::device::{InterruptHandler, InterruptType};
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpStream};
+        use std::time::Duration;
+        use windows_sys::Win32::Networking::WinSock::{SD_RECEIVE, shutdown};
+
+        struct NoopInterrupt;
+        impl InterruptHandler for NoopInterrupt {
+            fn try_signal(&self, _interrupt: InterruptType) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+
+        struct SocketPath(PathBuf);
+        impl Drop for SocketPath {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let host_port = 1234u32;
+        let guest_port = 2345u32;
+        let id = (u64::from(guest_port) << 32) | u64::from(host_port);
+        let path = SocketPath(PathBuf::from(format!(
+            "krun-{}-{:x}.sock",
+            process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        let mut muxer = VsockMuxer::new(
+            3,
+            None,
+            Some(HashMap::from([(host_port, (path.0.clone(), false))])),
+            TsiFlags::empty(),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut listener = UnixAcceptorProxy::new(0, &path.0, host_port).unwrap();
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap();
+        let ring = TestQueue::new(GuestAddress(0), &mem, 8);
+        muxer.mem = Some(mem.clone());
+        let queue = Arc::new(Mutex::new(ring.create_queue()));
+        muxer.queue = Some(queue.clone());
+        let (sender, _receiver) = unbounded();
+        muxer.reaper_sender = Some(sender.clone());
+        let thread = MuxerThread::new(
+            muxer.cid,
+            muxer.epoll.clone(),
+            muxer.rxq.clone(),
+            muxer.proxy_map.clone(),
+            mem.clone(),
+            queue,
+            InterruptTransport::from_handler(Arc::new(NoopInterrupt)),
+            sender,
+            HashMap::new(),
+            muxer.rx_available_evt.try_clone().unwrap(),
+        );
+        let mut poll = muxer.epoll.clone();
+        let dispatch = |poll: &mut Epoll| {
+            let mut events = [EpollEvent::default(); 1];
+            assert_eq!(poll.wait(1, 2000, &mut events).unwrap(), 1);
+            thread.process_socket_event(&events[0], &mut rand::rng());
+            events[0]
+        };
+
+        let send = |muxer: &mut VsockMuxer, op, flags, data: &[u8]| {
+            let packet =
+                guest_stream_packet_with_body(&mem, op, guest_port, host_port, flags, data);
+            muxer.send_stream_pkt(&packet).unwrap();
+        };
+        let mut connect = |muxer: &mut VsockMuxer, poll: &mut Epoll| {
+            send(muxer, uapi::VSOCK_OP_REQUEST, 0, &[]);
+            let status = || {
+                muxer
+                    .proxy_map
+                    .read()
+                    .unwrap()
+                    .get(&id)
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .status()
+            };
+            if status() == ProxyStatus::Connecting {
+                dispatch(poll);
+            }
+            assert_eq!(status(), ProxyStatus::Connected);
+            let (_, socket, _, _) = listener.process_event(EventSet::IN).new_proxy.unwrap();
+            let peer = TcpStream::from(socket);
+            peer.set_nonblocking(false).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let key = muxer.proxy_map.read().unwrap().get(&id).unwrap().key;
+            (key, peer)
+        };
+
+        let (old, mut peer) = connect(&mut muxer, &mut poll);
+        send(&mut muxer, uapi::VSOCK_OP_RST, 0, &[]);
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+        let (replacement, mut peer) = connect(&mut muxer, &mut poll);
+        assert_ne!(old, replacement);
+        thread.process_socket_event(
+            &EpollEvent::new(EventSet::HANG_UP, old.token),
+            &mut rand::rng(),
+        );
+        muxer.process_proxy_update((
+            old,
+            ProxyUpdate {
+                remove_proxy: ProxyRemoval::Immediate,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            muxer.proxy_map.read().unwrap().get(&id).unwrap().key,
+            replacement
+        );
+        assert!(matches!(
+            muxer.rxq.lock().unwrap().pop(),
+            Some(MuxerRx::OpResponse { .. })
+        ));
+        assert!(!muxer.has_pending_rx());
+
+        let rx_len = VSOCK_PKT_HDR_SIZE as u32 + 128;
+        for (index, addr) in [0x2000, 0x2100].into_iter().enumerate() {
+            ring.dtable[index].set(addr, rx_len, VIRTQ_DESC_F_WRITE, 0);
+            ring.avail.ring[index].set(index as u16);
+        }
+        ring.avail.idx.set(2);
+        peer.write_all(b"host").unwrap();
+        dispatch(&mut poll);
+        assert_eq!(ring.used.idx.get(), 1);
+        peer.shutdown(Shutdown::Write).unwrap();
+        let event = dispatch(&mut poll);
+        assert!(event.event_set().contains(EventSet::READ_HANG_UP));
+        assert_eq!(ring.used.idx.get(), 2);
+        let mut body = [0; 4];
+        mem.read_slice(&mut body, GuestAddress(0x2000 + VSOCK_PKT_HDR_SIZE as u64))
+            .unwrap();
+        assert_eq!(&body, b"host");
+        assert_eq!(
+            u16::from_le(mem.read_obj(GuestAddress(0x2100 + 30)).unwrap()),
+            uapi::VSOCK_OP_SHUTDOWN
+        );
+        assert_eq!(
+            u32::from_le(mem.read_obj(GuestAddress(0x2100 + 32)).unwrap()),
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND
+        );
+        send(&mut muxer, uapi::VSOCK_OP_RW, 0, b"guest");
+        let mut reply = [0; 5];
+        peer.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"guest");
+        send(
+            &mut muxer,
+            uapi::VSOCK_OP_SHUTDOWN,
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND | uapi::VSOCK_FLAGS_SHUTDOWN_RCV,
+            &[],
+        );
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+        let (_, _peer) = connect(&mut muxer, &mut poll);
+        send(
+            &mut muxer,
+            uapi::VSOCK_OP_SHUTDOWN,
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND,
+            &[],
+        );
+        send(&mut muxer, uapi::VSOCK_OP_RW, 0, b"after shutdown");
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+
+        let (key, mut peer) = connect(&mut muxer, &mut poll);
+        muxer.rxq.lock().unwrap().pop().unwrap();
+        ring.dtable[2].set(0x2200, rx_len, VIRTQ_DESC_F_WRITE, 0);
+        ring.avail.ring[2].set(2);
+        ring.avail.idx.set(3);
+        peer.write_all(b"force a read").unwrap();
+        {
+            let proxies = muxer.proxy_map.read().unwrap();
+            let proxy = proxies.get(&id).unwrap().lock().unwrap();
+            assert_eq!(
+                unsafe { shutdown(proxy.as_raw_fd() as usize, SD_RECEIVE) },
+                0
+            );
+        }
+        let event = dispatch(&mut poll);
+        assert_eq!(event.data(), key.token);
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+
+        let (_, peer) = connect(&mut muxer, &mut poll);
+        assert!(matches!(
+            muxer.rxq.lock().unwrap().pop(),
+            Some(MuxerRx::OpResponse { .. })
+        ));
+        assert_eq!(ring.used.idx.get(), 3);
+        peer.shutdown(Shutdown::Write).unwrap();
+        let event = dispatch(&mut poll);
+        assert!(event.event_set().contains(EventSet::READ_HANG_UP));
+        assert_eq!(ring.used.idx.get(), 3);
+
+        ring.dtable[3].set(0x2300, rx_len, VIRTQ_DESC_F_WRITE, 0);
+        ring.avail.ring[3].set(3);
+        ring.avail.idx.set(4);
+        thread.resume_starved_proxies();
+        dispatch(&mut poll);
+        assert_eq!(ring.used.idx.get(), 4);
+        assert_eq!(
+            u16::from_le(mem.read_obj(GuestAddress(0x2300 + 30)).unwrap()),
+            uapi::VSOCK_OP_SHUTDOWN
+        );
+        assert_eq!(
+            u32::from_le(mem.read_obj(GuestAddress(0x2300 + 32)).unwrap()),
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reverse_accept_notifies_only_the_original_listener() {
+        let guest_port = 2345u32;
+        let child_port = 123456u32;
+        let parent_id = (u64::from(guest_port) << 32) | u64::from(defs::TSI_PROXY_PORT);
+        let child_id = (u64::from(guest_port) << 32) | u64::from(child_port);
+
+        for replace_listener in [false, true] {
+            let mut muxer =
+                VsockMuxer::new(3, None, None, TsiFlags::HIJACK_INET, None, None).unwrap();
+            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap();
+            let queue = Arc::new(Mutex::new(VirtQueue::new(8)));
+            let insert_listener = |request_id| {
+                let mut listener = TsiStreamProxy::new(
+                    parent_id,
+                    3,
+                    defs::LINUX_AF_INET,
+                    defs::TSI_PROXY_PORT,
+                    guest_port,
+                    5000,
+                    mem.clone(),
+                    queue.clone(),
+                    muxer.rxq.clone(),
+                )
+                .unwrap();
+                listener.status = ProxyStatus::WaitingOnAccept;
+                listener.accept_request_id = request_id;
+                muxer
+                    .proxy_map
+                    .write()
+                    .unwrap()
+                    .insert(parent_id, Box::new(listener))
+            };
+
+            let original = insert_listener(11);
+            let (socket, _peer) = UnixStream::pair().unwrap();
+            let child = TsiStreamProxy::new_reverse(
+                child_id,
+                3,
+                original,
+                AddressFamily::Inet,
+                child_port,
+                guest_port,
+                socket.into(),
+                mem.clone(),
+                queue.clone(),
+                muxer.rxq.clone(),
+            );
+            assert!(child.push_op_request());
+            muxer
+                .proxy_map
+                .write()
+                .unwrap()
+                .insert(child_id, Box::new(child));
+            assert!(matches!(
+                muxer.rxq.lock().unwrap().pop(),
+                Some(MuxerRx::OpRequest { .. })
+            ));
+
+            if replace_listener {
+                muxer.proxy_map.write().unwrap().remove(original);
+                assert_ne!(insert_listener(22), original);
+            }
+            let response =
+                guest_stream_packet(&mem, uapi::VSOCK_OP_RESPONSE, guest_port, child_port);
+            muxer.send_stream_pkt(&response).unwrap();
+
+            let reply = muxer.rxq.lock().unwrap().pop();
+            if replace_listener {
+                assert!(
+                    reply.is_none(),
+                    "unexpected replacement listener reply: {reply:?}"
+                );
+            } else {
+                assert!(matches!(
+                    reply,
+                    Some(MuxerRx::AcceptResponse {
+                        request_id: 11,
+                        result: 0,
+                        ..
+                    })
+                ));
+            }
+            let proxies = muxer.proxy_map.read().unwrap();
+            let child = proxies.get(&child_id).unwrap().lock().unwrap();
+            assert_eq!(child.status(), ProxyStatus::Connected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mapped_unix_reconnect_discards_stale_rx() {
+        let host_port = 1234u32;
+        let guest_port = 2345u32;
+        let id = (u64::from(guest_port) << 32) | u64::from(host_port);
+        let path = PathBuf::from(format!(
+            "/tmp/krun-vsock-{}-{}.sock",
+            process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _listener = UnixAcceptorProxy::new(0, &path, host_port).unwrap();
+
+        for keep_closed_proxy in [true, false] {
+            let mut muxer = VsockMuxer::new(
+                3,
+                None,
+                Some(HashMap::from([(host_port, (path.clone(), false))])),
+                TsiFlags::empty(),
+                None,
+                None,
+            )
+            .unwrap();
+            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap();
+            let ring = TestQueue::new(GuestAddress(0), &mem, 2);
+            let queue = Arc::new(Mutex::new(ring.create_queue()));
+            muxer.mem = Some(mem.clone());
+            muxer.queue = Some(queue.clone());
+
+            let (socket, _peer) = UnixStream::pair().unwrap();
+            let mut closed = UnixProxy::new_reverse(
+                id,
+                3,
+                host_port,
+                guest_port,
+                socket.into(),
+                mem.clone(),
+                queue,
+                muxer.rxq.clone(),
+            );
+            closed.status = ProxyStatus::Closed;
+            closed.push_reset();
+            assert!(muxer.has_pending_rx());
+            let old = {
+                let mut proxies = muxer.proxy_map.write().unwrap();
+                let key = proxies.insert(id, Box::new(closed));
+                if !keep_closed_proxy {
+                    proxies.remove(key);
+                }
+                key
+            };
+            muxer.push_packet(MuxerRx::Reset {
+                local_port: host_port,
+                peer_port: guest_port + 1,
+            });
+
+            let rx_len = VSOCK_PKT_HDR_SIZE as u32 + 128;
+            ring.dtable[0].set(0x2000, rx_len, VIRTQ_DESC_F_WRITE, 0);
+            ring.avail.ring[0].set(0);
+            ring.avail.idx.set(1);
+            let request = guest_stream_packet(&mem, uapi::VSOCK_OP_REQUEST, guest_port, host_port);
+            muxer.send_stream_pkt(&request).unwrap();
+
+            assert_ne!(muxer.proxy_map.read().unwrap().get(&id).unwrap().key, old);
+            assert_eq!(ring.used.idx.get(), 1);
+            let opcode = mem.read_obj::<u16>(GuestAddress(0x2000 + 30)).unwrap();
+            assert_eq!(u16::from_le(opcode), uapi::VSOCK_OP_RESPONSE);
+
+            let reply_chain = create_descriptor_chain(
+                &mem,
+                GuestAddress(0x5000),
+                GuestAddress(0x6000),
+                vec![(DescriptorType::Writable, rx_len)],
+                0,
+            )
+            .unwrap();
+            let mut reply = VsockPacket::from_rx_virtq_head(&reply_chain).unwrap();
+            muxer.recv_pkt(&mut reply).unwrap();
+            assert_eq!(reply.op(), uapi::VSOCK_OP_RST);
+            assert_eq!(reply.src_port(), host_port);
+            assert_eq!(reply.dst_port(), guest_port + 1);
+            assert!(!muxer.has_pending_rx());
         }
     }
 }
@@ -1627,6 +2097,71 @@ mod protected_path_tests {
     }
 
     #[test]
+    fn reconnect_replaces_a_closed_mapped_proxy() {
+        let host_port = 1234;
+        let guest_port = 2345;
+        let id = (u64::from(guest_port) << 32) | u64::from(host_port);
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("krun-reconnect-{}-{nonce}", std::process::id()));
+        let _listener = UnixAcceptorProxy::new(0, &path, host_port).unwrap();
+        let mut muxer = VsockMuxer::new(
+            3,
+            None,
+            Some(HashMap::from([(host_port, (path.clone(), false))])),
+            TsiFlags::empty(),
+            None,
+            None,
+        )
+        .unwrap();
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x3000)]).unwrap();
+        let queue = Arc::new(Mutex::new(VirtQueue::new(256)));
+        muxer.mem = Some(mem.clone());
+        muxer.queue = Some(queue.clone());
+        let mut closed = UnixProxy::new(
+            id,
+            3,
+            host_port,
+            mem.clone(),
+            queue,
+            muxer.rxq.clone(),
+            path,
+        )
+        .unwrap();
+        closed.status = ProxyStatus::Closed;
+        let old = muxer
+            .proxy_map
+            .write()
+            .unwrap()
+            .insert(id, Box::new(closed));
+
+        let request = guest_packet(
+            &mem,
+            uapi::VSOCK_TYPE_STREAM,
+            uapi::VSOCK_OP_REQUEST,
+            guest_port,
+            host_port,
+            &[],
+        );
+        muxer.process_op_request(&request);
+        muxer.process_proxy_update((
+            old,
+            ProxyUpdate {
+                remove_proxy: ProxyRemoval::Immediate,
+                ..Default::default()
+            },
+        ));
+
+        let proxies = muxer.proxy_map.read().unwrap();
+        let entry = proxies.get(&id).unwrap();
+        assert_ne!(entry.key, old);
+        assert_eq!(entry.lock().unwrap().status(), ProxyStatus::Connected);
+    }
+
+    #[test]
     fn guest_packets_cannot_dispatch_to_or_replace_host_listener() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1655,7 +2190,7 @@ mod protected_path_tests {
             .proxy_map
             .write()
             .unwrap()
-            .insert(id, Mutex::new(Box::new(listener)));
+            .insert(id, Box::new(listener));
 
         let mut connect = [0u8; 136];
         connect[..4].copy_from_slice(&port.to_le_bytes());
@@ -1693,7 +2228,12 @@ mod protected_path_tests {
             Some(MuxerRx::Reset { .. })
         ));
         assert_eq!(
-            muxer.proxy_map.read().unwrap()[&id]
+            muxer
+                .proxy_map
+                .read()
+                .unwrap()
+                .get(&id)
+                .unwrap()
                 .lock()
                 .unwrap()
                 .status(),
@@ -1791,6 +2331,7 @@ mod protected_path_tests {
             _pkt: &VsockPacket,
             _req: TsiConnectReq,
             #[cfg(windows)] _epoll: &Epoll,
+            #[cfg(windows)] _poll_token: u64,
         ) -> ProxyUpdate {
             ProxyUpdate::default()
         }
@@ -1828,10 +2369,11 @@ mod protected_path_tests {
             muxer.queue = Some(Arc::new(Mutex::new(VirtQueue::new(256))));
             let id = (0x1000u64 << 32) | defs::TSI_PROXY_PORT as u64;
             let insert = |muxer: &VsockMuxer| {
-                muxer.proxy_map.write().unwrap().insert(
-                    id,
-                    Mutex::new(Box::new(RemovingProxy { id }) as Box<dyn Proxy>),
-                );
+                muxer
+                    .proxy_map
+                    .write()
+                    .unwrap()
+                    .insert(id, Box::new(RemovingProxy { id }));
             };
 
             let mut body = [0u8; 144];

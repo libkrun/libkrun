@@ -17,6 +17,7 @@ use super::proxy::{
     AddressFamily, AsRawFd, OwnedFd, Proxy, ProxyError, ProxyRemoval, ProxyStatus, ProxyUpdate,
     RawFd, RecvPkt,
 };
+use super::proxy_map::ProxyKey;
 #[cfg(windows)]
 use super::tsi_sockopt::GuestOnlyOptions;
 
@@ -133,7 +134,7 @@ const TX_DRAIN_BATCH: usize = defs::CONN_TX_BUF_SIZE;
 pub struct TsiStreamProxy {
     pub(crate) id: u64,
     pub(crate) cid: u64,
-    pub(crate) parent_id: u64,
+    parent: Option<ProxyKey>,
     pub(crate) family: AddressFamily,
     pub(crate) local_port: u32,
     pub(crate) peer_port: u32,
@@ -189,7 +190,7 @@ impl TsiStreamProxy {
         Ok(TsiStreamProxy {
             id,
             cid,
-            parent_id: 0,
+            parent: None,
             family,
             local_port,
             peer_port,
@@ -223,10 +224,10 @@ impl TsiStreamProxy {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn new_reverse(
+    pub(super) fn new_reverse(
         id: u64,
         cid: u64,
-        parent_id: u64,
+        parent: ProxyKey,
         family: AddressFamily,
         local_port: u32,
         peer_port: u32,
@@ -240,7 +241,7 @@ impl TsiStreamProxy {
         TsiStreamProxy {
             id,
             cid,
-            parent_id,
+            parent: Some(parent),
             family,
             local_port,
             peer_port,
@@ -615,6 +616,7 @@ impl Proxy for TsiStreamProxy {
         pkt: &VsockPacket,
         req: TsiConnectReq,
         #[cfg(windows)] epoll: &Epoll,
+        #[cfg(windows)] poll_token: u64,
     ) -> ProxyUpdate {
         if self.status == ProxyStatus::Connecting {
             let rx = MuxerRx::ConnResponse {
@@ -634,6 +636,8 @@ impl Proxy for TsiStreamProxy {
             req,
             #[cfg(windows)]
             epoll,
+            #[cfg(windows)]
+            poll_token,
         )
     }
 
@@ -762,7 +766,7 @@ impl Proxy for TsiStreamProxy {
 
         ProxyUpdate {
             polling: Some((self.id, self.fd.as_raw_fd(), self.event_interest())),
-            push_accept: Some((self.id, self.parent_id)),
+            push_accept: self.parent,
             ..Default::default()
         }
     }
@@ -920,7 +924,7 @@ mod tests {
         let mut proxy = TsiStreamProxy::new_reverse(
             1024 << 32 | 620,
             3,
-            1,
+            ProxyKey { id: 1, token: 0 },
             AddressFamily::Unix,
             620,
             1024,
@@ -1196,7 +1200,7 @@ mod tests {
         let mut proxy = TsiStreamProxy::new_reverse(
             1024 << 32 | 620,
             3,
-            1,
+            ProxyKey { id: 1, token: 0 },
             AddressFamily::Unix,
             620,
             1024,

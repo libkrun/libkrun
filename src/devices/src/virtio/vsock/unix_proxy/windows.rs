@@ -14,6 +14,8 @@ use super::super::proxy::{
 };
 use utils::epoll::EventSet;
 
+pub(super) const READ_EVENTS: EventSet = EventSet::IN.union(EventSet::READ_HANG_UP);
+
 pub(crate) fn create_socket(_id: u64) -> Result<OwnedFd, ProxyError> {
     let sock = unsafe { socket(AF_UNIX as i32, SOCK_STREAM, 0) };
     if sock == INVALID_SOCKET {
@@ -118,7 +120,7 @@ pub(crate) fn do_connect(proxy: &mut super::UnixProxy) -> ProxyUpdate {
 
     if res == 0 {
         switch_to_connected(proxy);
-        update.polling = Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, EventSet::IN));
+        update.polling = Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, READ_EVENTS));
         proxy.push_op_response();
     } else {
         let e = unsafe { WSAGetLastError() };
@@ -154,7 +156,7 @@ pub(crate) fn confirm_connect(
     push_packet(proxy.cid, rx, &proxy.rxq, &proxy.queue, &proxy.mem);
 
     Some(ProxyUpdate {
-        polling: Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, EventSet::IN)),
+        polling: Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, READ_EVENTS)),
         ..Default::default()
     })
 }
@@ -176,7 +178,7 @@ pub(crate) fn sendmsg(proxy: &mut super::UnixProxy, pkt: &VsockPacket) -> ProxyU
             res
         } else {
             let e = unsafe { WSAGetLastError() };
-            if e == WSAEWOULDBLOCK {
+            if e == WSAEWOULDBLOCK || e == WSAEINTR {
                 // The socket stays non-blocking on Windows, so a full host
                 // buffer is a transient condition, not a dead peer.
                 0
@@ -185,16 +187,7 @@ pub(crate) fn sendmsg(proxy: &mut super::UnixProxy, pkt: &VsockPacket) -> ProxyU
                 // the connection instead of silently dropping the guest's
                 // writes, or the guest blocks once its send window fills.
                 warn!("unix proxy send error: id={}, err={}", proxy.id, e);
-                proxy.push_reset();
-                proxy.status = ProxyStatus::Closed;
-                update.polling = Some((
-                    proxy.id,
-                    proxy.fd.as_raw_socket() as RawFd,
-                    EventSet::empty(),
-                ));
-                update.remove_proxy = ProxyRemoval::Deferred;
-                update.signal_queue = true;
-                return update;
+                return terminate_with_reset(proxy);
             }
         }
     } else {
@@ -229,7 +222,7 @@ pub(crate) fn process_op_response(proxy: &mut super::UnixProxy, pkt: &VsockPacke
     proxy.status = ProxyStatus::Connected;
 
     ProxyUpdate {
-        polling: Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, EventSet::IN)),
+        polling: Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, READ_EVENTS)),
         ..Default::default()
     }
 }
@@ -255,40 +248,44 @@ pub(crate) fn release(proxy: &mut super::UnixProxy) -> ProxyUpdate {
         proxy.id, proxy.tx_cnt, proxy.last_tx_cnt_sent
     );
 
-    // A connection that never reached Connected carries no data and is not
-    // registered for polling yet, so there is nothing to reserve its id for.
-    // Keeping it would leave the accepted host socket open, and its peer
-    // blocked, until the reaper reclaims the proxy.
-    let remove_proxy = match proxy.status {
-        ProxyStatus::ReverseInit | ProxyStatus::Connecting => ProxyRemoval::Immediate,
-        _ => ProxyRemoval::Deferred,
-    };
-
     ProxyUpdate {
-        remove_proxy,
+        polling: Some((
+            proxy.id,
+            proxy.fd.as_raw_socket() as RawFd,
+            EventSet::empty(),
+        )),
+        remove_proxy: ProxyRemoval::Immediate,
         ..Default::default()
+    }
+}
+
+fn terminate_with_reset(proxy: &mut super::UnixProxy) -> ProxyUpdate {
+    proxy.push_reset();
+    proxy.status = ProxyStatus::Closed;
+    ProxyUpdate {
+        signal_queue: true,
+        ..release(proxy)
     }
 }
 
 pub(crate) fn process_event(proxy: &mut super::UnixProxy, evset: EventSet) -> ProxyUpdate {
     let mut update = ProxyUpdate::default();
 
-    if evset.contains(EventSet::HANG_UP) {
-        proxy.push_reset();
-        proxy.status = ProxyStatus::Closed;
-        update.polling = Some((
-            proxy.id,
-            proxy.fd.as_raw_socket() as RawFd,
-            EventSet::empty(),
-        ));
-        update.signal_queue = true;
-        update.remove_proxy = ProxyRemoval::Deferred;
-        return update;
+    if evset.contains(EventSet::HANG_UP)
+        && !matches!(
+            proxy.status,
+            ProxyStatus::Connected | ProxyStatus::WaitingCreditUpdate
+        )
+    {
+        return terminate_with_reset(proxy);
     }
 
-    if evset.contains(EventSet::IN) {
+    if evset.intersects(READ_EVENTS | EventSet::HANG_UP) {
         if proxy.status == ProxyStatus::Connected && !proxy.rx_starved {
             let (signal_queue, wait_credit) = proxy.recv_pkt();
+            if proxy.status == ProxyStatus::Closed {
+                return terminate_with_reset(proxy);
+            }
             update.signal_queue = signal_queue;
             update.rx_starved = proxy.rx_starved;
 
@@ -302,16 +299,7 @@ pub(crate) fn process_event(proxy: &mut super::UnixProxy, evset: EventSet) -> Pr
                 update.push_credit_req = Some(rx);
             }
 
-            if proxy.status == ProxyStatus::Closed {
-                proxy.push_reset();
-                update.signal_queue = true;
-                update.polling = Some((
-                    proxy.id,
-                    proxy.fd.as_raw_socket() as RawFd,
-                    EventSet::empty(),
-                ));
-                return update;
-            } else if proxy.host_read_closed
+            if proxy.host_read_closed
                 || proxy.status == ProxyStatus::WaitingCreditUpdate
                 || proxy.rx_starved
             {
@@ -353,7 +341,7 @@ pub(crate) fn process_event(proxy: &mut super::UnixProxy, evset: EventSet) -> Pr
         switch_to_connected(proxy);
         proxy.push_op_response();
         update.signal_queue = true;
-        update.polling = Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, EventSet::IN));
+        update.polling = Some((proxy.id, proxy.fd.as_raw_socket() as RawFd, READ_EVENTS));
     }
 
     update

@@ -341,6 +341,7 @@ pub(crate) fn do_connect(
     _pkt: &VsockPacket,
     req: TsiConnectReq,
     epoll: &Epoll,
+    poll_token: u64,
 ) -> ProxyUpdate {
     let (sa_bytes, sa_len) = match storage_to_winsock(&req.addr) {
         Some(v) => v,
@@ -351,7 +352,7 @@ pub(crate) fn do_connect(
     };
 
     // Register first so a fast completion cannot race the FD_CONNECT watch.
-    let event = EpollEvent::new(EventSet::CONNECT | EventSet::EDGE_TRIGGERED, proxy.id);
+    let event = EpollEvent::new(EventSet::CONNECT | EventSet::EDGE_TRIGGERED, poll_token);
     if let Err(error) = epoll.ctl_socket(ControlOperation::Add, sock(proxy), &event) {
         warn!(
             "could not watch connect completion: id={} err={error}",

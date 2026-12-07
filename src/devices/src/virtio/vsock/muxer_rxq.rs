@@ -81,6 +81,35 @@ impl MuxerRxQ {
         self.stream_credit.remove(&id);
     }
 
+    pub fn discard_stream_packets(&mut self, host_port: u32, guest_port: u32) {
+        self.q.retain(|rx| match rx {
+            MuxerRx::Reset {
+                local_port,
+                peer_port,
+            }
+            | MuxerRx::OpRequest {
+                local_port,
+                peer_port,
+            }
+            | MuxerRx::OpResponse {
+                local_port,
+                peer_port,
+            }
+            | MuxerRx::CreditRequest {
+                local_port,
+                peer_port,
+                ..
+            }
+            | MuxerRx::CreditUpdate {
+                local_port,
+                peer_port,
+                ..
+            } => (*local_port, *peer_port) != (host_port, guest_port),
+            _ => true,
+        });
+        self.clear_stream_credit((u64::from(guest_port) << 32) | u64::from(host_port));
+    }
+
     /// Push a new RX item to the queue.
     ///
     /// A push fails when the queue is full or out of sync, and the item is

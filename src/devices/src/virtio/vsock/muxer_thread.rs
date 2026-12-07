@@ -8,10 +8,11 @@ use std::thread;
 use utils::windows::{AsRawFd, RawFd};
 
 use super::super::Queue as VirtQueue;
-use super::muxer::{MuxerRx, ProxyMap, push_packet};
+use super::muxer::{MuxerRx, push_packet};
 use super::muxer_rxq::{MuxerRxQ, rx_to_pkt};
 use super::packet::VsockPacket;
 use super::proxy::{NewProxyType, Proxy, ProxyRemoval, ProxyUpdate};
+use super::proxy_map::{ProxyKey, ProxyMap, RX_AVAILABLE_TOKEN};
 use super::tsi_stream::TsiStreamProxy;
 
 use crate::virtio::InterruptTransport;
@@ -23,11 +24,6 @@ use utils::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
 use utils::eventfd::EventFd;
 use vm_memory::GuestMemoryMmap;
 
-/// Reserved epoll data marking the guest-RX-available notification rather
-/// than a proxy id. No proxy can use it: the low word holds a local port
-/// below `u32::MAX` and guest socket ports never reach `u32::MAX`.
-const RX_AVAILABLE_ID: u64 = u64::MAX;
-
 pub struct MuxerThread {
     cid: u64,
     pub epoll: Epoll,
@@ -36,7 +32,7 @@ pub struct MuxerThread {
     mem: GuestMemoryMmap,
     queue: Arc<Mutex<VirtQueue>>,
     interrupt: InterruptTransport,
-    reaper_sender: Sender<u64>,
+    reaper_sender: Sender<ProxyKey>,
     unix_ipc_port_map: HashMap<u32, (PathBuf, bool)>,
     rx_available_evt: EventFd,
     starved: Mutex<HashSet<u64>>,
@@ -58,7 +54,7 @@ fn draw_reverse_port(rng: &mut ThreadRng, occupied: impl Fn(u32) -> bool) -> u32
 
 impl MuxerThread {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(super) fn new(
         cid: u64,
         epoll: Epoll,
         rxq: Arc<Mutex<MuxerRxQ>>,
@@ -66,7 +62,7 @@ impl MuxerThread {
         mem: GuestMemoryMmap,
         queue: Arc<Mutex<VirtQueue>>,
         interrupt: InterruptTransport,
-        reaper_sender: Sender<u64>,
+        reaper_sender: Sender<ProxyKey>,
         unix_ipc_port_map: HashMap<u32, (PathBuf, bool)>,
         rx_available_evt: EventFd,
     ) -> Self {
@@ -121,17 +117,19 @@ impl MuxerThread {
         push_packet(self.cid, credit_rx, &self.rxq, &self.queue, &self.mem);
     }
 
-    pub fn update_polling(&self, id: u64, fd: RawFd, evset: EventSet) {
-        debug!("update_polling id={id} fd={fd:?} evset={evset:?}");
+    fn update_polling(&self, key: ProxyKey, fd: RawFd, evset: EventSet) {
+        debug!("update_polling key={key:?} fd={fd:?} evset={evset:?}");
         #[cfg(unix)]
         {
             let _ = self
                 .epoll
                 .ctl(ControlOperation::Delete, fd, &EpollEvent::default());
             if !evset.is_empty() {
-                let _ = self
-                    .epoll
-                    .ctl(ControlOperation::Add, fd, &EpollEvent::new(evset, id));
+                let _ = self.epoll.ctl(
+                    ControlOperation::Add,
+                    fd,
+                    &EpollEvent::new(evset, key.token),
+                );
             }
         }
         #[cfg(windows)]
@@ -141,35 +139,32 @@ impl MuxerThread {
                 .epoll
                 .ctl_socket(ControlOperation::Delete, sock, &EpollEvent::default());
             if !evset.is_empty() {
-                let _ =
-                    self.epoll
-                        .ctl_socket(ControlOperation::Add, sock, &EpollEvent::new(evset, id));
+                let _ = self.epoll.ctl_socket(
+                    ControlOperation::Add,
+                    sock,
+                    &EpollEvent::new(evset, key.token),
+                );
             }
         }
     }
 
-    fn process_proxy_update(&self, id: u64, update: ProxyUpdate, thread_rng: &mut ThreadRng) {
-        if let Some(credit_rx) = update.push_credit_req {
-            debug!("send_credit_request");
-            self.send_credit_request(credit_rx);
-        }
-
+    fn process_proxy_update(&self, key: ProxyKey, update: ProxyUpdate, thread_rng: &mut ThreadRng) {
         if update.rx_starved {
-            self.starved.lock().unwrap().insert(id);
+            self.starved.lock().unwrap().insert(key.token);
         }
 
         match update.remove_proxy {
             ProxyRemoval::Keep => {}
             ProxyRemoval::Immediate => {
-                warn!("immediately removing proxy: {id}");
-                self.proxy_map.write().unwrap().remove(&id);
-                self.starved.lock().unwrap().remove(&id);
+                warn!("immediately removing proxy: {key:?}");
+                self.proxy_map.write().unwrap().remove(key);
+                self.starved.lock().unwrap().remove(&key.token);
             }
             ProxyRemoval::Deferred => {
-                warn!("deferring proxy removal: {id}");
-                if self.reaper_sender.send(id).is_err() {
-                    self.proxy_map.write().unwrap().remove(&id);
-                    self.starved.lock().unwrap().remove(&id);
+                warn!("deferring proxy removal: {key:?}");
+                if self.reaper_sender.send(key).is_err() {
+                    self.proxy_map.write().unwrap().remove(key);
+                    self.starved.lock().unwrap().remove(&key.token);
                 }
             }
         }
@@ -178,6 +173,9 @@ impl MuxerThread {
 
         if let Some((peer_port, accept_fd, family, proxy_type)) = update.new_proxy {
             let mut proxies = self.proxy_map.write().unwrap();
+            if proxies.get_by_token(key.token).is_none() {
+                return;
+            }
             let local_port = draw_reverse_port(thread_rng, |candidate| {
                 proxies.contains_key(&(((peer_port as u64) << 32) | u64::from(candidate)))
             });
@@ -186,7 +184,7 @@ impl MuxerThread {
                 NewProxyType::Tcp => Box::new(TsiStreamProxy::new_reverse(
                     new_id,
                     self.cid,
-                    id,
+                    key,
                     family,
                     local_port,
                     peer_port,
@@ -206,7 +204,7 @@ impl MuxerThread {
                     self.rxq.clone(),
                 )),
             };
-            proxies.insert(new_id, Mutex::new(new_proxy));
+            let new_key = proxies.insert(new_id, new_proxy);
             let announced = proxies
                 .get(&new_id)
                 .is_some_and(|proxy| proxy.lock().unwrap().push_op_request());
@@ -215,7 +213,7 @@ impl MuxerThread {
                 // connection, so nothing would release the proxy or its
                 // descriptor; close the accepted socket instead of holding
                 // it until teardown.
-                proxies.remove(&new_id);
+                proxies.remove(new_key);
                 warn!("dropping accepted connection {new_id}: guest RX queue is full");
             } else {
                 should_signal = true;
@@ -241,30 +239,48 @@ impl MuxerThread {
                     continue;
                 }
             };
-            self.proxy_map
-                .write()
-                .unwrap()
-                .insert(id, Mutex::new(Box::new(proxy)));
-            if let Some(proxy) = self.proxy_map.read().unwrap().get(&id) {
-                self.update_polling(id, proxy.lock().unwrap().as_raw_fd(), EventSet::IN);
-            };
+            let fd = proxy.as_raw_fd();
+            let mut proxies = self.proxy_map.write().unwrap();
+            let key = proxies.insert(id, Box::new(proxy));
+            self.update_polling(key, fd, EventSet::IN);
         }
     }
 
-    fn resume_starved_proxies(&self) {
+    pub(super) fn resume_starved_proxies(&self) {
         let starved: Vec<u64> = self.starved.lock().unwrap().drain().collect();
         let proxies = self.proxy_map.read().unwrap();
-        for id in starved {
-            let Some(proxy) = proxies.get(&id) else {
-                // A proxy removed through the reaper can leave its id behind;
-                // the entry dies here.
+        for token in starved {
+            let Some(entry) = proxies.get_by_token(token) else {
                 continue;
             };
-            let mut proxy = proxy.lock().unwrap();
-            if let Some((id, fd, events)) = proxy.resume_rx() {
-                self.update_polling(id, fd, events);
+            let mut proxy = entry.lock().unwrap();
+            if let Some((_, fd, events)) = proxy.resume_rx() {
+                self.update_polling(entry.key, fd, events);
             }
         }
+    }
+
+    pub(super) fn process_socket_event(&self, event: &EpollEvent, thread_rng: &mut ThreadRng) {
+        let (key, update) = {
+            let proxies = self.proxy_map.read().unwrap();
+            let Some(entry) = proxies.get_by_token(event.data()) else {
+                return;
+            };
+            let mut proxy = entry.lock().unwrap();
+            #[cfg(unix)]
+            let mut update = proxy.process_event(event.event_set());
+            #[cfg(windows)]
+            let mut update = proxy.process_windows_event(event);
+            if let Some(credit_rx) = update.push_credit_req.take() {
+                self.send_credit_request(credit_rx);
+            }
+            // Apply the polling decision before a credit update can rearm the socket.
+            if let Some((_, fd, events)) = update.polling.take() {
+                self.update_polling(entry.key, fd, events);
+            }
+            (entry.key, update)
+        };
+        self.process_proxy_update(key, update, thread_rng);
     }
 
     fn work(mut self) {
@@ -273,7 +289,7 @@ impl MuxerThread {
         if let Err(e) = self.epoll.ctl(
             ControlOperation::Add,
             self.rx_available_evt.as_raw_fd(),
-            &EpollEvent::new(EventSet::IN, RX_AVAILABLE_ID),
+            &EpollEvent::new(EventSet::IN, RX_AVAILABLE_TOKEN),
         ) {
             error!("failed to register the rx-available event: {e:?}");
         }
@@ -290,31 +306,11 @@ impl MuxerThread {
                 Ok(ev_cnt) => {
                     for ev in &epoll_events[0..ev_cnt] {
                         debug!("Event: ev.data={} ev.fd={:?}", ev.data(), ev.fd());
-                        let id = ev.data();
-
-                        if id == RX_AVAILABLE_ID {
+                        if ev.data() == RX_AVAILABLE_TOKEN {
                             let _ = self.rx_available_evt.read();
                             self.resume_starved_proxies();
-                            continue;
-                        }
-
-                        let update = self.proxy_map.read().unwrap().get(&id).map(|proxy_lock| {
-                            let mut proxy = proxy_lock.lock().unwrap();
-                            #[cfg(unix)]
-                            let mut update =
-                                proxy.process_event(EventSet::from_bits(ev.events).unwrap());
-                            #[cfg(windows)]
-                            let mut update = proxy.process_windows_event(ev);
-                            // Credit updates must not rearm polling before this
-                            // event's decision to stop polling has been applied.
-                            if let Some((id, fd, events)) = update.polling.take() {
-                                self.update_polling(id, fd, events);
-                            }
-                            update
-                        });
-
-                        if let Some(update) = update {
-                            self.process_proxy_update(id, update, &mut thread_rng);
+                        } else {
+                            self.process_socket_event(ev, &mut thread_rng);
                         }
                     }
                 }
@@ -345,6 +341,7 @@ mod tests {
         use std::io::Read;
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
+        use std::sync::RwLock;
 
         use crossbeam_channel::unbounded;
         use nix::sys::socket::AddressFamily;
@@ -353,6 +350,7 @@ mod tests {
         use super::super::*;
         use crate::Error;
         use crate::virtio::device::{InterruptHandler, InterruptType};
+        use crate::virtio::vsock::proxy_map::ProxyTable;
 
         struct NoopInterrupt;
 
@@ -385,6 +383,26 @@ mod tests {
             }
         }
 
+        fn insert_proxy(thread: &MuxerThread, id: u64) -> (ProxyKey, UnixStream) {
+            let (socket, peer) = UnixStream::pair().unwrap();
+            let proxy = UnixProxy::new_reverse(
+                id,
+                thread.cid,
+                id as u32,
+                (id >> 32) as u32,
+                socket.into(),
+                thread.mem.clone(),
+                thread.queue.clone(),
+                thread.rxq.clone(),
+            );
+            let key = thread
+                .proxy_map
+                .write()
+                .unwrap()
+                .insert(id, Box::new(proxy));
+            (key, peer)
+        }
+
         #[test]
         fn undeliverable_op_request_tears_down_the_reverse_proxy() {
             // No guest RX buffers and a full rxq leave no way to deliver or
@@ -396,30 +414,26 @@ mod tests {
                     peer_port: 2
                 }));
             }
-            let proxies: ProxyMap = Arc::new(std::sync::RwLock::new(HashMap::new()));
+            let proxies = Arc::new(RwLock::new(ProxyTable::default()));
+            let thread = muxer_thread(rxq.clone(), proxies.clone());
+            let (parent, _parent_peer) = insert_proxy(&thread, 1);
             let (accepted, mut peer) = UnixStream::pair().unwrap();
-            muxer_thread(rxq.clone(), proxies.clone()).process_proxy_update(
-                1,
-                accept_update(accepted.into()),
-                &mut rng(),
-            );
+            thread.process_proxy_update(parent, accept_update(accepted.into()), &mut rng());
 
-            assert!(proxies.read().unwrap().is_empty());
+            assert_eq!(proxies.read().unwrap().len(), 1);
             // Dropping the proxy closed the accepted socket.
             peer.set_nonblocking(true).unwrap();
             assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 
             // With room to queue, the connection is announced and kept.
             let rxq = Arc::new(Mutex::new(MuxerRxQ::new()));
-            let proxies: ProxyMap = Arc::new(std::sync::RwLock::new(HashMap::new()));
+            let proxies = Arc::new(RwLock::new(ProxyTable::default()));
+            let thread = muxer_thread(rxq.clone(), proxies.clone());
+            let (parent, _parent_peer) = insert_proxy(&thread, 1);
             let (accepted, mut peer) = UnixStream::pair().unwrap();
-            muxer_thread(rxq.clone(), proxies.clone()).process_proxy_update(
-                1,
-                accept_update(accepted.into()),
-                &mut rng(),
-            );
+            thread.process_proxy_update(parent, accept_update(accepted.into()), &mut rng());
 
-            assert_eq!(proxies.read().unwrap().len(), 1);
+            assert_eq!(proxies.read().unwrap().len(), 2);
             assert!(matches!(
                 rxq.lock().unwrap().pop(),
                 Some(MuxerRx::OpRequest { .. })
@@ -429,6 +443,37 @@ mod tests {
                 peer.read(&mut [0]).unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
             );
+        }
+
+        #[test]
+        fn stale_removal_and_socket_event_skip_the_replacement() {
+            let rxq = Arc::new(Mutex::new(MuxerRxQ::new()));
+            let proxies = Arc::new(RwLock::new(ProxyTable::default()));
+            let thread = muxer_thread(rxq.clone(), proxies.clone());
+            let (old, _old_peer) = insert_proxy(&thread, 1);
+            proxies.write().unwrap().remove(old);
+            let (new, _new_peer) = insert_proxy(&thread, old.id);
+
+            let event = EpollEvent::new(EventSet::HANG_UP, old.token);
+            thread.process_socket_event(&event, &mut rng());
+            thread.process_proxy_update(
+                old,
+                ProxyUpdate {
+                    remove_proxy: ProxyRemoval::Immediate,
+                    ..Default::default()
+                },
+                &mut rng(),
+            );
+            assert_eq!(proxies.read().unwrap().get(&new.id).unwrap().key, new);
+            assert!(rxq.lock().unwrap().is_empty());
+
+            let event = EpollEvent::new(EventSet::HANG_UP, new.token);
+            thread.process_socket_event(&event, &mut rng());
+            assert!(proxies.read().unwrap().is_empty());
+            assert!(matches!(
+                rxq.lock().unwrap().pop(),
+                Some(MuxerRx::Reset { .. })
+            ));
         }
     }
 }

@@ -182,6 +182,16 @@ typedef struct {
 #define KRUN_SYNC_MODE_NONE 0
 #define KRUN_SYNC_MODE_RELAXED 1
 #define KRUN_SYNC_MODE_FULL 2
+#if (defined(__linux__) && !defined(__ANDROID__))
+
+/* CrossDomainChannel ------------------------------------------------ */
+
+#define KRUN_CROSS_DOMAIN_CHANNEL_WAYLAND 1
+#define KRUN_CROSS_DOMAIN_CHANNEL_PIPE_WIRE 16
+#define KRUN_CROSS_DOMAIN_CHANNEL_X11 17
+#define KRUN_CROSS_DOMAIN_CHANNEL_DBUS_SESSION 18
+#define KRUN_CROSS_DOMAIN_CHANNEL_DBUS_SYSTEM 19
+#endif
 
 /* FreePageReportingMode --------------------------------------------- */
 
@@ -229,20 +239,21 @@ typedef struct {
 #define KRUN_TSI_FLAGS_HIJACK_UNIX 2
 #define KRUN_TSI_FLAGS_FAIL_ON_TCP_PUBLICATION_ERROR 4
 
-/* VirglRendererFlags ------------------------------------------------ */
-
-#define KRUN_VIRGL_RENDERER_FLAGS_USE_EGL 1
-#define KRUN_VIRGL_RENDERER_FLAGS_THREAD_SYNC 2
-#define KRUN_VIRGL_RENDERER_FLAGS_USE_SURFACELESS 8
-#define KRUN_VIRGL_RENDERER_FLAGS_VENUS 64
-#define KRUN_VIRGL_RENDERER_FLAGS_NO_VIRGL 128
-#define KRUN_VIRGL_RENDERER_FLAGS_USE_ASYNC_FENCE_CB 256
-#define KRUN_VIRGL_RENDERER_FLAGS_RENDER_SERVER 512
-
 /* NetFlags ---------------------------------------------------------- */
 
 #define KRUN_NET_FLAGS_VFKIT 1
 #define KRUN_NET_FLAGS_VNET_HDR 2
+
+/* GpuCapset --------------------------------------------------------- */
+
+#define KRUN_GPU_CAPSET_LEGACY_VIRGL 2
+#define KRUN_GPU_CAPSET_VIRGL2 4
+#define KRUN_GPU_CAPSET_VIRGL 6
+#define KRUN_GPU_CAPSET_GFXSTREAM_VULKAN 8
+#define KRUN_GPU_CAPSET_VENUS 16
+#define KRUN_GPU_CAPSET_CROSS_DOMAIN 32
+#define KRUN_GPU_CAPSET_DRM 64
+#define KRUN_GPU_CAPSET_GFXSTREAM_GLES 256
 
 /* VmmError ---------------------------------------------------------- */
 
@@ -942,10 +953,68 @@ typedef void (*krun_display_backend_destroy_fn)(KrunDisplayBackend handle);
 
 /* GpuDevice --------------------------------------------------------- */
 
-KrunGpuDevice krun_gpu_device_new(uint32_t virgl_flags, KrunDisplayBackend backend);
-typedef KrunGpuDevice (*krun_gpu_device_new_fn)(uint32_t virgl_flags, KrunDisplayBackend backend);
+/**
+ * Create a GPU device with the requested guest capsets and a no-op display backend.
+ *
+ * An empty mask selects Rutabaga's CPU-backed 2D backend.
+ * `CROSS_DOMAIN` can be used alone or with either renderer.
+ * Unknown bits or capsets from both renderers return `InvalidParam`.
+ * Virglrenderer capsets require `gpu-virglrenderer`. Gfxstream capsets require
+ * `gpu-gfxstream`. Requesting a renderer missing from the build returns `FeatureDisabled`.
+ */
+KrunGpuDevice krun_gpu_device_new(uint64_t capsets, KrunError* err_out);
+typedef KrunGpuDevice (*krun_gpu_device_new_fn)(uint64_t capsets, KrunError* err_out);
+/** Replace the display backend and its scanouts. */
+void krun_gpu_device_set_display_backend(KrunGpuDevice handle, KrunDisplayBackend backend);
+typedef void (*krun_gpu_device_set_display_backend_fn)(KrunGpuDevice handle, KrunDisplayBackend backend);
+/** Use EGL for the host renderer. Defaults to off. */
+void krun_gpu_device_use_egl(KrunGpuDevice* handle, bool enable);
+typedef void (*krun_gpu_device_use_egl_fn)(KrunGpuDevice* handle, bool enable);
+/**
+ * Use GLES for virglrenderer's host context.
+ * For gfxstream, the GLES capset controls GLES support.
+ */
+void krun_gpu_device_use_gles(KrunGpuDevice* handle, bool enable);
+typedef void (*krun_gpu_device_use_gles_fn)(KrunGpuDevice* handle, bool enable);
+void krun_gpu_device_use_surfaceless(KrunGpuDevice* handle, bool enable);
+typedef void (*krun_gpu_device_use_surfaceless_fn)(KrunGpuDevice* handle, bool enable);
+/** Use the virglrenderer render server. Venus always enables it. */
+void krun_gpu_device_render_server(KrunGpuDevice* handle, bool enable);
+typedef void (*krun_gpu_device_render_server_fn)(KrunGpuDevice* handle, bool enable);
+#if !(defined(_WIN32))
+/**
+ * Take ownership of a virglrenderer server descriptor and enable the server.
+ * Pass `None` to clear the descriptor.
+ */
+void krun_gpu_device_set_render_server_fd(KrunGpuDevice handle, int fd);
+typedef void (*krun_gpu_device_set_render_server_fd_fn)(KrunGpuDevice handle, int fd);
+#endif
 void krun_gpu_device_shm_size(KrunGpuDevice* handle, size_t size);
 typedef void (*krun_gpu_device_shm_size_fn)(KrunGpuDevice* handle, size_t size);
+#if (defined(__linux__) && !defined(__ANDROID__))
+/**
+ * Set or clear one host socket path. Setting a path requires `CROSS_DOMAIN`.
+ * Pass `None` (`KRUN_STR(NULL)` in C) to clear the path.
+ */
+KrunResult krun_gpu_device_set_cross_domain_channel_path(KrunGpuDevice handle, uint32_t channel, KrunStr path, KrunError* err_out);
+typedef KrunResult (*krun_gpu_device_set_cross_domain_channel_path_fn)(KrunGpuDevice handle, uint32_t channel, KrunStr path, KrunError* err_out);
+#endif
+#if (defined(__linux__) && !defined(__ANDROID__))
+/**
+ * Discover one Wayland, X11, or PipeWire socket from the host environment.
+ * Setting a path requires `CROSS_DOMAIN`.
+ */
+KrunResult krun_gpu_device_set_cross_domain_channel_from_env(KrunGpuDevice handle, uint32_t channel, KrunError* err_out);
+typedef KrunResult (*krun_gpu_device_set_cross_domain_channel_from_env_fn)(KrunGpuDevice handle, uint32_t channel, KrunError* err_out);
+#endif
+#if (defined(__linux__) && !defined(__ANDROID__))
+/**
+ * Set or clear the DRM render node for virglrenderer EGL.
+ * Setting a path requires a capset mask without `CROSS_DOMAIN`.
+ */
+KrunResult krun_gpu_device_set_drm_render_node(KrunGpuDevice handle, KrunStr path, KrunError* err_out);
+typedef KrunResult (*krun_gpu_device_set_drm_render_node_fn)(KrunGpuDevice handle, KrunStr path, KrunError* err_out);
+#endif
 void krun_gpu_device_destroy(KrunGpuDevice handle);
 typedef void (*krun_gpu_device_destroy_fn)(KrunGpuDevice handle);
 

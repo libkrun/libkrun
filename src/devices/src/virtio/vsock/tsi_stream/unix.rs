@@ -870,6 +870,7 @@ mod tests {
 
     use crate::virtio::Queue as VirtQueue;
     use crate::virtio::vsock::muxer_rxq::MuxerRxQ;
+    use crate::virtio::vsock::proxy_map::ProxyKey;
     use crate::virtio::vsock::tsi_stream::TsiStreamProxy;
 
     fn bound_listener(family: u16, sharing: bool) -> (OwnedFd, SockaddrStorage) {
@@ -921,7 +922,7 @@ mod tests {
         let mut proxy = TsiStreamProxy::new_reverse(
             1024 << 32 | 620,
             3,
-            1,
+            ProxyKey { id: 1, token: 0 },
             AddressFamily::Inet,
             620,
             1024,

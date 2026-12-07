@@ -572,9 +572,10 @@ impl Vmm {
         host_addr: u64,
         guest_addr: u64,
         len: u64,
+        writable: bool,
     ) {
         self.vm
-            .add_mapping(reply_sender, host_addr, guest_addr, len);
+            .add_mapping(reply_sender, host_addr, guest_addr, len, writable);
     }
 
     #[cfg(target_os = "macos")]
