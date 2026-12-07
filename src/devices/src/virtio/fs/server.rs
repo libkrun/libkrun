@@ -911,7 +911,7 @@ impl<F: FileSystem + Sync> Server<F> {
             supported |= FsOptions::ALLOW_IDMAP;
         }
 
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
             supported |= FsOptions::SECURITY_CTX;
         }
 
