@@ -1,18 +1,20 @@
 // Windows passthrough filesystem — inspired by the macOS implementation.
-// Uses NTFS file index + volume serial for inode identity and
-// Alternate Data Streams (ADS) for extended-attribute emulation.
+// Uses NTFS file index + volume serial for inode identity, and NTFS extended
+// attributes for Linux metadata and xattr emulation.
 
 use super::super::inode_alloc::InodeAllocator;
 pub use super::super::{CachePolicy, PermissionSemantics};
+use core::ffi::c_void;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io;
 use std::mem::{self, ManuallyDrop};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,30 +23,31 @@ use libc::S_IFREG;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_ACCESS_INFORMATION, FILE_ALL_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE,
-    FILE_DISPOSITION_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-    FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_OVERWRITE, FILE_OVERWRITE_IF,
-    FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
-    FileAccessInformation, FileAllInformation, FileAttributeTagInformation,
-    FileDispositionInformation, FileIdBothDirectoryInformation, FileStatInformation,
-    FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK, LX_FILE_METADATA_HAS_GID,
-    LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile, NtQueryDirectoryFile,
-    NtQueryInformationByName, NtQueryInformationFile, NtSetEaFile, NtSetInformationFile,
-    NtWriteFile, RtlNtStatusToDosErrorNoTeb,
+    FILE_DISPOSITION_INFORMATION, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF,
+    FILE_OPEN_REPARSE_POINT, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
+    FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation, FileAllInformation,
+    FileAttributeTagInformation, FileDispositionInformation, FileIdBothDirectoryInformation,
+    FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
+    LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
+    NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName, NtQueryInformationFile,
+    NtSetEaFile, NtSetInformationFile, RtlNtStatusToDosErrorNoTeb,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME,
-    ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-    STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS,
-    STATUS_INVALID_PARAMETER, STATUS_NO_MORE_FILES, STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED,
-    UNICODE_STRING,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, NTSTATUS, STATUS_BUFFER_OVERFLOW, STATUS_INVALID_DEVICE_REQUEST,
+    STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NO_EAS_ON_FILE,
+    STATUS_NO_MORE_FILES, STATUS_NONEXISTENT_EA_ENTRY, STATUS_NOT_IMPLEMENTED,
+    STATUS_NOT_SUPPORTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DeleteFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_BASIC_INFO, FILE_END_OF_FILE_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
-    FileBasicInfo, FileEndOfFileInfo, GetDiskFreeSpaceExW, GetVolumeInformationByHandleW,
-    GetVolumePathNameW, SetFileInformationByHandle,
+    FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_END_OF_FILE_INFO,
+    FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, FileEndOfFileInfo,
+    GetDiskFreeSpaceExW, GetVolumeInformationByHandleW, GetVolumePathNameW,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
@@ -63,7 +66,24 @@ use super::super::fuse;
 use super::super::multikey::MultikeyBTreeMap;
 use super::fs_utils::{ebadf, einval, enosys, win_err_to_linux};
 
-const SECURITY_CAPABILITY_STREAM: &str = ":security.capability";
+// Every Linux xattr except `security.capability`, packed as `[name_len: u8]
+// [value_len: u16 LE][name][value]` entries. One EA holds them all because NTFS
+// compares EA names without regard to case.
+const KRUN_XATTR_EA: &[u8] = b"$KRUNXATTR";
+// The raw `vfs_cap_data` of `security.capability`, kept apart so dropping it
+// needs no read.
+const KRUN_CAP_EA: &[u8] = b"$KRUNCAP";
+const SECURITY_CAPABILITY: &[u8] = b"security.capability";
+
+// A FILE_FULL_EA_INFORMATION header, then the NUL-terminated name and the value.
+const EA_HEADER_LEN: usize = mem::offset_of!(FILE_FULL_EA_INFORMATION, EaName);
+const EA_NAME_LENGTH_OFFSET: usize = mem::offset_of!(FILE_FULL_EA_INFORMATION, EaNameLength);
+const EA_VALUE_LENGTH_OFFSET: usize = mem::offset_of!(FILE_FULL_EA_INFORMATION, EaValueLength);
+const MAX_EA_VALUE_LEN: usize = u16::MAX as usize;
+// One FILE_FULL_EA_INFORMATION entry with the longest name and value it can hold.
+const MAX_EA_LEN: usize = EA_HEADER_LEN + u8::MAX as usize + 1 + MAX_EA_VALUE_LEN;
+// The bytes `pack_xattrs` puts before each name and value.
+const PACKED_XATTR_HEADER_LEN: usize = 3;
 
 const UID_MAX: u32 = u32::MAX - 1;
 
@@ -106,6 +126,50 @@ impl Drop for HandleGuard {
     fn drop(&mut self) {
         if self.0 != INVALID_HANDLE_VALUE && !self.0.is_null() {
             unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Removes the entry created at `path` when dropped before `keep`, so a failure after the
+/// host entry was created leaves nothing the guest was never told about. `remove_file`
+/// removes a file or a file symlink, and `remove_dir` the directory or directory symlink
+/// it refuses.
+struct CreatedEntry {
+    path: PathBuf,
+    remove: bool,
+}
+
+impl CreatedEntry {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            remove: true,
+        }
+    }
+
+    /// An entry a drop leaves alone until `mark_created` records that the open made it, so a
+    /// failed open of an entry that already existed does not remove it. It is declared
+    /// before the handle it guards, so the entry is closed when the drop removes it.
+    fn pending(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            remove: false,
+        }
+    }
+
+    fn mark_created(&mut self) {
+        self.remove = true;
+    }
+
+    fn keep(mut self) {
+        self.remove = false;
+    }
+}
+
+impl Drop for CreatedEntry {
+    fn drop(&mut self) {
+        if self.remove {
+            let _ = fs::remove_file(&self.path).or_else(|_| fs::remove_dir(&self.path));
         }
     }
 }
@@ -156,7 +220,7 @@ struct InodeData {
     path: RwLock<Arc<PathBuf>>,
     wide_path: RwLock<Arc<Vec<u16>>>,
     refcount: AtomicU64,
-    // Set once a write has dropped the capability stream and the suid/sgid bits, so the
+    // Set once a write has dropped `security.capability` and the suid/sgid bits, so the
     // guest's kill-priv flag on every later write costs no host I/O. Only this server
     // writes them and the guest cannot set `security.capability`, so only `setattr` can
     // bring them back; a host process editing them directly is not noticed until the
@@ -164,6 +228,8 @@ struct InodeData {
     privs_dropped: AtomicBool,
     // The stored owner and mode as last read, with the entry's ChangeTime then.
     override_stat: Mutex<Option<(i64, OverrideStat)>>,
+    // Serializes the read-modify-write of the packed xattr EA.
+    xattr_lock: Mutex<()>,
 }
 
 impl InodeData {
@@ -417,7 +483,7 @@ fn query_information<T>(handle: HANDLE, info: &mut T, class: i32) -> NTSTATUS {
         NtQueryInformationFile(
             handle,
             &mut iosb,
-            info as *mut T as *mut core::ffi::c_void,
+            info as *mut T as *mut c_void,
             mem::size_of::<T>() as u32,
             class,
         )
@@ -507,7 +573,7 @@ fn query_information_by_name<T>(path: &Path, class: i32) -> io::Result<Option<T>
         NtQueryInformationByName(
             &oa,
             &mut iosb,
-            &mut info as *mut T as *mut core::ffi::c_void,
+            &mut info as *mut T as *mut c_void,
             mem::size_of::<T>() as u32,
             class,
         )
@@ -734,12 +800,6 @@ fn read_lx_symlink_by_handle(handle: HANDLE) -> io::Result<Vec<u8>> {
     Ok(buffer[8..8 + data_len].to_vec())
 }
 
-fn ads_stream_path(base: &Path, stream_suffix: &str) -> PathBuf {
-    let mut s = base.as_os_str().to_os_string();
-    s.push(stream_suffix);
-    PathBuf::from(s)
-}
-
 /// The ownership and mode the WSL metadata extended attributes of `lx` hold, if any.
 fn lx_metadata(lx: &FILE_STAT_LX_INFORMATION) -> Option<OverrideStat> {
     let has = |flag| lx.LxFlags & flag != 0;
@@ -765,59 +825,116 @@ fn read_metadata(path: &Path) -> OverrideStat {
         .unwrap_or((None, None, None))
 }
 
-/// Set the WSL metadata extended attributes of the entry at `path` for the values given,
-/// leaving the others alone.
-fn write_lx_metadata(path: &Path, stat: OverrideStat) -> io::Result<()> {
-    let h = HandleGuard(open_handle(
-        path,
-        &OpenFlags {
-            desired_access: FILE_WRITE_EA,
-            create_disposition: FILE_OPEN,
-            create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-        },
-    )?);
-    set_lx_metadata(h.as_raw(), stat)
-}
-
-/// As `write_lx_metadata`, through `handle`, which needs `FILE_WRITE_EA` access.
-fn set_lx_metadata(handle: HANDLE, (uid, gid, mode): OverrideStat) -> io::Result<()> {
-    let attributes: Vec<(&[u8], u32)> = [
+/// The extended attributes holding the parts of `stat` that are set.
+fn lx_metadata_values((uid, gid, mode): OverrideStat) -> Vec<(&'static [u8], Vec<u8>)> {
+    [
         (b"$LXUID".as_slice(), uid),
         (b"$LXGID".as_slice(), gid),
         (b"$LXMOD".as_slice(), mode),
     ]
     .into_iter()
-    .filter_map(|(name, value)| Some((name, value?)))
-    .collect();
+    .filter_map(|(name, value)| Some((name, value?.to_le_bytes().to_vec())))
+    .collect()
+}
 
+/// The entries of an owned extended attribute list, as references.
+fn ea_pairs<'a>(values: &'a [(&'static [u8], Vec<u8>)]) -> Vec<(&'a [u8], &'a [u8])> {
+    values
+        .iter()
+        .map(|(name, value)| (*name, value.as_slice()))
+        .collect()
+}
+
+/// A byte buffer aligned for the `FILE_FULL_EA_INFORMATION` and `FILE_GET_EA_INFORMATION`
+/// lists that NtSetEaFile and NtQueryEaFile read and write, which must be four-byte
+/// aligned: the kernel rejects a misaligned buffer with STATUS_DATATYPE_MISALIGNMENT.
+struct EaBuffer {
+    words: Vec<u32>,
+    len: usize,
+}
+
+impl EaBuffer {
+    fn with_len(len: usize) -> Self {
+        let mut buffer = Self {
+            words: Vec::new(),
+            len: 0,
+        };
+        buffer.resize(len);
+        buffer
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn resize(&mut self, len: usize) {
+        let old = self.len;
+        self.words.resize(len.div_ceil(mem::size_of::<u32>()), 0);
+        self.len = len;
+        if len > old {
+            self.as_bytes_mut()[old..].fill(0);
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        let len = self.len;
+        self.resize(len + 1);
+        self.as_bytes_mut()[len] = byte;
+    }
+
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        let len = self.len;
+        self.resize(len + bytes.len());
+        self.as_bytes_mut()[len..].copy_from_slice(bytes);
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: the first `len` bytes of `words` are initialised.
+        unsafe { slice::from_raw_parts(self.words.as_ptr() as *const u8, self.len) }
+    }
+
+    fn as_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as `as_bytes`; this is the only mutable view.
+        unsafe { slice::from_raw_parts_mut(self.words.as_mut_ptr() as *mut u8, self.len) }
+    }
+
+    fn as_ptr(&self) -> *const c_void {
+        self.words.as_ptr() as *const c_void
+    }
+
+    fn as_mut_ptr(&mut self) -> *mut c_void {
+        self.words.as_mut_ptr() as *mut c_void
+    }
+}
+
+/// Set the extended attributes `eas` of the entry open as `handle`, which needs
+/// `FILE_WRITE_EA` access. An empty value deletes the attribute.
+fn set_eas(handle: HANDLE, eas: &[(&[u8], &[u8])]) -> io::Result<()> {
+    debug_assert!(!eas.is_empty());
     // A FILE_FULL_EA_INFORMATION list: each entry is NextEntryOffset, Flags, EaNameLength,
     // EaValueLength, the NUL-terminated name and the value, padded to 4 bytes but the last.
-    let mut buf = Vec::new();
-    for (i, (name, value)) in attributes.iter().enumerate() {
+    let mut buf = EaBuffer::with_len(0);
+    for (i, (name, value)) in eas.iter().enumerate() {
+        debug_assert!(name.len() <= u8::MAX as usize);
+        debug_assert!(value.len() <= MAX_EA_VALUE_LEN);
         let start = buf.len();
         buf.extend_from_slice(&0u32.to_le_bytes());
         buf.push(0);
         buf.push(name.len() as u8);
-        buf.extend_from_slice(&(mem::size_of::<u32>() as u16).to_le_bytes());
+        buf.extend_from_slice(&(value.len() as u16).to_le_bytes());
         buf.extend_from_slice(name);
         buf.push(0);
-        buf.extend_from_slice(&value.to_le_bytes());
-        if i + 1 < attributes.len() {
-            buf.resize(buf.len().next_multiple_of(4), 0);
-            let next = (buf.len() - start) as u32;
-            buf[start..start + 4].copy_from_slice(&next.to_le_bytes());
+        buf.extend_from_slice(value);
+        if i + 1 < eas.len() {
+            let padded = buf.len().next_multiple_of(4);
+            buf.resize(padded);
+            let next = (padded - start) as u32;
+            buf.as_bytes_mut()[start..start + 4].copy_from_slice(&next.to_le_bytes());
         }
     }
 
     let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
-    let status = unsafe {
-        NtSetEaFile(
-            handle,
-            &mut iosb,
-            buf.as_ptr() as *const core::ffi::c_void,
-            buf.len() as u32,
-        )
-    };
+    let status = unsafe { NtSetEaFile(handle, &mut iosb, buf.as_ptr(), buf.len() as u32) };
     if status < 0 {
         Err(nt_status_to_io_error(status))
     } else {
@@ -825,162 +942,206 @@ fn set_lx_metadata(handle: HANDLE, (uid, gid, mode): OverrideStat) -> io::Result
     }
 }
 
-/// Store ownership and mode for the entry at `path` in its WSL metadata extended
-/// attributes, which the by-name query a lookup makes returns for free.
-fn write_metadata(path: &Path, stat: OverrideStat) -> io::Result<()> {
-    write_lx_metadata(path, stat).map_err(win_err_to_linux)
+/// The value of extended attribute `name` of the entry open as `handle`, which needs
+/// `FILE_READ_EA` access, or an empty vector when it has none.
+fn query_ea(handle: HANDLE, name: &[u8]) -> io::Result<Vec<u8>> {
+    Ok(query_eas(handle, &[name])?
+        .into_iter()
+        .next()
+        .map_or_else(Vec::new, |(_, value)| value))
 }
 
-/// As `write_metadata`, for an entry just created at `path`, and still open as `handle` when
-/// given.
-fn write_new_metadata(path: &Path, handle: Option<HANDLE>, stat: OverrideStat) -> io::Result<()> {
-    let result = match handle {
-        Some(h) => match set_lx_metadata(h, stat) {
-            // A handle opened for reading only lacks FILE_WRITE_EA.
-            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
-                write_lx_metadata(path, stat)
+/// The `(name, value)` pairs of the extended attributes `names` of the entry open as
+/// `handle`, which needs `FILE_READ_EA` access. Attributes it does not have are left out.
+fn query_eas(handle: HANDLE, names: &[&[u8]]) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    // A FILE_GET_EA_INFORMATION list: each entry is NextEntryOffset, EaNameLength and the
+    // NUL-terminated name, padded to 4 bytes but the last.
+    let mut list = EaBuffer::with_len(0);
+    for (i, name) in names.iter().enumerate() {
+        let start = list.len();
+        list.extend_from_slice(&0u32.to_le_bytes());
+        list.push(name.len() as u8);
+        list.extend_from_slice(name);
+        list.push(0);
+        if i + 1 < names.len() {
+            let padded = list.len().next_multiple_of(4);
+            list.resize(padded);
+            let next = (padded - start) as u32;
+            list.as_bytes_mut()[start..start + 4].copy_from_slice(&next.to_le_bytes());
+        }
+    }
+
+    let mut buf = EaBuffer::with_len(512);
+    loop {
+        let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
+        let status = unsafe {
+            NtQueryEaFile(
+                handle,
+                &mut iosb,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                false,
+                list.as_ptr(),
+                list.len() as u32,
+                ptr::null(),
+                true,
+            )
+        };
+        if status == STATUS_NO_EAS_ON_FILE || status == STATUS_NONEXISTENT_EA_ENTRY {
+            return Ok(Vec::new());
+        }
+        if status == STATUS_BUFFER_OVERFLOW {
+            let limit = MAX_EA_LEN.saturating_mul(names.len().max(1));
+            let grown = (buf.len() * 2).min(limit);
+            if grown == buf.len() {
+                return Err(nt_status_to_io_error(status));
             }
-            result => result,
-        },
-        None => write_lx_metadata(path, stat),
-    };
-    result.map_err(win_err_to_linux)
-}
-
-/// Delete the ADS stream that emulates `security.capability`. Returns whether the stream
-/// is gone, including when it never existed.
-fn remove_security_capability(path: &Path) -> bool {
-    let ads = ads_stream_path(path, SECURITY_CAPABILITY_STREAM);
-    let wide: Vec<u16> = ads
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let ret = unsafe { DeleteFileW(wide.as_ptr()) };
-    if ret == 0 {
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() != Some(2) {
-            warn!("remove security.capability ADS: {e}");
-            return false;
+            buf.resize(grown);
+            continue;
         }
-    }
-    true
-}
-
-/// Open an ADS stream relative to an open file/directory handle, which spares resolving the
-/// entry's path again. `stream_suffix` must include the leading colon, e.g. `":stat"`.
-fn open_ads_by_handle(
-    file_handle: HANDLE,
-    stream_suffix: &str,
-    desired_access: u32,
-    create_disposition: u32,
-) -> io::Result<HANDLE> {
-    let mut wide: Vec<u16> = stream_suffix.encode_utf16().collect();
-    wide.push(0);
-    let byte_len = (wide.len() - 1) * 2;
-
-    let mut us = UNICODE_STRING {
-        Length: byte_len as u16,
-        MaximumLength: (byte_len + 2) as u16,
-        Buffer: wide.as_mut_ptr(),
-    };
-
-    let oa = OBJECT_ATTRIBUTES {
-        Length: mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: file_handle,
-        ObjectName: &mut us,
-        Attributes: 0,
-        SecurityDescriptor: std::ptr::null(),
-        SecurityQualityOfService: std::ptr::null(),
-    };
-
-    let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
-    let mut h: HANDLE = INVALID_HANDLE_VALUE;
-
-    let status = unsafe {
-        NtCreateFile(
-            &mut h,
-            desired_access | SYNCHRONIZE,
-            &oa,
-            &mut iosb,
-            std::ptr::null(),
-            FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            create_disposition,
-            FILE_SYNCHRONOUS_IO_NONALERT,
-            std::ptr::null(),
-            0,
-        )
-    };
-
-    if status < 0 {
-        Err(nt_status_to_io_error(status))
-    } else {
-        Ok(h)
+        if status < 0 {
+            return Err(nt_status_to_io_error(status));
+        }
+        let returned = &buf.as_bytes()[..iosb.Information.min(buf.len())];
+        return Ok(parse_ea_entries(returned));
     }
 }
 
-/// Write data to an ADS stream relative to an open file/directory handle.
-/// `stream_suffix` must include the leading colon, e.g. `":stat"`.
-fn write_ads_by_handle(file_handle: HANDLE, stream_suffix: &str, data: &[u8]) -> io::Result<()> {
-    let h = open_ads_by_handle(file_handle, stream_suffix, GENERIC_WRITE, FILE_OVERWRITE_IF)?;
-
-    let mut write_iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
-    let write_status = unsafe {
-        NtWriteFile(
-            h,
-            std::ptr::null_mut(),
-            None,
-            std::ptr::null(),
-            &mut write_iosb,
-            data.as_ptr() as *const core::ffi::c_void,
-            data.len() as u32,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    unsafe { CloseHandle(h) };
-
-    if write_status >= 0 {
-        Ok(())
-    } else {
-        Err(nt_status_to_io_error(write_status))
+/// The `(name, value)` pairs in a `FILE_FULL_EA_INFORMATION` list, stopping at the first
+/// entry that does not fit the bytes the file system reported.
+fn parse_ea_entries(eas: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut entries = Vec::new();
+    let mut pos = 0;
+    while let Some(header) = eas.get(pos..pos + EA_HEADER_LEN) {
+        let name_start = pos + EA_HEADER_LEN;
+        let value_start = name_start + header[EA_NAME_LENGTH_OFFSET] as usize + 1;
+        let value_len = u16::from_le_bytes([
+            header[EA_VALUE_LENGTH_OFFSET],
+            header[EA_VALUE_LENGTH_OFFSET + 1],
+        ]) as usize;
+        let Some(value) = eas.get(value_start..value_start + value_len) else {
+            break;
+        };
+        entries.push((eas[name_start..value_start - 1].to_vec(), value.to_vec()));
+        let next = u32::from_le_bytes(header[..mem::size_of::<u32>()].try_into().unwrap()) as usize;
+        if next == 0 {
+            break;
+        }
+        pos += next;
     }
+    entries
 }
 
-/// Open an alternate data stream of the entry a path names, not of the entry a symlink there
-/// names: a symlink's owner, mode and xattrs are its own. `fs::read` and `fs::write` resolve a
-/// symlink before opening its stream.
-fn open_ads(ads: &Path, desired_access: u32, create_disposition: u32) -> io::Result<File> {
-    let handle = open_handle(
-        ads,
+/// Open the entry at `path` for extended attribute access, not the entry a symlink there
+/// names: a symlink's xattrs are its own.
+fn open_for_ea(path: &Path, desired_access: u32) -> io::Result<HandleGuard> {
+    open_handle(
+        path,
         &OpenFlags {
             desired_access,
-            create_disposition,
+            create_disposition: FILE_OPEN,
             create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
         },
-    )?;
-    Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
+    )
+    .map(HandleGuard)
 }
 
-fn read_ads(ads: &Path) -> io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    open_ads(ads, GENERIC_READ, FILE_OPEN)?.read_to_end(&mut data)?;
-    Ok(data)
+/// Set the extended attributes `eas` of the entry at `path`.
+fn write_eas(path: &Path, eas: &[(&[u8], &[u8])]) -> io::Result<()> {
+    set_eas(open_for_ea(path, FILE_WRITE_EA)?.as_raw(), eas)
 }
 
-fn write_ads(ads: &Path, data: &[u8]) -> io::Result<()> {
-    open_ads(ads, GENERIC_WRITE, FILE_OVERWRITE_IF)?.write_all(data)
+/// Delete `security.capability` from the entry at `path`.
+fn drop_capability(path: &Path) -> io::Result<()> {
+    write_eas(path, &[(KRUN_CAP_EA, &[] as &[u8])])
 }
 
-fn ads_exists(ads: &Path) -> bool {
-    open_ads(ads, FILE_READ_ATTRIBUTES, FILE_OPEN).is_ok()
+/// The xattrs packed in a `$KRUNXATTR` value, in the order they were written.
+fn parse_xattrs(blob: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut xattrs = Vec::new();
+    let mut pos = 0;
+    while pos + 3 <= blob.len() {
+        let name_len = blob[pos] as usize;
+        let value_len = u16::from_le_bytes([blob[pos + 1], blob[pos + 2]]) as usize;
+        let start = pos + 3;
+        let Some(end) = start
+            .checked_add(name_len + value_len)
+            .filter(|end| *end <= blob.len())
+        else {
+            break;
+        };
+        xattrs.push((
+            blob[start..start + name_len].to_vec(),
+            blob[start + name_len..end].to_vec(),
+        ));
+        pos = end;
+    }
+    xattrs
 }
 
-/// Store a security context as an ADS named after `secctx.name`.
-fn write_secctx(path: &Path, secctx: SecContext) -> io::Result<()> {
-    let stream_name = format!(":{}", secctx.name.to_string_lossy());
-    write_ads(&ads_stream_path(path, &stream_name), &secctx.secctx).map_err(win_err_to_linux)
+/// Pack `xattrs` into a `$KRUNXATTR` value. Names must be 1..=255 bytes and values at most
+/// 65535, as `check_xattr_name`, `check_secctx` and the `setxattr` value check ensure.
+fn pack_xattrs(xattrs: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let mut blob = Vec::new();
+    for (name, value) in xattrs {
+        debug_assert!(!name.is_empty() && name.len() <= u8::MAX as usize);
+        debug_assert!(value.len() <= MAX_EA_VALUE_LEN);
+        blob.push(name.len() as u8);
+        blob.extend_from_slice(&(value.len() as u16).to_le_bytes());
+        blob.extend_from_slice(name);
+        blob.extend_from_slice(value);
+    }
+    blob
+}
+
+/// Reject a security context whose packed entry `$KRUNXATTR` cannot hold.
+fn check_secctx(secctx: Option<&SecContext>) -> io::Result<()> {
+    let Some(secctx) = secctx else {
+        return Ok(());
+    };
+    let name = secctx.name.as_bytes();
+    // The guest must not forge `security.capability`, which is kept apart in `$KRUNCAP`.
+    if is_reserved_xattr(name) {
+        return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
+    }
+    // The packed entry carries a three-byte header, and its length is the value of the
+    // extended attribute, itself limited to 16 bits.
+    let packed_len = PACKED_XATTR_HEADER_LEN + name.len() + secctx.secctx.len();
+    if name.is_empty() || name.len() > u8::MAX as usize || packed_len > MAX_EA_VALUE_LEN {
+        return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::E2BIG)));
+    }
+    Ok(())
+}
+
+/// Store ownership and mode for an entry just created at `path`, and still open as `handle`
+/// when given. A security context the guest sent is stored in the same call.
+fn write_new_metadata(
+    path: &Path,
+    handle: Option<HANDLE>,
+    stat: OverrideStat,
+    secctx: Option<&SecContext>,
+) -> io::Result<()> {
+    check_secctx(secctx)?;
+    let mut values = lx_metadata_values(stat);
+    if let Some(secctx) = secctx {
+        let xattrs = [(secctx.name.as_bytes().to_vec(), secctx.secctx.clone())];
+        values.push((KRUN_XATTR_EA, pack_xattrs(&xattrs)));
+    }
+    let eas = ea_pairs(&values);
+    let result = match handle {
+        Some(h) => match set_eas(h, &eas) {
+            // A handle opened for reading only lacks FILE_WRITE_EA.
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => write_eas(path, &eas),
+            result => result,
+        },
+        None => write_eas(path, &eas),
+    };
+    match result {
+        // A volume without extended attributes stores nothing, and the create still
+        // succeeds with no stored metadata.
+        Err(e) if e.raw_os_error() == Some(ERROR_EAS_NOT_SUPPORTED as i32) => Ok(()),
+        result => result.map_err(win_err_to_linux),
+    }
 }
 
 /// Clear suid/sgid bits from mode.
@@ -999,86 +1160,25 @@ fn clear_suid_sgid(mode: u32) -> u32 {
     new_mode
 }
 
-// ADS-backed generic xattr helpers
-fn ads_xattr_path(base: &Path, name: &CStr) -> PathBuf {
-    let attr_name = name.to_string_lossy();
-    let mut s = base.as_os_str().to_os_string();
-    s.push(format!(":{}", attr_name));
-    PathBuf::from(s)
+/// Whether a name names the `security.capability` this backend keeps apart from the packed
+/// xattrs. Linux xattr names are case-sensitive.
+fn is_reserved_xattr(name: &[u8]) -> bool {
+    name == SECURITY_CAPABILITY
 }
 
-/// Refuse an xattr name that does not name a stream of its own.
-///
-/// An xattr is a stream appended to the entry's path after a `:`, so a name holding one more
-/// reaches a stream the request did not name — `:$DATA` is the entry's own contents — and a name
-/// holding a separator reaches the streams of another entry. A name may not end in a dot or a
-/// space either: Win32 drops them from a path without the `\\?\` prefix, where such a name would
-/// reach the stream named without them.
-fn check_xattr_name(name: &CStr) -> io::Result<()> {
-    let bytes = name.to_bytes();
-    if bytes.is_empty()
-        || bytes.iter().any(|b| matches!(b, b'\\' | b'/' | b':'))
-        || matches!(bytes.last(), Some(b'.' | b' '))
-    {
+/// Reject an xattr name `$KRUNXATTR` cannot frame. The guest kernel enforces the same limits.
+fn check_xattr_name(name: &[u8]) -> io::Result<()> {
+    if name.is_empty() {
         return Err(einval());
+    }
+    if name.len() > u8::MAX as usize {
+        return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ERANGE)));
     }
     Ok(())
 }
 
-/// Whether a name reaches a stream this backend keeps for itself. NTFS matches a stream name
-/// without regard to case, so this comparison cannot either.
-fn is_reserved_xattr(name: &[u8]) -> bool {
-    name.eq_ignore_ascii_case(b"security.capability")
-}
-
-fn ads_list_streams(path: &Path) -> io::Result<Vec<String>> {
-    use windows_sys::Win32::Storage::FileSystem::*;
-
-    let wide = path_to_wide(path);
-    let mut fsd: WIN32_FIND_STREAM_DATA = unsafe { mem::zeroed() };
-    let h = unsafe {
-        FindFirstStreamW(
-            wide.as_ptr(),
-            FindStreamInfoStandard,
-            &mut fsd as *mut _ as *mut _,
-            0,
-        )
-    };
-    if h == INVALID_HANDLE_VALUE {
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(38) {
-            return Ok(Vec::new());
-        }
-        return Err(e);
-    }
-
-    let mut out = Vec::new();
-    loop {
-        let len = fsd
-            .cStreamName
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(fsd.cStreamName.len());
-        let name = OsString::from_wide(&fsd.cStreamName[..len])
-            .to_string_lossy()
-            .to_string();
-
-        if name != "::$DATA"
-            && let Some(stripped) = name.strip_prefix(':')
-            && let Some(attr) = stripped.strip_suffix(":$DATA")
-            && !attr.is_empty()
-        {
-            out.push(attr.to_string());
-        }
-
-        if unsafe { FindNextStreamW(h, &mut fsd as *mut _ as *mut _) } == 0 {
-            break;
-        }
-    }
-    unsafe {
-        FindClose(h);
-    }
-    Ok(out)
+fn enodata() -> io::Error {
+    io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA))
 }
 
 #[derive(Clone, Copy)]
@@ -1116,13 +1216,14 @@ fn parse_linux_open_flags(linux_flags: i32, writeback: bool) -> OpenFlags {
     if flags & LINUX_O_CREAT != 0 {
         if flags & LINUX_O_EXCL != 0 {
             disposition = FILE_CREATE;
-        } else if flags & LINUX_O_TRUNC != 0 {
-            disposition = FILE_OVERWRITE_IF;
         } else {
             disposition = FILE_OPEN_IF;
         }
-    } else if flags & LINUX_O_TRUNC != 0 {
-        disposition = FILE_OVERWRITE;
+    }
+    // The O_TRUNC dispositions overwrite by replacing the file, which drops the extended
+    // attributes holding its Linux metadata. Callers truncate the opened file instead,
+    // which like Linux asks for write access whatever mode the guest opened it with.
+    if flags & LINUX_O_TRUNC != 0 {
         access |= GENERIC_WRITE;
     }
 
@@ -1326,7 +1427,7 @@ fn set_delete_disposition(handle: HANDLE) -> io::Result<()> {
         NtSetInformationFile(
             handle,
             &mut iosb,
-            &info as *const _ as *const core::ffi::c_void,
+            &info as *const _ as *const c_void,
             mem::size_of::<FILE_DISPOSITION_INFORMATION>() as u32,
             FileDispositionInformation,
         )
@@ -1391,7 +1492,7 @@ fn set_file_basic_info(
         SetFileInformationByHandle(
             h,
             FileBasicInfo,
-            &info as *const _ as *const core::ffi::c_void,
+            &info as *const _ as *const c_void,
             mem::size_of::<FILE_BASIC_INFO>() as u32,
         )
     };
@@ -1408,7 +1509,7 @@ fn set_file_size_by_handle(h: HANDLE, size: i64) -> io::Result<()> {
         SetFileInformationByHandle(
             h,
             FileEndOfFileInfo,
-            &info as *const _ as *const core::ffi::c_void,
+            &info as *const _ as *const c_void,
             mem::size_of::<FILE_END_OF_FILE_INFO>() as u32,
         )
     };
@@ -1562,7 +1663,7 @@ impl PassthroughFs {
         )
     }
 
-    /// Drop the capability stream and the suid/sgid bits, as a write or truncating open by
+    /// Drop `security.capability` and the suid/sgid bits, as a write or truncating open by
     /// an unprivileged guest process requires.
     fn kill_priv(&self, data: &InodeData) {
         if !matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete)
@@ -1572,17 +1673,19 @@ impl PassthroughFs {
         }
 
         let path = data.get_path();
-        let mut dropped = remove_security_capability(&path);
-        if let (uid, gid, Some(mode)) = read_metadata(&path) {
+        let mut values = vec![(KRUN_CAP_EA, Vec::new())];
+        if let (_, _, Some(mode)) = read_metadata(&path) {
             let new_mode = clear_suid_sgid(mode);
-            if new_mode != mode
-                && let Err(e) = write_metadata(&path, (uid, gid, Some(new_mode)))
-            {
-                error!("clear suid/sgid for inode {}: {e}", data.inode);
-                dropped = false;
+            if new_mode != mode {
+                values.push((b"$LXMOD".as_slice(), new_mode.to_le_bytes().to_vec()));
             }
         }
-        if !dropped {
+        // A volume without extended attributes stores no privileges to drop; treating the
+        // failure as success keeps every later write from retrying it.
+        if let Err(e) = write_eas(&path, &ea_pairs(&values))
+            && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
+        {
+            error!("drop privileges for inode {}: {e}", data.inode);
             data.privs_dropped.store(false, Ordering::Relaxed);
         }
     }
@@ -1735,6 +1838,7 @@ impl PassthroughFs {
                         refcount: AtomicU64::new(1),
                         privs_dropped: AtomicBool::new(false),
                         override_stat: Mutex::new(None),
+                        xattr_lock: Mutex::new(()),
                     });
                     write_map.insert(inode, alt_key, Arc::clone(&data));
                     data
@@ -1863,6 +1967,12 @@ impl PassthroughFs {
 
         let data = self.inode_data(inode)?;
         let h = self.open_inode(&data, &oflags).map_err(win_err_to_linux)?;
+        if (linux_flags as i32 & LINUX_O_TRUNC) != 0
+            && let Err(e) = set_file_size_by_handle(h, 0)
+        {
+            unsafe { CloseHandle(h) };
+            return Err(win_err_to_linux(e));
+        }
 
         if kill_priv {
             self.kill_priv(&data);
@@ -1997,7 +2107,7 @@ impl PassthroughFs {
                     None,
                     std::ptr::null(),
                     &mut iosb,
-                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    buf.as_mut_ptr() as *mut c_void,
                     buf.len() as u32,
                     FileIdBothDirectoryInformation,
                     false,
@@ -2097,6 +2207,7 @@ impl FileSystem for PassthroughFs {
                 refcount: AtomicU64::new(2),
                 privs_dropped: AtomicBool::new(false),
                 override_stat: Mutex::new(None),
+                xattr_lock: Mutex::new(()),
             }),
         );
 
@@ -2225,7 +2336,13 @@ impl FileSystem for PassthroughFs {
         umask: u32,
         extensions: Extensions,
     ) -> io::Result<Entry> {
+        if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
+            check_secctx(extensions.secctx.as_ref())?;
+        }
+
         let parent_data = self.inode_data(parent)?;
+        let child_path = child_path(parent_data.get_path().as_path(), name)?;
+        let mut cleanup = CreatedEntry::pending(&child_path);
         let parent_g = HandleGuard(
             self.open_inode(
                 &parent_data,
@@ -2250,15 +2367,10 @@ impl FileSystem for PassthroughFs {
             )
             .map_err(win_err_to_linux)?,
         );
+        cleanup.mark_created();
 
         let dir_mode = mode & !umask;
-        let child_path = child_path(parent_data.get_path().as_path(), name)?;
         if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
-            if let Some(secctx) = extensions.secctx {
-                let stream_name = format!(":{}", secctx.name.to_string_lossy());
-                write_ads_by_handle(child_g.as_raw(), &stream_name, &secctx.secctx)?;
-            }
-
             write_new_metadata(
                 &child_path,
                 Some(child_g.as_raw()),
@@ -2267,17 +2379,20 @@ impl FileSystem for PassthroughFs {
                     Some(ctx.gid),
                     Some(libc::S_IFDIR as u32 | dir_mode),
                 ),
+                extensions.secctx.as_ref(),
             )?;
         }
 
-        self.entry_from_handle(
+        let entry = self.entry_from_handle(
             &ctx,
             parent,
             &parent_data,
             &child_path,
             child_g.as_raw(),
             Some((Some(ctx.uid), Some(ctx.gid), Some(dir_mode))),
-        )
+        )?;
+        cleanup.keep();
+        Ok(entry)
     }
 
     fn rmdir(&self, _ctx: Context, parent: Inode, name: &CStr) -> io::Result<()> {
@@ -2435,8 +2550,10 @@ impl FileSystem for PassthroughFs {
                 // In LinuxComplete mode, preserve permissions and ownership using the WSL
                 // metadata extended attributes.
                 // Check if any state mutation requires updating the metadata
-                let needs_suid_clear = valid.contains(SetattrValid::SIZE)
-                    || valid.intersects(SetattrValid::UID | SetattrValid::GID);
+                let uid_change = valid.contains(SetattrValid::UID) && attr.st_uid < UID_MAX;
+                let gid_change = valid.contains(SetattrValid::GID) && attr.st_gid < UID_MAX;
+                let needs_suid_clear =
+                    valid.contains(SetattrValid::SIZE) || uid_change || gid_change;
 
                 if valid.intersects(SetattrValid::MODE | SetattrValid::UID | SetattrValid::GID)
                     || needs_suid_clear
@@ -2452,39 +2569,41 @@ impl FileSystem for PassthroughFs {
                     }
 
                     // An out-of-range id keeps the stored one.
-                    if valid.contains(SetattrValid::UID) {
-                        if attr.st_uid < UID_MAX {
-                            current_uid = Some(attr.st_uid);
-                        }
+                    if uid_change {
+                        current_uid = Some(attr.st_uid);
                         override_changed = true;
                     }
 
-                    if valid.contains(SetattrValid::GID) {
-                        if attr.st_gid < UID_MAX {
-                            current_gid = Some(attr.st_gid);
-                        }
+                    if gid_change {
+                        current_gid = Some(attr.st_gid);
                         override_changed = true;
                     }
 
                     // If size or ownership changed, clear capabilities and suid/sgid
-                    if needs_suid_clear {
-                        remove_security_capability(&path);
-
-                        if !valid.contains(SetattrValid::MODE)
-                            && let Some(mode) = current_mode
-                        {
-                            let new_mode = clear_suid_sgid(mode);
-                            if new_mode != mode {
-                                current_mode = Some(new_mode);
-                                override_changed = true;
-                            }
+                    if needs_suid_clear
+                        && !valid.contains(SetattrValid::MODE)
+                        && let Some(mode) = current_mode
+                    {
+                        let new_mode = clear_suid_sgid(mode);
+                        if new_mode != mode {
+                            current_mode = Some(new_mode);
+                            override_changed = true;
                         }
                     }
 
-                    // Single unified write if metadata changed
                     if override_changed {
-                        write_metadata(&path, (current_uid, current_gid, current_mode))?;
+                        let mut values =
+                            lx_metadata_values((current_uid, current_gid, current_mode));
+                        if needs_suid_clear {
+                            values.push((KRUN_CAP_EA, Vec::new()));
+                        }
+                        write_eas(&path, &ea_pairs(&values)).map_err(win_err_to_linux)?;
                         data.privs_dropped.store(false, Ordering::Relaxed);
+                    } else if needs_suid_clear
+                        && let Err(e) = drop_capability(&path)
+                        && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
+                    {
+                        return Err(win_err_to_linux(e));
                     }
 
                     // The stored metadata now holds these values, so the reply can
@@ -2666,6 +2785,10 @@ impl FileSystem for PassthroughFs {
         name: &CStr,
         extensions: Extensions,
     ) -> io::Result<Entry> {
+        if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
+            check_secctx(extensions.secctx.as_ref())?;
+        }
+
         let parent_path = self.inode_path(parent)?;
         let link_path = child_path(parent_path.as_path(), name)?;
         let depth = parent_path
@@ -2680,20 +2803,20 @@ impl FileSystem for PassthroughFs {
         std::os::windows::fs::symlink_file(&target, &link_path)
             .or_else(|_| std::os::windows::fs::symlink_dir(&target, &link_path))
             .map_err(win_err_to_linux)?;
+        let cleanup = CreatedEntry::new(&link_path);
 
         if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
-            if let Some(secctx) = extensions.secctx {
-                write_secctx(&link_path, secctx)?;
-            }
-
             write_new_metadata(
                 &link_path,
                 None,
                 (Some(ctx.uid), Some(ctx.gid), Some(S_IFLNK as u32 | 0o777)),
+                extensions.secctx.as_ref(),
             )?;
         }
 
-        self.do_lookup(&ctx, parent, name)
+        let entry = self.do_lookup(&ctx, parent, name)?;
+        cleanup.keep();
+        Ok(entry)
     }
 
     fn mknod(
@@ -2706,7 +2829,13 @@ impl FileSystem for PassthroughFs {
         umask: u32,
         extensions: Extensions,
     ) -> io::Result<Entry> {
+        if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
+            check_secctx(extensions.secctx.as_ref())?;
+        }
+
         let parent_data = self.inode_data(parent)?;
+        let child_path = child_path(parent_data.get_path().as_path(), name)?;
+        let mut cleanup = CreatedEntry::pending(&child_path);
 
         // Open parent directory securely (matching Linux mknodat's dirfd behavior)
         let parent_g = HandleGuard(
@@ -2735,33 +2864,30 @@ impl FileSystem for PassthroughFs {
             )
             .map_err(win_err_to_linux)?,
         );
+        cleanup.mark_created();
 
         let node_mode = mode & !umask;
-        let child_path = child_path(parent_data.get_path().as_path(), name)?;
         if matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete) {
-            // Write security context via the active handle
-            if let Some(secctx) = extensions.secctx {
-                let stream_name = format!(":{}", secctx.name.to_string_lossy());
-                write_ads_by_handle(child_g.as_raw(), &stream_name, &secctx.secctx)?;
-            }
-
             // The mode carries the node's type (S_IFIFO, S_IFCHR, S_IFSOCK, ...), which only
             // the stored metadata records: on the host it is an empty file.
             write_new_metadata(
                 &child_path,
                 Some(child_g.as_raw()),
                 (Some(ctx.uid), Some(ctx.gid), Some(node_mode)),
+                extensions.secctx.as_ref(),
             )?;
         }
 
-        self.entry_from_handle(
+        let entry = self.entry_from_handle(
             &ctx,
             parent,
             &parent_data,
             &child_path,
             child_g.as_raw(),
             Some((Some(ctx.uid), Some(ctx.gid), Some(node_mode))),
-        )
+        )?;
+        cleanup.keep();
+        Ok(entry)
     }
 
     // There is one minor edge-case to be aware of
@@ -2896,30 +3022,58 @@ impl FileSystem for PassthroughFs {
         umask: u32,
         extensions: Extensions,
     ) -> io::Result<(Entry, Option<Handle>, OpenOptions)> {
+        let linux_complete = matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete);
+        if linux_complete {
+            check_secctx(extensions.secctx.as_ref())?;
+        }
+
         let parent_data = self.inode_data(parent)?;
         let child_path = child_path(parent_data.get_path().as_path(), name)?;
+        let mut cleanup = CreatedEntry::pending(&child_path);
 
         let wb = self.writeback.load(Ordering::Relaxed);
         let mut oflags = parse_linux_open_flags(flags as i32 | LINUX_O_CREAT, wb);
-        // The entry of a created file is built from this handle's metadata.
+        // The entry of a created file is built from this handle's metadata, and the
+        // metadata of a new one is written through it.
         oflags.desired_access |= FILE_READ_ATTRIBUTES;
-        let (h, created) =
-            open_handle_reporting_creation(&child_path, &oflags).map_err(win_err_to_linux)?;
+        if linux_complete {
+            oflags.desired_access |= FILE_WRITE_EA;
+        }
+        // Only a read-only open without O_EXCL can fall back to a handle that cannot write
+        // the metadata: a writable open keeps FILE_WRITE_EA through GENERIC_WRITE, and one
+        // with O_EXCL can only create the file, whose metadata it could then not store.
+        let may_retry = (flags as i32 & 0b11) == 0 && (flags as i32 & LINUX_O_EXCL) == 0;
+        let (h, created) = match open_handle_reporting_creation(&child_path, &oflags) {
+            Ok(opened) => opened,
+            // The host may let the guest only read an existing entry, in which case it
+            // cannot carry the metadata this handle was opened to write.
+            Err(e)
+                if may_retry
+                    && e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+                    && oflags.desired_access & FILE_WRITE_EA != 0 =>
+            {
+                oflags.desired_access &= !FILE_WRITE_EA;
+                open_handle_reporting_creation(&child_path, &oflags).map_err(win_err_to_linux)?
+            }
+            Err(e) => return Err(win_err_to_linux(e)),
+        };
         let guard = HandleGuard(h);
-        let linux_complete = matches!(self.cfg.semantics, PermissionSemantics::LinuxComplete);
+        if created {
+            cleanup.mark_created();
+        }
+
+        if !created && (flags as i32 & LINUX_O_TRUNC) != 0 {
+            set_file_size_by_handle(h, 0).map_err(win_err_to_linux)?;
+        }
 
         let entry = if created {
             let file_mode = S_IFREG as u32 | (mode & !(umask & 0o777));
             if linux_complete {
-                if let Some(secctx) = extensions.secctx {
-                    let stream_name = format!(":{}", secctx.name.to_string_lossy());
-                    write_ads_by_handle(h, &stream_name, &secctx.secctx)?;
-                }
-
                 write_new_metadata(
                     &child_path,
                     Some(h),
                     (Some(ctx.uid), Some(ctx.gid), Some(file_mode)),
+                    extensions.secctx.as_ref(),
                 )?;
             }
 
@@ -2932,14 +3086,18 @@ impl FileSystem for PassthroughFs {
                 Some((Some(ctx.uid), Some(ctx.gid), Some(file_mode))),
             )?
         } else {
-            if linux_complete && (flags as i32 & LINUX_O_TRUNC) != 0 && kill_priv {
-                remove_security_capability(&child_path);
-            }
-
             // An existing name may be a symlink, in which case `h` refers to
             // its target while the entry must describe the link itself.
-            self.do_lookup(&ctx, parent, name)?
+            let mut entry = self.do_lookup(&ctx, parent, name)?;
+            if linux_complete && (flags as i32 & LINUX_O_TRUNC) != 0 && kill_priv {
+                let data = self.inode_data(entry.inode)?;
+                self.kill_priv(&data);
+                // The lookup above read the mode before it lost its suid/sgid bits.
+                entry.attr = self.do_getattr(&ctx, entry.inode, None)?.0;
+            }
+            entry
         };
+        cleanup.keep();
         mem::forget(guard);
 
         let mut opts = OpenOptions::empty();
@@ -3132,25 +3290,43 @@ impl FileSystem for PassthroughFs {
             return Err(enosys());
         }
 
+        let name = name.to_bytes();
         check_xattr_name(name)?;
 
-        // Prevent the guest from directly modifying these attributes
-        // If the guest could directly modify this xattr, it could bypass security boundaries or corrupt the emulation.
-        if is_reserved_xattr(name.to_bytes()) {
+        // The guest must not modify `security.capability` directly: doing so would bypass
+        // the privilege checks this server enforces.
+        if is_reserved_xattr(name) {
             return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
         }
+        if value.len() > MAX_EA_VALUE_LEN {
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::E2BIG)));
+        }
 
-        let path = self.inode_path(inode)?;
-        let stream = ads_xattr_path(&path, name);
+        let data = self.inode_data(inode)?;
+        let path = data.get_path();
+        let _guard = data.xattr_lock.lock().unwrap();
+        let h = open_for_ea(&path, FILE_READ_EA | FILE_WRITE_EA).map_err(win_err_to_linux)?;
+        let mut xattrs =
+            parse_xattrs(&query_ea(h.as_raw(), KRUN_XATTR_EA).map_err(win_err_to_linux)?);
 
-        if flags & XATTR_CREATE != 0 && ads_exists(&stream) {
+        let existing = xattrs.iter().position(|(n, _)| n.as_slice() == name);
+        if flags & XATTR_CREATE != 0 && existing.is_some() {
             return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EEXIST)));
         }
-        if flags & XATTR_REPLACE != 0 && !ads_exists(&stream) {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA)));
+        if flags & XATTR_REPLACE != 0 && existing.is_none() {
+            return Err(enodata());
         }
 
-        write_ads(&stream, value).map_err(win_err_to_linux)
+        match existing {
+            Some(i) => xattrs[i].1 = value.to_vec(),
+            None => xattrs.push((name.to_vec(), value.to_vec())),
+        }
+
+        let blob = pack_xattrs(&xattrs);
+        if blob.len() > MAX_EA_VALUE_LEN {
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ENOSPC)));
+        }
+        set_eas(h.as_raw(), &[(KRUN_XATTR_EA, &blob)]).map_err(win_err_to_linux)
     }
 
     fn getxattr(
@@ -3164,30 +3340,33 @@ impl FileSystem for PassthroughFs {
             return Err(enosys());
         }
 
+        let name = name.to_bytes();
         check_xattr_name(name)?;
+        let data = self.inode_data(inode)?;
+        let path = data.get_path();
+        let h = open_for_ea(&path, FILE_READ_EA).map_err(win_err_to_linux)?;
 
-        let path = self.inode_path(inode)?;
-        let stream = ads_xattr_path(&path, name);
-
-        let data = read_ads(&stream).map_err(|e| {
-            let code = e.raw_os_error().unwrap_or(0) as u32;
-            if code == 2 || code == 3 || code == 123 {
-                // Windows treats ADS as part of the path. If the ADS is missing (2, 3)
-                // or the guest requested an xattr name that is an illegal Windows name (123)
-                // We map them to ENODATA instead to match Linux behavior.
-                // If we return ENOENT, the guest will think the file does not exist, which is not what we want.
-                io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA))
-            } else {
-                win_err_to_linux(e)
+        let value = if is_reserved_xattr(name) {
+            let cap = query_ea(h.as_raw(), KRUN_CAP_EA).map_err(win_err_to_linux)?;
+            if cap.is_empty() {
+                return Err(enodata());
             }
-        })?;
+            cap
+        } else {
+            let blob = query_ea(h.as_raw(), KRUN_XATTR_EA).map_err(win_err_to_linux)?;
+            parse_xattrs(&blob)
+                .into_iter()
+                .find(|(n, _)| n.as_slice() == name)
+                .map(|(_, value)| value)
+                .ok_or_else(enodata)?
+        };
 
         if size == 0 {
-            Ok(GetxattrReply::Count(data.len() as u32))
-        } else if size < data.len() as u32 {
+            Ok(GetxattrReply::Count(value.len() as u32))
+        } else if size < value.len() as u32 {
             Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ERANGE)))
         } else {
-            Ok(GetxattrReply::Value(data))
+            Ok(GetxattrReply::Value(value))
         }
     }
 
@@ -3196,15 +3375,25 @@ impl FileSystem for PassthroughFs {
             return Err(enosys());
         }
 
-        let path = self.inode_path(inode)?;
-        let streams = ads_list_streams(&path).unwrap_or_default();
+        let data = self.inode_data(inode)?;
+        let path = data.get_path();
+        let h = open_for_ea(&path, FILE_READ_EA).map_err(win_err_to_linux)?;
+        let eas = query_eas(h.as_raw(), &[KRUN_XATTR_EA, KRUN_CAP_EA]).map_err(win_err_to_linux)?;
+        let find = |name: &[u8]| {
+            eas.iter()
+                .find(|(ea_name, _)| ea_name.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_slice())
+        };
 
         let mut buf = Vec::new();
-        for s in &streams {
-            if is_reserved_xattr(s.as_bytes()) {
-                continue;
+        if let Some(blob) = find(KRUN_XATTR_EA) {
+            for (name, _) in parse_xattrs(blob) {
+                buf.extend_from_slice(&name);
+                buf.push(0);
             }
-            buf.extend_from_slice(s.as_bytes());
+        }
+        if find(KRUN_CAP_EA).is_some_and(|cap| !cap.is_empty()) {
+            buf.extend_from_slice(SECURITY_CAPABILITY);
             buf.push(0);
         }
 
@@ -3222,27 +3411,25 @@ impl FileSystem for PassthroughFs {
             return Err(enosys());
         }
 
+        let name = name.to_bytes();
         check_xattr_name(name)?;
-
-        if is_reserved_xattr(name.to_bytes()) {
+        if is_reserved_xattr(name) {
             return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
         }
 
-        let path = self.inode_path(inode)?;
-        let stream = ads_xattr_path(&path, name);
-
-        fs::remove_file(&stream).map_err(|e| {
-            let code = e.raw_os_error().unwrap_or(0) as u32;
-            // Windows treats ADS as part of the path, so if the ADS has not been set it
-            // returns ERROR_FILE_NOT_FOUND (2) or ERROR_PATH_NOT_FOUND (3).
-            // This is normally mapped to ENOENT, but we map it to ENODATA instead to match Linux behavior.
-            // If we return ENOENT, the guest will think the file does not exist, which is not what we want.
-            if code == 2 || code == 3 {
-                io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA))
-            } else {
-                win_err_to_linux(e)
-            }
-        })
+        let data = self.inode_data(inode)?;
+        let path = data.get_path();
+        let _guard = data.xattr_lock.lock().unwrap();
+        let h = open_for_ea(&path, FILE_READ_EA | FILE_WRITE_EA).map_err(win_err_to_linux)?;
+        let mut xattrs =
+            parse_xattrs(&query_ea(h.as_raw(), KRUN_XATTR_EA).map_err(win_err_to_linux)?);
+        let before = xattrs.len();
+        xattrs.retain(|(n, _)| n.as_slice() != name);
+        if xattrs.len() == before {
+            return Err(enodata());
+        }
+        let blob = pack_xattrs(&xattrs);
+        set_eas(h.as_raw(), &[(KRUN_XATTR_EA, &blob)]).map_err(win_err_to_linux)
     }
 
     fn fallocate(
@@ -3503,6 +3690,13 @@ mod tests {
         }
     }
 
+    /// Set the WSL metadata extended attributes of the entry at `path` for the values given,
+    /// leaving the others alone, the way a host process would.
+    fn write_lx_metadata(path: &Path, stat: OverrideStat) -> io::Result<()> {
+        let values = lx_metadata_values(stat);
+        write_eas(path, &ea_pairs(&values))
+    }
+
     #[test]
     fn a_name_that_is_not_one_entry_is_refused() {
         for name in [c"a\\b", c"a/b", c"a:b", c"\\Windows", c"..", c".", c""] {
@@ -3640,21 +3834,94 @@ mod tests {
         assert!(made.file_type().is_symlink());
     }
 
-    #[test]
-    fn an_xattr_name_that_is_not_one_stream_is_refused() {
-        for name in [
-            c":$DATA",
-            c"user.x:$DATA",
-            c"a\\b",
-            c"a/b",
-            c"user.x.",
-            c"user.x ",
-            c"",
-        ] {
-            assert!(check_xattr_name(name).is_err(), "{name:?}");
+    /// The value `fs` holds for xattr `name` of `inode`.
+    fn xattr(fs: &PassthroughFs, inode: Inode, name: &CStr) -> Option<Vec<u8>> {
+        let count = match fs.getxattr(CTX, inode, name, 0) {
+            Ok(GetxattrReply::Count(count)) => count,
+            Ok(GetxattrReply::Value(_)) => unreachable!("a zero size returns the count"),
+            Err(e) if e.raw_os_error() == Some(linux_errno_raw(libc::ENODATA)) => return None,
+            Err(e) => panic!("getxattr {name:?}: {e}"),
+        };
+        if count == 0 {
+            return Some(Vec::new());
         }
-        assert!(check_xattr_name(c"user.x").is_ok());
-        assert!(check_xattr_name(c"user. x.y").is_ok());
+        match fs.getxattr(CTX, inode, name, count) {
+            Ok(GetxattrReply::Value(value)) => Some(value),
+            Ok(GetxattrReply::Count(_)) => unreachable!("a non-zero size returns the value"),
+            Err(e) if e.raw_os_error() == Some(linux_errno_raw(libc::ENODATA)) => None,
+            Err(e) => panic!("getxattr {name:?}: {e}"),
+        }
+    }
+
+    fn listed_xattrs(fs: &PassthroughFs, inode: Inode) -> Vec<Vec<u8>> {
+        match fs.listxattr(CTX, inode, 4096).unwrap() {
+            ListxattrReply::Names(names) => names
+                .split(|b| *b == 0)
+                .filter(|name| !name.is_empty())
+                .map(<[u8]>::to_vec)
+                .collect(),
+            ListxattrReply::Count(n) => panic!("asked for the names, got a count of {n}"),
+        }
+    }
+
+    #[test]
+    fn xattr_names_are_case_sensitive() {
+        let share = Share::new("xattr-case-sensitive");
+        let fs = share.served();
+        let file = inside(&fs);
+
+        fs.setxattr(CTX, file, c"user.Foo", b"1", 0).unwrap();
+        fs.setxattr(CTX, file, c"user.foo", b"2", 0).unwrap();
+
+        assert_eq!(
+            xattr(&fs, file, c"user.Foo").as_deref(),
+            Some(b"1".as_slice())
+        );
+        assert_eq!(
+            xattr(&fs, file, c"user.foo").as_deref(),
+            Some(b"2".as_slice())
+        );
+        assert_eq!(
+            listed_xattrs(&fs, file),
+            [b"user.Foo".to_vec(), b"user.foo".to_vec()]
+        );
+    }
+
+    #[test]
+    fn xattr_names_differing_by_a_trailing_dot_are_separate() {
+        let share = Share::new("xattr-end");
+        let fs = share.served();
+        let file = inside(&fs);
+
+        fs.setxattr(CTX, file, c"user.note", b"plain", 0).unwrap();
+        fs.setxattr(CTX, file, c"user.note.", b"dotted", 0).unwrap();
+
+        assert_eq!(
+            xattr(&fs, file, c"user.note").as_deref(),
+            Some(b"plain".as_slice())
+        );
+        assert_eq!(
+            xattr(&fs, file, c"user.note.").as_deref(),
+            Some(b"dotted".as_slice())
+        );
+        assert_eq!(
+            listed_xattrs(&fs, file),
+            [b"user.note".to_vec(), b"user.note.".to_vec()]
+        );
+    }
+
+    #[test]
+    fn an_xattr_name_may_hold_a_colon() {
+        let share = Share::new("xattr-colon");
+        let fs = share.served();
+        let file = inside(&fs);
+
+        fs.setxattr(CTX, file, c"user.a:b", b"colon", 0).unwrap();
+
+        assert_eq!(
+            xattr(&fs, file, c"user.a:b").as_deref(),
+            Some(b"colon".as_slice())
+        );
     }
 
     #[test]
@@ -3664,79 +3931,68 @@ mod tests {
         let file = inside(&fs);
         let path = share.root.join("sub").join("inside.txt");
 
-        refused(
-            fs.setxattr(CTX, file, c":$DATA", b"written as an xattr", 0),
-            einval(),
-            "an xattr name reached the entry's own contents",
-        );
+        fs.setxattr(CTX, file, c":$DATA", b"written as an xattr", 0)
+            .unwrap();
+
         assert_eq!(fs::read(&path).unwrap(), b"shared");
-        refused(
-            fs.getxattr(CTX, file, c":$DATA", 64),
-            einval(),
-            "an xattr name read the entry's own contents",
+        assert_eq!(
+            xattr(&fs, file, c":$DATA").as_deref(),
+            Some(b"written as an xattr".as_slice())
         );
-        refused(
-            fs.removexattr(CTX, file, c":$DATA"),
-            einval(),
-            "an xattr name removed the entry itself",
-        );
+        fs.removexattr(CTX, file, c":$DATA").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"shared");
     }
 
     #[test]
-    fn a_reserved_xattr_is_refused_whatever_its_case() {
-        let share = Share::new("xattr-case");
+    fn only_the_exact_reserved_xattr_is_refused() {
+        let share = Share::new("xattr-reserved");
         let fs = share.served();
         let file = inside(&fs);
 
         refused(
-            fs.setxattr(CTX, file, c"Security.Capability", b"cap", 0),
+            fs.setxattr(CTX, file, c"security.capability", b"cap", 0),
             eacces(),
-            "a reserved xattr was written by the guest",
+            "the reserved xattr was written by the guest",
         );
         refused(
-            fs.removexattr(CTX, file, c"SECURITY.CAPABILITY"),
+            fs.removexattr(CTX, file, c"security.capability"),
             eacces(),
-            "a reserved xattr was removed by the guest",
+            "the reserved xattr was removed by the guest",
         );
 
+        // Linux xattr names are case-sensitive, so another case is an ordinary xattr.
+        fs.setxattr(CTX, file, c"Security.Capability", b"cap", 0)
+            .unwrap();
+        assert_eq!(
+            xattr(&fs, file, c"Security.Capability").as_deref(),
+            Some(b"cap".as_slice())
+        );
+
+        // The host sets the real one, which the guest reads and lists.
         let path = share.root.join("sub").join("inside.txt");
-        fs::write(ads_stream_path(&path, SECURITY_CAPABILITY_STREAM), b"cap").unwrap();
-        match fs.getxattr(CTX, file, c"SECURITY.CAPABILITY", 64).unwrap() {
-            GetxattrReply::Value(value) => assert_eq!(value, b"cap"),
-            GetxattrReply::Count(n) => panic!("asked for the value, got a count of {n}"),
-        }
-        let listed = match fs.listxattr(CTX, file, 4096).unwrap() {
-            ListxattrReply::Names(names) => names,
-            ListxattrReply::Count(n) => panic!("asked for the names, got a count of {n}"),
-        };
-        assert!(listed.is_empty(), "{}", String::from_utf8_lossy(&listed));
+        write_eas(&path, &[(KRUN_CAP_EA, b"cap")]).unwrap();
+        assert_eq!(
+            xattr(&fs, file, c"security.capability").as_deref(),
+            Some(b"cap".as_slice())
+        );
+        assert_eq!(
+            listed_xattrs(&fs, file),
+            [
+                b"Security.Capability".to_vec(),
+                b"security.capability".to_vec()
+            ]
+        );
     }
 
     #[test]
-    fn an_xattr_name_ending_in_a_dot_or_a_space_is_refused() {
-        let share = Share::new("xattr-end");
+    fn listxattr_reports_a_capability_without_packed_xattrs() {
+        let share = Share::new("xattr-cap-only");
         let fs = share.served();
         let file = inside(&fs);
-        let names = [c"user.note.", c"user.note ", c"security.capability . ."];
+        let path = share.root.join("sub").join("inside.txt");
+        write_eas(&path, &[(KRUN_CAP_EA, b"cap")]).unwrap();
 
-        for name in names {
-            refused(
-                fs.setxattr(CTX, file, name, b"value", 0),
-                einval(),
-                "an xattr was written under a name ending in a dot or a space",
-            );
-            refused(
-                fs.getxattr(CTX, file, name, 64),
-                einval(),
-                "an xattr was read under a name ending in a dot or a space",
-            );
-            refused(
-                fs.removexattr(CTX, file, name),
-                einval(),
-                "an xattr was removed under a name ending in a dot or a space",
-            );
-        }
+        assert_eq!(listed_xattrs(&fs, file), [b"security.capability".to_vec()]);
     }
 
     /// The entry names the host directory holds, as NTFS stores them.
@@ -3887,7 +4143,12 @@ mod tests {
             ListxattrReply::Count(n) => panic!("asked for the names, got a count of {n}"),
         }
 
-        assert_eq!(ads_list_streams(target).unwrap(), Vec::<String>::new());
+        let target_h = open_for_ea(target, FILE_READ_EA).unwrap();
+        assert!(
+            query_ea(target_h.as_raw(), KRUN_XATTR_EA)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             fs::metadata(target).unwrap().modified().unwrap(),
             target_mtime
@@ -4214,6 +4475,29 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_create_stores_wsl_extended_attributes() {
+        let share = Share::new("lx-create-rdonly");
+        let fs = share.served();
+
+        fs.create(
+            USER,
+            fuse::ROOT_ID,
+            c"file",
+            0o640,
+            false,
+            LINUX_O_CREAT as u32 | LINUX_O_RDONLY,
+            0,
+            Extensions::default(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            stored_lx(&share.root.join("file")),
+            Some((Some(1000), Some(1001), Some(S_IFREG as u32 | 0o640)))
+        );
+    }
+
+    #[test]
     fn a_host_edit_of_wsl_metadata_is_seen_through_an_open_handle() {
         let share = Share::new("lx-edit");
         let fs = share.served();
@@ -4307,6 +4591,7 @@ mod tests {
         assert_eq!(fs.readlink(CTX, entry.inode).unwrap(), b"sub/inside.txt");
     }
 
+    const LINUX_O_RDONLY: u32 = 0;
     const LINUX_O_RDWR: u32 = 2;
 
     /// The payload of a guest write.
@@ -4364,6 +4649,78 @@ mod tests {
     }
 
     #[test]
+    fn a_truncating_create_drops_suid() {
+        let share = Share::new("create-trunc-kill-priv");
+        let fs = share.served();
+        let (file, handle) = create_setuid(&fs);
+        fs.setxattr(CTX, file, c"user.keep", b"1", 0).unwrap();
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+        assert_eq!(permissions(&fs, file), 0o4755);
+
+        let (entry, handle, _) = fs
+            .create(
+                CTX,
+                fuse::ROOT_ID,
+                c"setuid",
+                0o755,
+                true,
+                LINUX_O_CREAT as u32 | LINUX_O_TRUNC as u32 | LINUX_O_RDWR,
+                0,
+                Extensions::default(),
+            )
+            .unwrap();
+
+        assert_eq!(entry.attr.st_mode & 0o7777, 0o755);
+        assert_eq!(permissions(&fs, entry.inode), 0o755);
+        assert_eq!(
+            xattr(&fs, entry.inode, c"user.keep").as_deref(),
+            Some(b"1".as_slice())
+        );
+        fs.release(CTX, entry.inode, 0, handle.unwrap(), false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_truncating_open_keeps_the_stored_metadata() {
+        let share = Share::new("open-trunc-metadata");
+        let fs = share.served();
+        let (file, handle) = create_setuid(&fs);
+        fs.setxattr(CTX, file, c"user.keep", b"1", 0).unwrap();
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+
+        let (handle, _) = fs
+            .open(CTX, file, true, LINUX_O_RDWR | LINUX_O_TRUNC as u32)
+            .unwrap();
+
+        assert_eq!(permissions(&fs, file), 0o755);
+        assert_eq!(
+            xattr(&fs, file, c"user.keep").as_deref(),
+            Some(b"1".as_slice())
+        );
+        fs.release(CTX, file, 0, handle.unwrap(), false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_read_only_open_with_truncate_empties_the_file() {
+        let share = Share::new("open-read-only-trunc");
+        let fs = share.served();
+        let file = inside(&fs);
+        let path = share.root.join("sub").join("inside.txt");
+        assert_ne!(fs::metadata(&path).unwrap().len(), 0);
+
+        let (handle, _) = fs
+            .open(CTX, file, false, LINUX_O_RDONLY | LINUX_O_TRUNC as u32)
+            .unwrap();
+
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        fs.release(CTX, file, 0, handle.unwrap(), false, false, None)
+            .unwrap();
+    }
+
+    #[test]
     fn a_write_drops_suid_again_after_a_chmod_restores_it() {
         let share = Share::new("kill-priv-chmod");
         let fs = share.served();
@@ -4396,15 +4753,355 @@ mod tests {
         // Privileges only a host process could have restored since: a later write
         // leaving them in place shows it touched no metadata.
         let path = share.root.join("setuid");
-        let capability = ads_stream_path(&path, SECURITY_CAPABILITY_STREAM);
-        fs::write(&capability, b"cap").unwrap();
+        write_eas(&path, &[(KRUN_CAP_EA, b"cap")]).unwrap();
         write_lx_metadata(&path, (None, None, Some(S_IFREG as u32 | 0o4755))).unwrap();
 
         write_as_unprivileged(&fs, file, handle);
-        assert!(capability.exists());
+        let h = open_for_ea(&path, FILE_READ_EA).unwrap();
+        assert_eq!(query_ea(h.as_raw(), KRUN_CAP_EA).unwrap(), b"cap");
         assert_eq!(permissions(&fs, file), 0o4755);
 
         fs.release(CTX, file, 0, handle, false, false, None)
             .unwrap();
+    }
+
+    #[test]
+    fn a_write_drops_the_stored_capability() {
+        let share = Share::new("kill-priv-capability");
+        let fs = share.served();
+        let (file, handle) = create_setuid(&fs);
+        let path = share.root.join("setuid");
+        write_eas(&path, &[(KRUN_CAP_EA, b"cap")]).unwrap();
+
+        write_as_unprivileged(&fs, file, handle);
+
+        let h = open_for_ea(&path, FILE_READ_EA).unwrap();
+        assert!(query_ea(h.as_raw(), KRUN_CAP_EA).unwrap().is_empty());
+        assert_eq!(permissions(&fs, file), 0o755);
+
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn dropping_the_capability_of_an_entry_without_eas_succeeds() {
+        let share = Share::new("cap-no-eas");
+        let path = share.root.join("sub").join("inside.txt");
+
+        drop_capability(&path).unwrap();
+    }
+
+    #[test]
+    fn a_security_context_passed_at_create_is_read_back() {
+        let share = Share::new("secctx-create");
+        let fs = share.served();
+        let extensions = Extensions {
+            secctx: Some(SecContext {
+                name: CString::new("security.selinux").unwrap(),
+                secctx: b"system_u:object_r:usr_t:s0".to_vec(),
+            }),
+            ..Default::default()
+        };
+
+        let (entry, handle, _) = fs
+            .create(
+                CTX,
+                fuse::ROOT_ID,
+                c"file",
+                0o600,
+                false,
+                LINUX_O_CREAT as u32,
+                0,
+                extensions,
+            )
+            .unwrap();
+
+        assert_eq!(
+            xattr(&fs, entry.inode, c"security.selinux").as_deref(),
+            Some(b"system_u:object_r:usr_t:s0".as_slice())
+        );
+        assert_eq!(
+            listed_xattrs(&fs, entry.inode),
+            [b"security.selinux".to_vec()]
+        );
+
+        fs.release(CTX, entry.inode, 0, handle.unwrap(), false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_security_context_that_cannot_be_packed_is_refused() {
+        let share = Share::new("secctx-pack");
+        let fs = share.served();
+
+        for (name, secctx) in [
+            (
+                c"long-name",
+                SecContext {
+                    name: CString::new(vec![b'x'; 256]).unwrap(),
+                    secctx: b"ctx".to_vec(),
+                },
+            ),
+            (
+                c"long-value",
+                SecContext {
+                    name: CString::new("security.selinux").unwrap(),
+                    // The value alone fits the field, but the packed entry around it does not.
+                    secctx: vec![0u8; MAX_EA_VALUE_LEN],
+                },
+            ),
+        ] {
+            refused(
+                fs.create(
+                    CTX,
+                    fuse::ROOT_ID,
+                    name,
+                    0o600,
+                    false,
+                    LINUX_O_CREAT as u32,
+                    0,
+                    Extensions {
+                        secctx: Some(secctx),
+                        ..Default::default()
+                    },
+                ),
+                io::Error::from_raw_os_error(linux_errno_raw(libc::E2BIG)),
+                "a security context too long to pack was accepted",
+            );
+            assert!(!share.root.join(name.to_str().unwrap()).exists());
+        }
+    }
+
+    #[test]
+    fn a_create_that_cannot_store_its_metadata_leaves_no_entry() {
+        let share = Share::new("create-metadata-enospc");
+        let fs = share.served();
+        let name = CString::new("security.selinux").unwrap();
+        let extensions = Extensions {
+            secctx: Some(SecContext {
+                // The packed entry fills the value field, so the metadata of the new file
+                // no longer fits the host's extended attributes.
+                secctx: vec![
+                    0u8;
+                    MAX_EA_VALUE_LEN - PACKED_XATTR_HEADER_LEN - name.as_bytes().len()
+                ],
+                name,
+            }),
+            ..Default::default()
+        };
+
+        refused(
+            fs.create(
+                CTX,
+                fuse::ROOT_ID,
+                c"file",
+                0o600,
+                false,
+                LINUX_O_CREAT as u32,
+                0,
+                extensions,
+            ),
+            io::Error::from_raw_os_error(linux_errno_raw(libc::ENOSPC)),
+            "a create whose metadata did not fit succeeded",
+        );
+        assert!(!share.root.join("file").exists());
+    }
+
+    #[test]
+    fn an_out_of_range_chown_keeps_the_stored_metadata() {
+        let share = Share::new("setattr-uid-max");
+        let fs = share.served();
+        let file = inside(&fs);
+        let path = share.root.join("sub").join("inside.txt");
+
+        let mut attr: stat64 = unsafe { mem::zeroed() };
+        attr.st_uid = UID_MAX;
+        fs.setattr(CTX, file, attr, None, SetattrValid::UID)
+            .unwrap();
+
+        // The entry had no stored owner, and an out-of-range id does not add one.
+        assert_eq!(stored_lx(&path), None);
+    }
+
+    #[test]
+    fn an_existing_read_only_file_can_be_created_and_opened_read_only() {
+        let share = Share::new("create-readonly-host");
+        let fs = share.served();
+        let path = share.root.join("host.txt");
+        fs::write(&path, b"host").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&path, perms.clone()).unwrap();
+
+        let (entry, handle, _) = fs
+            .create(
+                CTX,
+                fuse::ROOT_ID,
+                c"host.txt",
+                0o644,
+                false,
+                LINUX_O_CREAT as u32 | LINUX_O_RDONLY,
+                0,
+                Extensions::default(),
+            )
+            .unwrap();
+        assert_eq!(entry.attr.st_size, 4);
+        fs.release(CTX, entry.inode, 0, handle.unwrap(), false, false, None)
+            .unwrap();
+
+        perms.set_readonly(false);
+        fs::set_permissions(&path, perms).unwrap();
+    }
+
+    #[test]
+    fn a_security_context_naming_a_reserved_xattr_is_refused() {
+        let share = Share::new("secctx-reserved");
+        let fs = share.served();
+        let extensions = Extensions {
+            secctx: Some(SecContext {
+                name: CString::new("security.capability").unwrap(),
+                secctx: b"cap".to_vec(),
+            }),
+            ..Default::default()
+        };
+
+        refused(
+            fs.create(
+                CTX,
+                fuse::ROOT_ID,
+                c"file",
+                0o600,
+                false,
+                LINUX_O_CREAT as u32,
+                0,
+                extensions,
+            ),
+            io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)),
+            "a security context naming a reserved xattr was accepted",
+        );
+        assert!(!share.root.join("file").exists());
+    }
+
+    #[test]
+    fn an_xattr_name_that_cannot_be_packed_is_refused() {
+        let share = Share::new("xattr-name");
+        let fs = share.served();
+        let file = inside(&fs);
+        let long = CString::new(vec![b'x'; 256]).unwrap();
+
+        for (name, expected) in [
+            (c"", einval()),
+            (
+                long.as_c_str(),
+                io::Error::from_raw_os_error(linux_errno_raw(libc::ERANGE)),
+            ),
+        ] {
+            refused(
+                fs.setxattr(CTX, file, name, b"1", 0),
+                expected,
+                "an xattr name that cannot be packed was accepted",
+            );
+        }
+        assert!(listed_xattrs(&fs, file).is_empty());
+    }
+
+    #[test]
+    fn xattr_create_and_replace_flags_match_linux() {
+        let share = Share::new("xattr-flags");
+        let fs = share.served();
+        let file = inside(&fs);
+
+        fs.setxattr(CTX, file, c"user.a", b"1", XATTR_CREATE)
+            .unwrap();
+        fs.setxattr(CTX, file, c"user.a", b"2", XATTR_REPLACE)
+            .unwrap();
+        assert_eq!(
+            xattr(&fs, file, c"user.a").as_deref(),
+            Some(b"2".as_slice())
+        );
+
+        for (flags, name, expected) in [
+            (
+                XATTR_CREATE,
+                c"user.a",
+                io::Error::from_raw_os_error(linux_errno_raw(libc::EEXIST)),
+            ),
+            (
+                XATTR_REPLACE,
+                c"user.b",
+                io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA)),
+            ),
+        ] {
+            refused(
+                fs.setxattr(CTX, file, name, b"3", flags),
+                expected,
+                "an xattr flag did not match Linux",
+            );
+        }
+        assert_eq!(
+            xattr(&fs, file, c"user.a").as_deref(),
+            Some(b"2".as_slice())
+        );
+        assert!(xattr(&fs, file, c"user.b").is_none());
+    }
+
+    #[test]
+    fn an_xattr_that_exceeds_the_ea_limit_is_refused() {
+        let share = Share::new("xattr-limit");
+        let fs = share.served();
+        let file = inside(&fs);
+        let path = share.root.join("sub").join("inside.txt");
+        // The file already carries $LXUID, $LXGID and $LXMOD, so the packed blob must
+        // share NTFS's 64 KiB budget for all extended attributes. Attributes the server
+        // does not own leave the budget a few kilobytes short, so the overflow does not
+        // depend on how exactly the file system rounds a set that barely passes the limit.
+        write_lx_metadata(
+            &path,
+            (Some(1000), Some(1001), Some(S_IFREG as u32 | 0o644)),
+        )
+        .unwrap();
+        let filler = vec![0u8; 31_000];
+        write_eas(&path, &[(b"$FILLER0", &filler), (b"$FILLER1", &filler)]).unwrap();
+
+        refused(
+            fs.setxattr(CTX, file, c"user.big", &vec![0u8; 8_000], 0),
+            io::Error::from_raw_os_error(linux_errno_raw(libc::ENOSPC)),
+            "an xattr that overflows the EA set was stored",
+        );
+        assert!(xattr(&fs, file, c"user.big").is_none());
+    }
+
+    #[test]
+    fn a_large_xattr_is_read_back() {
+        let share = Share::new("xattr-large");
+        let fs = share.served();
+        let file = inside(&fs);
+        let value = vec![0x5a; 60_000];
+
+        fs.setxattr(CTX, file, c"user.large", &value, 0).unwrap();
+
+        assert_eq!(
+            xattr(&fs, file, c"user.large").as_deref(),
+            Some(value.as_slice())
+        );
+    }
+
+    #[test]
+    fn xattrs_round_trip_through_the_packed_blob() {
+        let xattrs = vec![
+            (b"user.a".to_vec(), b"1".to_vec()),
+            (b"a:b.".to_vec(), Vec::new()),
+            (b"security.selinux".to_vec(), b"ctx".to_vec()),
+        ];
+
+        assert_eq!(parse_xattrs(&pack_xattrs(&xattrs)), xattrs);
+        assert_eq!(pack_xattrs(&[]), Vec::<u8>::new());
+        assert!(parse_xattrs(&[]).is_empty());
+
+        let blob = pack_xattrs(&xattrs);
+        assert_eq!(
+            parse_xattrs(&blob[..blob.len() - 1]).len(),
+            xattrs.len() - 1
+        );
     }
 }
