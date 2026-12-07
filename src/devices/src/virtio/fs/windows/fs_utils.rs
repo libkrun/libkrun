@@ -41,7 +41,13 @@ pub fn win_err_to_linux(e: io::Error) -> io::Error {
             145 => libc::ENOTEMPTY,           // ERROR_DIR_NOT_EMPTY context
 
             39 | 112 => libc::ENOSPC, // ERROR_HANDLE_DISK_FULL / ERROR_DISK_FULL
-            25 | 132 => libc::ESPIPE, // ERROR_SEEK / ERROR_SEEK_ON_DEVICE (Illegal seek)
+            // NTFS reports a file whose extended attributes exceed their 64 KiB budget as
+            // STATUS_EA_TOO_LARGE, which RtlNtStatusToDosErrorNoTeb maps here. set_eas is
+            // the only producer of EA lists, so a malformed-list inconsistency cannot come
+            // from guest input.
+            255 | 277 => libc::ENOSPC, // ERROR_EA_LIST_INCONSISTENT / ERROR_EA_TABLE_FULL
+            282 => libc::EOPNOTSUPP,   // ERROR_EAS_NOT_SUPPORTED
+            25 | 132 => libc::ESPIPE,  // ERROR_SEEK / ERROR_SEEK_ON_DEVICE (Illegal seek)
 
             29 | 30 => libc::EIO, // ERROR_WRITE_FAULT / ERROR_READ_FAULT
 
