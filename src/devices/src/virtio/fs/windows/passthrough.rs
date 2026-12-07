@@ -5087,6 +5087,21 @@ mod tests {
     }
 
     #[test]
+    fn a_getxattr_buffer_that_is_too_small_is_erange() {
+        use crate::virtio::linux_errno::LINUX_ERANGE;
+
+        let share = Share::new("getxattr-erange");
+        let fs = share.served();
+        let file = inside(&fs);
+        fs.setxattr(CTX, file, c"user.x", &[b'x'; 1000], 0).unwrap();
+
+        match fs.getxattr(CTX, file, c"user.x", 128) {
+            Err(e) => assert_eq!(e.raw_os_error(), Some(LINUX_ERANGE)),
+            Ok(_) => panic!("a buffer smaller than the value was accepted"),
+        }
+    }
+
+    #[test]
     fn xattrs_round_trip_through_the_packed_blob() {
         let xattrs = vec![
             (b"user.a".to_vec(), b"1".to_vec()),
