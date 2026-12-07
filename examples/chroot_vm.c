@@ -553,7 +553,11 @@ int main(int argc, char *const argv[])
 
     // Add built-in vsock with TSI when not using vhost-user-vsock
     if (cmdline.vhost_user_vsock_socket == NULL) {
-        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX, &krun_err));
+        int tsi_flags = KRUN_TSI_FLAGS_HIJACK_INET;
+#if defined(__linux__)
+        tsi_flag |= KRUN_TSI_FLAGS_HIJACK_UNIX;
+#endif
+        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, tsi_flags, &krun_err));
 
         // Map port 18000 in the host to 8000 in the guest (if networking uses TSI)
         if (cmdline.net_mode == NET_MODE_TSI) {
