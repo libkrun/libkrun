@@ -97,7 +97,7 @@ impl DirStream {
         })
     }
 
-    fn fill_from_fd(&mut self, fd: RawFd) -> io::Result<()> {
+    fn fill_from_fd(&mut self, fd: RawFd, special_types: bool) -> io::Result<()> {
         // fdopendir() takes ownership of the fd, so we need to obtain a new one
         // to be donated.
         let newfd = unsafe { libc::dup(fd) };
@@ -146,13 +146,71 @@ impl DirStream {
             let ino = unsafe { (*dentry).d_ino };
             // SAFETY: dentry is not null. The entry types use the same
             // exact constants (`libc::DT_*`) on macOS, Linux, and FUSE.
-            let type_ = unsafe { (*dentry).d_type };
+            let mut type_ = unsafe { (*dentry).d_type };
+            // A special file the guest made (a whiteout, a device, a fifo, a socket) is a regular
+            // file on the host, with its real type in `XATTR_KEY`. A stat reports that type, so the
+            // listing must too: overlayfs finds whiteouts by the listing's type, and a folder that
+            // holds one is otherwise never empty.
+            if special_types && type_ == libc::DT_REG {
+                type_ = override_type(unsafe { libc::dirfd(dir) }, &name).unwrap_or(type_);
+            }
 
             self.entries.push(CachedDirEntry { ino, name, type_ });
         }
 
         unsafe { libc::closedir(dir) };
         Ok(())
+    }
+}
+
+/// The directory type of the special file `name` in the folder `dirfd`, from `XATTR_KEY`, when it is
+/// an empty regular file on the host that the guest made as a special file. `None` otherwise.
+fn override_type(dirfd: RawFd, name: &[u8]) -> Option<u8> {
+    let name = CString::new(name).ok()?;
+    let mut st = MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: `name` is a valid C string and `st` is large enough for a stat.
+    if unsafe { libc::fstatat(dirfd, name.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } < 0 {
+        return None;
+    }
+    // SAFETY: fstatat succeeded, so it filled `st`.
+    let st = unsafe { st.assume_init() };
+    // Only an empty file can be a special file: its data is never written.
+    if st.st_size != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return None;
+    }
+    let fd = unsafe {
+        libc::openat(
+            dirfd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let mut buf = [0u8; 32];
+    // SAFETY: `fd` is open and `buf` is a writable buffer of its length.
+    let len = unsafe {
+        libc::fgetxattr(
+            fd,
+            XATTR_KEY.as_ptr() as *const i8,
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len(),
+            0,
+            0,
+        )
+    };
+    unsafe { libc::close(fd) };
+    if len <= 0 {
+        return None;
+    }
+    let (_, _, mode) = get_xattr_common(&buf[..len as usize]).ok()?;
+    match mode? & (libc::S_IFMT as u32) {
+        m if m == libc::S_IFCHR as u32 => Some(libc::DT_CHR),
+        m if m == libc::S_IFBLK as u32 => Some(libc::DT_BLK),
+        m if m == libc::S_IFIFO as u32 => Some(libc::DT_FIFO),
+        m if m == libc::S_IFSOCK as u32 => Some(libc::DT_SOCK),
+        _ => None,
     }
 }
 
@@ -659,6 +717,9 @@ pub struct PassthroughFs {
     // `cfg.writeback` is true and `init` was called with `FsOptions::WRITEBACK_CACHE`.
     writeback: AtomicBool,
     announce_submounts: AtomicBool,
+    // Whether a listing reports the type of a special file the guest made. Off on a read-only
+    // share, where the guest makes none, so a large share pays nothing for it.
+    special_types: AtomicBool,
     cfg: Config,
 }
 
@@ -701,8 +762,15 @@ impl PassthroughFs {
 
             writeback: AtomicBool::new(false),
             announce_submounts: AtomicBool::new(false),
+            special_types: AtomicBool::new(true),
             cfg,
         })
+    }
+
+    /// Turns off the listing of special file types, for a share the guest cannot write.
+    pub fn without_special_types(self) -> Self {
+        self.special_types.store(false, Ordering::Relaxed);
+        self
     }
 
     fn inode_to_handle(&self, inode: Inode, supports_fd: bool) -> io::Result<InodeHandle> {
@@ -831,7 +899,8 @@ impl PassthroughFs {
 
         if !ds.ready {
             // Fill the cache on first call
-            if let Err(e) = ds.fill_from_fd(data.file.write().unwrap().as_raw_fd()) {
+            let special_types = self.special_types.load(Ordering::Relaxed);
+            if let Err(e) = ds.fill_from_fd(data.file.write().unwrap().as_raw_fd(), special_types) {
                 if ds.entries.is_empty() {
                     return Err(e);
                 }
