@@ -23,15 +23,17 @@ use libc::S_IFREG;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_ACCESS_INFORMATION, FILE_ALL_INFORMATION, FILE_CREATE, FILE_DIRECTORY_FILE,
-    FILE_DISPOSITION_INFORMATION, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
+    FILE_DISPOSITION_DELETE, FILE_DISPOSITION_INFORMATION, FILE_DISPOSITION_INFORMATION_EX,
+    FILE_DISPOSITION_POSIX_SEMANTICS, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF,
     FILE_OPEN_REPARSE_POINT, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
     FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation, FileAllInformation,
-    FileAttributeTagInformation, FileDispositionInformation, FileIdBothDirectoryInformation,
-    FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
-    LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
-    NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName, NtQueryInformationFile,
-    NtSetEaFile, NtSetInformationFile, RtlNtStatusToDosErrorNoTeb,
+    FileAttributeTagInformation, FileDispositionInformation, FileDispositionInformationEx,
+    FileIdBothDirectoryInformation, FileStatInformation, FileStatLxInformation,
+    IO_REPARSE_TAG_LX_SYMLINK, LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE,
+    LX_FILE_METADATA_HAS_UID, NtCreateFile, NtQueryDirectoryFile, NtQueryEaFile,
+    NtQueryInformationByName, NtQueryInformationFile, NtSetEaFile, NtSetInformationFile,
+    RtlNtStatusToDosErrorNoTeb,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
@@ -1413,8 +1415,32 @@ fn duplicate_handle(handle: HANDLE) -> io::Result<HANDLE> {
     }
 }
 
-/// Mark an open handle for deletion. The actual removal happens on close.
+/// Mark an open handle for deletion, with POSIX semantics where the volume
+/// has them: the name goes at once, even while other handles hold the file
+/// open, as an unlink does on Linux. Without them the name stays until the
+/// last handle closes, and its directory cannot be removed until then.
 fn set_delete_disposition(handle: HANDLE) -> io::Result<()> {
+    let info_ex = FILE_DISPOSITION_INFORMATION_EX {
+        Flags: FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
+    };
+    let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
+    let status = unsafe {
+        NtSetInformationFile(
+            handle,
+            &mut iosb,
+            &info_ex as *const _ as *const core::ffi::c_void,
+            mem::size_of::<FILE_DISPOSITION_INFORMATION_EX>() as u32,
+            FileDispositionInformationEx,
+        )
+    };
+    match status {
+        status if status >= 0 => return Ok(()),
+        // An older Windows 10, or a filesystem other than NTFS, may not know
+        // the class.
+        STATUS_INVALID_INFO_CLASS | STATUS_INVALID_PARAMETER | STATUS_NOT_SUPPORTED => {}
+        status => return Err(nt_status_to_io_error(status)),
+    }
+
     let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
     let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
 
@@ -4223,6 +4249,72 @@ mod tests {
             fs::read(verbatim(&share.root.join("b."))).unwrap(),
             b"from a"
         );
+    }
+
+    /// Set the mode of `inode` to `mode`, through `handle` when given.
+    fn set_mode(fs: &PassthroughFs, inode: Inode, mode: u32, handle: Option<Handle>) {
+        let mut attr: stat64 = unsafe { mem::zeroed() };
+        attr.st_mode = mode;
+        fs.setattr(CTX, inode, attr, handle, SetattrValid::MODE)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_unlinked_file_held_open_leaves_no_name() {
+        let share = Share::new("unlink-open");
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
+        let handle = fs.open(CTX, file, false, 0).unwrap().0.unwrap();
+
+        fs.unlink(CTX, sub, c"inside.txt").unwrap();
+
+        assert_eq!(host_names(&share.root.join("sub")), Vec::<String>::new());
+        refused(
+            fs.lookup(CTX, sub, c"inside.txt"),
+            io::Error::from_raw_os_error(linux_errno_raw(libc::ENOENT)),
+            "an unlinked name was still found",
+        );
+        fs.rmdir(CTX, fuse::ROOT_ID, c"sub").unwrap();
+        // As on Linux, the open file is still there for its handle.
+        let (st, _) = fs.getattr(CTX, file, Some(handle)).unwrap();
+        assert_eq!(st.st_size, b"shared".len() as _);
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_unlinked_file_held_open_keeps_its_own_metadata() {
+        let share = Share::new("unlink-open-metadata");
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
+        set_mode(&fs, file, 0o600, None);
+        let handle = fs.open(CTX, file, false, 0).unwrap().0.unwrap();
+
+        fs.unlink(CTX, sub, c"inside.txt").unwrap();
+        // Another file takes the name.
+        let (entry, created, _) = fs
+            .create(
+                CTX,
+                sub,
+                c"inside.txt",
+                0o640,
+                false,
+                (LINUX_O_CREAT | 1) as u32,
+                0,
+                Extensions::default(),
+            )
+            .unwrap();
+        fs.release(CTX, entry.inode, 0, created.unwrap(), false, false, None)
+            .unwrap();
+
+        assert_eq!(permissions(&fs, file), 0o600);
+        set_mode(&fs, file, 0o604, Some(handle));
+        assert_eq!(permissions(&fs, file), 0o604);
+        assert_eq!(permissions(&fs, entry.inode), 0o640);
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
     }
 
     /// Set the owner, the times and an xattr of the symlink `link`, then check each landed on
