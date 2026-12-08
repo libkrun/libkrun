@@ -44,9 +44,11 @@ the init configuration, then call `Config::apply_with_vsock(overlay, payload,
 vsock)` with the VM's `VsockDevice`. The call maps the configured host Unix
 socket to the guest init's vsock port. `Config::apply` returns an error when a
 control socket was configured without a vsock device. Keep the `Config` alive
-for the VM's lifetime, as with other overlay files. The channel is unavailable
-when `Builder::workload_as_pid1` is set, because that mode replaces init with the workload.
-Windows builds do not expose the control channel API.
+for the VM's lifetime, as with other overlay files. When
+`Builder::workload_as_pid1(true)` is set, init forks a detached helper to
+serve the port before replacing itself with the workload. A workload running
+as PID 1 must handle `SIGTERM` or wait for it explicitly to respond to a stop
+request. Windows builds do not expose the control channel API.
 
 On the host, `Controller::open(path, timeout_ms)` waits for guest init to answer
 on that socket. `Controller::exec_pipes` starts a process with duplicated stdio

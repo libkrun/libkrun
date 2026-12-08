@@ -1,5 +1,11 @@
 use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
+use nix::sys::signal::{SigSet, Signal};
+#[cfg(target_os = "linux")]
+use nix::sys::wait::{self, WaitPidFlag, WaitStatus};
 use nix::unistd;
+#[cfg(target_os = "linux")]
+use nix::unistd::ForkResult;
 
 mod config;
 #[cfg(target_os = "linux")]
@@ -143,13 +149,36 @@ fn start() -> Result<()> {
 
     #[cfg(target_os = "linux")]
     let control_server = cfg.control_server.and_then(|control| {
-        if cfg.workload_as_pid1 {
-            eprintln!("control server: not available when the workload runs as PID 1");
-            return None;
-        }
-        server::Server::bind(control.vsock_port)
+        let server = server::Server::bind(control.vsock_port)
             .inspect_err(|e| eprintln!("control server: {e}"))
-            .ok()
+            .ok()?;
+        if !cfg.workload_as_pid1 {
+            return Some(server);
+        }
+        match unsafe { unistd::fork() } {
+            Ok(ForkResult::Child) => {
+                // Detach from init's session: the helper inherits the
+                // controlling console, and a workload taking it over would
+                // SIGHUP the session's foreground process group.
+                let _ = unistd::setsid();
+                let mut sigchld = SigSet::empty();
+                sigchld.add(Signal::SIGCHLD);
+                let _ = sigchld.thread_block();
+                if let Err(e) = server.start(1, rlimits.clone()) {
+                    eprintln!("control server: {e}");
+                    unsafe { libc::_exit(1) };
+                }
+                loop {
+                    let _ = sigchld.wait();
+                    while let Ok(status) = wait::waitpid(None, Some(WaitPidFlag::WNOHANG))
+                        && status != WaitStatus::StillAlive
+                    {}
+                }
+            }
+            Ok(ForkResult::Parent { .. }) => {}
+            Err(e) => eprintln!("control server: fork: {e}"),
+        }
+        None
     });
 
     exec::run_workload(
