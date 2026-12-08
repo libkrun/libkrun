@@ -185,7 +185,7 @@ int main(int argc, char *const argv[])
                 krun_init_builder_arg(&builder, KRUN_STR(command_args[i]));
         }
 
-        KrunInitConfig config = krun_init_builder_build(&builder);
+        KrunInitConfig config = krun_init_builder_build(builder);
         CHECK_INIT(krun_init_config_apply(config, overlay, payload, &err));
     }
 
@@ -261,7 +261,7 @@ int main(int argc, char *const argv[])
     krun_vmm_builder_payload(&builder, payload);
     krun_vmm_builder_devices(&builder, devices);
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
     krun_vmm_run(vmm);
     return 0;
 }

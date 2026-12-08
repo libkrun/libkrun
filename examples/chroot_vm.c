@@ -436,7 +436,7 @@ int main(int argc, char *const argv[])
         krun_init_builder_rlimit(&builder, KRUN_INIT_RESOURCE_NPROC, 4096, 8192);
         krun_init_builder_workdir(&builder, KRUN_STR("/"));
 
-        KrunInitConfig config = krun_init_builder_build(&builder);
+        KrunInitConfig config = krun_init_builder_build(builder);
         CHECK_INIT(krun_init_config_apply(config, overlay, payload, &err));
     }
 
@@ -602,7 +602,7 @@ int main(int argc, char *const argv[])
         cmdline.transport_mode == TRANSPORT_MODE_PCI, &krun_err));
 #endif
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
     krun_vmm_run(vmm); // never returns
 
     // Not reached.

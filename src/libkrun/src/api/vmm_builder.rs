@@ -48,6 +48,7 @@ impl<'a> VmmBuilder<'a> {
         Self::default()
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn vcpus(mut self, count: u8) -> Result<Self, VmmError> {
         if count == 0 {
             return Err(VmmError::OutOfRange());
@@ -56,6 +57,7 @@ impl<'a> VmmBuilder<'a> {
         Ok(self)
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn ram_mib(mut self, mib: u32) -> Result<Self, VmmError> {
         if mib == 0 {
             return Err(VmmError::OutOfRange());
@@ -64,6 +66,7 @@ impl<'a> VmmBuilder<'a> {
         Ok(self)
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn payload(mut self, payload: Payload) -> Self {
         self.payload = Some(payload);
         self
@@ -72,11 +75,13 @@ impl<'a> VmmBuilder<'a> {
     /// Add devices using their manager's transport.
     ///
     /// PCI devices require ACPI to be enabled with [`VmmBuilder::acpi`].
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn devices(mut self, devices: impl DeviceManager<'a>) -> Self {
         self.device_manager = Some(Box::new(devices));
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn set_kernel_console(mut self, console: &str) -> Self {
         self.kernel_console = Some(console.to_string());
         self
@@ -91,6 +96,7 @@ impl<'a> VmmBuilder<'a> {
     /// The descriptors are borrowed, not duplicated. They must remain open and valid
     /// until the VMM exits.
     #[cfg(not(target_os = "windows"))]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_serial_console(
         mut self,
         input_fd: Option<BorrowedFd<'a>>,
@@ -110,6 +116,7 @@ impl<'a> VmmBuilder<'a> {
     /// Can be called multiple times to add multiple serial consoles (ttyS0, ttyS1, …).
     /// The handles are borrowed, not duplicated. They must remain valid until the VMM exits.
     #[cfg(target_os = "windows")]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_serial_console(
         mut self,
         input_handle: Option<BorrowedHandle<'a>>,
@@ -124,6 +131,7 @@ impl<'a> VmmBuilder<'a> {
         Ok(self)
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn nested_virt(mut self, enabled: bool) -> Self {
         self.nested_virt = enabled;
         self
@@ -137,6 +145,7 @@ impl<'a> VmmBuilder<'a> {
     /// A guest reset reaches the VMM through PSCI SYSTEM_RESET on aarch64 and
     /// the i8042 reset line on x86_64; an exit code set by the guest init
     /// takes precedence.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn reset_exit_code(mut self, code: u8) -> Self {
         self.reset_exit_code = Some(code);
         self
@@ -147,6 +156,7 @@ impl<'a> VmmBuilder<'a> {
     /// Disabled by default so Linux guests can prefer a paravirtual clock.
     /// Enabling this preserves backend support for CPUID.80000007H:EDX[8];
     /// it does not add support when the host lacks it.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn invariant_tsc(mut self, enabled: bool) -> Result<Self, VmmError> {
         if enabled && !cfg!(target_arch = "x86_64") {
             return Err(VmmError::InvalidParam());
@@ -155,6 +165,7 @@ impl<'a> VmmBuilder<'a> {
         Ok(self)
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn split_irqchip(mut self, enabled: bool) -> Result<Self, VmmError> {
         if enabled && !cfg!(target_arch = "x86_64") {
             return Err(VmmError::InvalidParam());
@@ -169,6 +180,7 @@ impl<'a> VmmBuilder<'a> {
     /// `madvise` backs it with huge pages. Building the VM fails if the host
     /// kernel is built without transparent huge page support. Only supported
     /// on Linux.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn transparent_huge_pages(mut self, enabled: bool) -> Result<Self, VmmError> {
         if enabled && !cfg!(target_os = "linux") {
             return Err(VmmError::InvalidParam());
@@ -182,6 +194,7 @@ impl<'a> VmmBuilder<'a> {
     /// When disabled (the default), virtio-mmio devices are passed on the kernel
     /// command line and SMP uses the MP table. When enabled, devices and the PCI
     /// host bridge are described in ACPI and the RSDP is published in boot parameters.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn acpi(mut self, enabled: bool) -> Result<Self, VmmError> {
         if enabled && !cfg!(target_arch = "x86_64") {
             return Err(VmmError::InvalidParam());
@@ -190,6 +203,7 @@ impl<'a> VmmBuilder<'a> {
         Ok(self)
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_smbios_oem_string(mut self, s: &str) -> Self {
         self.smbios_oem_strings.push(s.to_string());
         self
@@ -200,6 +214,7 @@ impl<'a> VmmBuilder<'a> {
     /// When enabled on aarch64 macOS, [`VmmHandle::shutdown`] signals the
     /// guest through the PL061 GPIO device. The device is not attached by
     /// default. On other platforms, shutdown remains unsupported.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn shutdown_support(mut self, enabled: bool) -> Self {
         self.shutdown_support = enabled;
         self

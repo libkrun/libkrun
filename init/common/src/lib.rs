@@ -12,3 +12,7 @@ pub mod init_schema;
 
 #[cfg(all(feature = "client", unix))]
 pub mod client;
+
+#[cfg(feature = "ffi")]
+#[ffier::reexport]
+pub use self::init_schema::Resource;

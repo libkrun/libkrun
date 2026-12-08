@@ -14,7 +14,7 @@ fn has_invariant_tsc() -> bool {
 mod host {
     use super::*;
     #[cfg(feature = "dynamic-linking")]
-    use krun::ffi::Symbol;
+    use krun::ffier::Symbol;
 
     use crate::common::{init_config_builder, setup_standard_devices_from};
     use crate::{ShouldRun, Test, TestSetup};
