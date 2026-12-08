@@ -164,13 +164,32 @@ fn main() -> anyhow::Result<()> {
 
     #[cfg(target_os = "linux")]
     let control_server = cfg.control_vsock_port.and_then(|port| {
-        if exec::workload_is_pid1() {
-            eprintln!("control server: not available when the workload runs as PID 1");
-            return None;
-        }
-        krun_init_common::server::Server::bind(port)
+        let server = krun_init_common::server::Server::bind(port)
             .inspect_err(|e| eprintln!("control server: {e}"))
-            .ok()
+            .ok()?;
+        if !exec::workload_is_pid1() {
+            return Some(server);
+        }
+        if let Ok(nix::unistd::ForkResult::Child) = unsafe { nix::unistd::fork() } {
+            // Detach immediately so getty doesn't kill it
+            let _ = nix::unistd::setsid();
+            let mut sigchld = nix::sys::signal::SigSet::empty();
+            sigchld.add(nix::sys::signal::Signal::SIGCHLD);
+            let _ = sigchld.thread_block();
+            if let Err(e) = server.start(1) {
+                eprintln!("control server: {e}");
+                unsafe { libc::_exit(1) };
+            }
+            // Reap the server's helper processes
+            loop {
+                let _ = sigchld.wait();
+                while let Ok(status) =
+                    nix::sys::wait::waitpid(None, Some(nix::sys::wait::WaitPidFlag::WNOHANG))
+                    && status != nix::sys::wait::WaitStatus::StillAlive
+                {}
+            }
+        }
+        None
     });
 
     exec::run_workload(
