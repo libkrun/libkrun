@@ -9,8 +9,6 @@
 use std::borrow::Cow;
 
 use crate::oci_schema::OciSchema;
-#[cfg(feature = "ffi")]
-use crate::{FfiBorrow, FfiType};
 #[cfg(unix)]
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
 #[cfg(unix)]
@@ -142,8 +140,8 @@ impl Config {
         vsock: &mut libkrun_via_libc::VsockDevice,
     ) -> Result<(), ApplyError> {
         if let Some(control) = &self.control {
-            libkrun_via_libc::ffi::require(&[
-                libkrun_via_libc::ffi::Symbol::KrunVsockDeviceAddUnixPort,
+            libkrun_via_libc::ffier::require(&[
+                libkrun_via_libc::ffier::Symbol::KrunVsockDeviceAddUnixPort,
             ])
             .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
             vsock.add_unix_port(control.vsock_port, &control.socket_path, true);
@@ -159,9 +157,9 @@ impl Config {
         overlay: &mut libkrun_via_libc::FsOverlay<'a>,
         payload: &mut libkrun_via_libc::Payload,
     ) -> Result<(), ApplyError> {
-        libkrun_via_libc::ffi::require(&[
-            libkrun_via_libc::ffi::Symbol::KrunFsOverlayAddFile,
-            libkrun_via_libc::ffi::Symbol::KrunPayloadAppendCmdline,
+        libkrun_via_libc::ffier::require(&[
+            libkrun_via_libc::ffier::Symbol::KrunFsOverlayAddFile,
+            libkrun_via_libc::ffier::Symbol::KrunPayloadAppendCmdline,
         ])
         .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
 
@@ -277,12 +275,14 @@ impl Builder {
     }
 
     /// Append a single argument to argv.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn arg(mut self, arg: &str) -> Self {
         self.inner.process.args.push(arg.to_string());
         self
     }
 
     /// Append multiple arguments to argv.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn args(mut self, argv: &[&str]) -> Self {
         self.inner
             .process
@@ -292,12 +292,14 @@ impl Builder {
     }
 
     /// Append a single environment variable (`"KEY=value"`).
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn env_var(mut self, var: &str) -> Self {
         self.inner.process.env.push(var.to_string());
         self
     }
 
     /// Append multiple environment variables.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn env(mut self, vars: &[&str]) -> Self {
         self.inner
             .process
@@ -307,18 +309,21 @@ impl Builder {
     }
 
     /// Set the guest working directory.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn workdir(mut self, dir: &str) -> Self {
         self.inner.process.cwd = Some(dir.to_string());
         self
     }
 
     /// Set the guest hostname. Defaults to `localhost`.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn hostname(mut self, hostname: &str) -> Self {
         self.inner.hostname = Some(hostname.to_string());
         self
     }
 
     /// Add a mount specification.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn mount(mut self, destination: &str, fs_type: &str, source: &str) -> Self {
         self.inner.mounts.push(Mount {
             destination: destination.to_string(),
@@ -330,6 +335,7 @@ impl Builder {
 
     /// Append a resource limit. Use `u64::MAX` for an unlimited value.
     /// The guest init fails to start when its OS has no such resource.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn rlimit(mut self, resource: Resource, soft: u64, hard: u64) -> Self {
         self.inner.rlimits.push(Rlimit {
             resource,
@@ -340,6 +346,7 @@ impl Builder {
     }
 
     /// Enable DHCP client in the guest.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn dhcp(mut self, enable: bool) -> Self {
         self.inner.dhcp = enable;
         self
@@ -348,6 +355,7 @@ impl Builder {
     /// Keep the guest's DHCP lease renewed, retrying lost requests, instead of
     /// configuring the interface once. Intended for guests on a physical
     /// network; requires the DHCP client to be enabled.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn dhcp_renew(mut self, enable: bool) -> Self {
         self.inner.dhcp_renew = enable;
         self
@@ -355,6 +363,7 @@ impl Builder {
 
     /// Exec the workload as PID 1, replacing the guest init, instead of
     /// running it as a supervised child.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn workload_as_pid1(mut self, enable: bool) -> Self {
         self.inner.workload_as_pid1 = enable;
         self
@@ -371,6 +380,7 @@ impl Builder {
     /// the vsock device it is given. A detached guest helper runs the server
     /// when the workload runs as PID 1.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn control_socket(mut self, path: &str) -> Self {
         self.control_socket = Some(path.to_string());
         self
@@ -378,12 +388,14 @@ impl Builder {
 
     /// Override the guest vsock port of the control server.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn control_vsock_port(mut self, port: u32) -> Self {
         self.control_vsock_port = port;
         self
     }
 
     /// Set the root disk to remount on boot.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn set_root_disk_remount(
         mut self,
         device: &str,

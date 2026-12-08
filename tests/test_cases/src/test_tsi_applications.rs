@@ -121,7 +121,7 @@ mod host {
 
     #[cfg(feature = "dynamic-linking")]
     fn symbols_available() -> bool {
-        use krun::ffi::Symbol;
+        use krun::ffier::Symbol;
         [
             Symbol::KrunVsockDeviceNew,
             Symbol::KrunVsockDeviceDestroy,
