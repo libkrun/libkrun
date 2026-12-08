@@ -1977,11 +1977,13 @@ impl DisplayInfoBuilder {
         }
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn edid(mut self, edid: &[u8]) -> Self {
         self.inner.edid = DisplayInfoEdid::Provided(edid.to_vec().into_boxed_slice());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn dpi(mut self, dpi: u32) -> Self {
         match &mut self.inner.edid {
             DisplayInfoEdid::Generated(params) => {
@@ -1992,6 +1994,7 @@ impl DisplayInfoBuilder {
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn physical_size(mut self, width_mm: u16, height_mm: u16) -> Self {
         match &mut self.inner.edid {
             DisplayInfoEdid::Generated(params) => {
@@ -2002,6 +2005,7 @@ impl DisplayInfoBuilder {
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn refresh_rate(mut self, rate: u32) -> Self {
         match &mut self.inner.edid {
             DisplayInfoEdid::Generated(params) => {
@@ -2016,6 +2020,7 @@ impl DisplayInfoBuilder {
     ///
     /// `manufacturer` must be exactly 3 ASCII uppercase letters and
     /// `display_name` at most 13 bytes, matching the EDID descriptor limits.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn edid_name(mut self, manufacturer: &str, display_name: &str) -> Result<Self, VmmError> {
         let DisplayInfoEdid::Generated(params) = &mut self.inner.edid else {
             return Ok(self);
@@ -2057,10 +2062,7 @@ impl DisplayBackend {
     /// `vtable` must point to a valid `krun_display_backend` struct of at least
     /// `vtable_size` bytes. The struct is copied — the caller retains ownership
     /// of the original.
-    pub unsafe fn new(
-        vtable: *const std::ffi::c_void,
-        vtable_size: usize,
-    ) -> Result<Self, VmmError> {
+    pub fn new(vtable: *const std::ffi::c_void, vtable_size: usize) -> Result<Self, VmmError> {
         if vtable_size < std::mem::size_of::<krun_display::DisplayBackend>() {
             return Err(VmmError::InvalidParam());
         }
@@ -2167,6 +2169,7 @@ impl GpuDevice {
     }
 
     /// Use EGL for the host renderer. Defaults to off.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn use_egl(mut self, enable: bool) -> Self {
         self.backend_config.set_use_egl(enable);
         self
@@ -2174,17 +2177,20 @@ impl GpuDevice {
 
     /// Use GLES for virglrenderer's host context.
     /// For gfxstream, the GLES capset controls GLES support.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn use_gles(mut self, enable: bool) -> Self {
         self.backend_config.set_use_gles(enable);
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn use_surfaceless(mut self, enable: bool) -> Self {
         self.backend_config.set_use_surfaceless(enable);
         self
     }
 
     /// Use the virglrenderer render server. Venus always enables it.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn render_server(mut self, enable: bool) -> Self {
         self.backend_config.set_render_server(enable);
         self
@@ -2197,6 +2203,7 @@ impl GpuDevice {
         self.backend_config.set_render_server_fd(fd);
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn shm_size(mut self, size: usize) -> Self {
         self.shm_size = size;
         self
@@ -2403,7 +2410,7 @@ impl<'a> InputDevice<'a> {
     /// point to a valid `InputEventProviderBackend` struct of at least
     /// `event_provider_backend_size` bytes. Both structs are copied — the
     /// caller retains ownership of the originals.
-    pub unsafe fn new(
+    pub fn new(
         config_backend: *const std::ffi::c_void,
         config_backend_size: usize,
         event_provider_backend: *const std::ffi::c_void,

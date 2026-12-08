@@ -30,9 +30,9 @@ resolver = "2"
 #panic = "abort"
 
 [workspace.dependencies]
-ffier = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
-ffier-builtins = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
-ffier-gen-rust-client = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
+ffier = "0.4.0"
+ffier-builtins = "0.4.0"
+ffier-gen-rust-client = "0.4.0"
 
 [profile.release]
 #panic = "abort"

@@ -22,7 +22,7 @@ impl TestFreeBsdGvproxyTcpGuestListen {
 mod host {
     use super::*;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::{DeviceManager, ffier::Symbol};
 
     use crate::common_freebsd::{
         freebsd_assets, normalize_serial_output, setup_gvproxy_backend, setup_kernel_and_enter,

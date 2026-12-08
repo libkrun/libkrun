@@ -60,3 +60,16 @@ impl fmt::Display for DeviceType {
         write!(f, "{self:?}")
     }
 }
+
+#[cfg(all(feature = "ffi", feature = "gpu", target_os = "linux"))]
+#[ffier::reexport]
+pub use self::virtio::CrossDomainChannel;
+#[cfg(all(feature = "ffi", not(feature = "tee")))]
+#[ffier::reexport]
+pub use self::virtio::balloon::FreePageReportingMode;
+#[cfg(feature = "ffi")]
+#[ffier::reexport]
+pub use self::virtio::block::{DiskFormat, SyncMode};
+#[cfg(all(feature = "ffi", not(any(feature = "tee", feature = "aws-nitro"))))]
+#[ffier::reexport]
+pub use self::virtio::fs::{CachePolicy, PermissionSemantics};

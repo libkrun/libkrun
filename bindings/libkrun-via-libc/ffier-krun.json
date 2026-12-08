@@ -1,4 +1,7 @@
 {
+  "metadata": {
+    "version": "0.4.0"
+  },
   "prefix": "krun",
   "primitives_prefix": "krun",
   "type_registry": {
@@ -162,14 +165,6 @@
         }
       },
       "bless": "object"
-    },
-    "FfierObjectArray": {
-      "kind": {
-        "primitive": {
-          "c_type": "KrunObjectArray"
-        }
-      },
-      "bless": "object_array"
     },
     "FfierResult": {
       "kind": {
@@ -373,7 +368,7 @@
     "RawHandle": {
       "kind": {
         "primitive": {
-          "c_type": "void *"
+          "c_type": "HANDLE"
         }
       },
       "bless": "raw_handle"
@@ -553,7 +548,6 @@
     {
       "name": "MmioDeviceManager",
       "destroy_ffi_name": "krun_mmio_device_manager_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -579,7 +573,6 @@
     {
       "name": "PciDeviceManager",
       "destroy_ffi_name": "krun_pci_device_manager_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -624,7 +617,6 @@
     {
       "name": "FsDevice",
       "destroy_ffi_name": "krun_fs_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -925,7 +917,6 @@
     {
       "name": "ConsoleDevice",
       "destroy_ffi_name": "krun_console_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -951,7 +942,6 @@
     {
       "name": "ConsoleBuilder",
       "destroy_ffi_name": "krun_console_builder_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "add_tty_port",
@@ -1277,7 +1267,6 @@
     {
       "name": "FsOverlay",
       "destroy_ffi_name": "krun_fs_overlay_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "new",
@@ -1388,7 +1377,6 @@
     {
       "name": "Payload",
       "destroy_ffi_name": "krun_payload_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "load_krunfw",
@@ -1554,7 +1542,6 @@
     {
       "name": "NitroConfig",
       "destroy_ffi_name": "krun_nitro_config_destroy",
-      "is_builder_type": true,
       "methods": [
         {
           "name": "new",
@@ -1726,7 +1713,6 @@
     {
       "name": "VmmBuilder",
       "destroy_ffi_name": "krun_vmm_builder_destroy",
-      "is_builder_type": true,
       "methods": [
         {
           "name": "new",
@@ -2137,7 +2123,6 @@
     {
       "name": "Vmm",
       "destroy_ffi_name": "krun_vmm_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "handle",
@@ -2173,7 +2158,6 @@
     {
       "name": "VmmHandle",
       "destroy_ffi_name": "krun_vmm_handle_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2241,7 +2225,6 @@
     {
       "name": "BalloonDevice",
       "destroy_ffi_name": "krun_balloon_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2301,7 +2284,6 @@
     {
       "name": "RngDevice",
       "destroy_ffi_name": "krun_rng_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2332,7 +2314,6 @@
     {
       "name": "RtcDevice",
       "destroy_ffi_name": "krun_rtc_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2360,7 +2341,6 @@
     {
       "name": "VsockDevice",
       "destroy_ffi_name": "krun_vsock_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2504,7 +2484,6 @@
     {
       "name": "BlockDevice",
       "destroy_ffi_name": "krun_block_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2656,7 +2635,6 @@
     {
       "name": "NetDevice",
       "destroy_ffi_name": "krun_net_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2911,7 +2889,6 @@
     {
       "name": "DisplayInfoBuilder",
       "destroy_ffi_name": "krun_display_info_builder_destroy",
-      "is_builder_type": true,
       "methods": [
         {
           "name": "new",
@@ -3055,7 +3032,6 @@
     {
       "name": "VhostUserDevice",
       "destroy_ffi_name": "krun_vhost_user_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -3162,7 +3138,6 @@
     {
       "name": "DisplayBackend",
       "destroy_ffi_name": "krun_display_backend_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "new",
@@ -3248,7 +3223,6 @@
     {
       "name": "GpuDevice",
       "destroy_ffi_name": "krun_gpu_device_destroy",
-      "is_builder_type": true,
       "thread_safety": {
         "send": true
       },
@@ -3513,7 +3487,6 @@
     {
       "name": "InputDevice",
       "destroy_ffi_name": "krun_input_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -4324,6 +4297,13 @@
         },
         {
           "name": "result",
+          "doc": [
+            " The result constant of this error: its type tag and code packed into",
+            " one value.",
+            "",
+            " # Safety",
+            " `handle` must be a live handle of this error type."
+          ],
           "receiver": "none",
           "params": [],
           "ret": {

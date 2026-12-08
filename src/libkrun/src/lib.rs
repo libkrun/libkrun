@@ -37,46 +37,55 @@ impl NitroConfig {
         Self::default()
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn rootfs(mut self, path: &str) -> Self {
         self.rootfs = Some(path.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn exec_path(mut self, path: &str) -> Self {
         self.exec_path = Some(path.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn args(mut self, args: &str) -> Self {
         self.args = Some(args.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn env(mut self, env: &str) -> Self {
         self.env = Some(env.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn workdir(mut self, path: &str) -> Self {
         self.workdir = Some(path.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn rlimits(mut self, rlimits: &str) -> Self {
         self.rlimits = Some(rlimits.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn console_output(mut self, path: &str) -> Self {
         self.console_output = Some(PathBuf::from(path));
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn net_fd(mut self, fd: i32) -> Self {
         self.net_unixfd = if fd >= 0 { Some(fd) } else { None };
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn debug(mut self, enable: bool) -> Self {
         self.debug = enable;
         self

@@ -236,7 +236,7 @@ int main(int argc, char *const argv[])
     CHECK(krun_vmm_builder_ram_mib(&builder, cmdline.ram_mib, &krun_err));
     krun_vmm_builder_payload(&builder, payload);
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
     krun_vmm_run(vmm);
 
     // Not reached.

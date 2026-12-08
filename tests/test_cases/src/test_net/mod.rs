@@ -114,7 +114,7 @@ mod host {
     use crate::common::{init_config_builder, setup_standard_devices_from};
     use crate::{Test, TestOutcome, TestSetup};
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::{DeviceManager, ffier::Symbol};
 
     use std::{env, io, thread};
 

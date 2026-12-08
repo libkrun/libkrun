@@ -6,7 +6,7 @@ pub struct TestFreeBsdBoot;
 mod host {
     use super::*;
     #[cfg(feature = "dynamic-linking")]
-    use krun::ffi::Symbol;
+    use krun::ffier::Symbol;
 
     use crate::common_freebsd::{freebsd_assets, normalize_serial_output, setup_kernel_and_enter};
     use crate::{ShouldRun, Test, TestOutcome, TestSetup};

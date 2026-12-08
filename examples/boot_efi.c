@@ -240,7 +240,7 @@ int main(int argc, char *const argv[])
     krun_vmm_builder_payload(&builder, payload);
     krun_vmm_builder_devices(&builder, devices);
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
 
     // Get the VMM handle for shutdown signalling, then spawn the listener thread.
     CHECK(KrunVmmHandle handle = krun_vmm_handle(vmm, &krun_err));
