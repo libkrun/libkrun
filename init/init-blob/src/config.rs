@@ -368,7 +368,8 @@ impl Builder {
     /// [`exec_tty`](crate::Controller::exec_tty)) and deliver signals to
     /// the workload ([`signal_entrypoint`](crate::Controller::signal_entrypoint)).
     /// [`Config::apply_with_vsock`] maps the server's vsock port to `path` on
-    /// the vsock device it is given. Not available when the workload runs as PID 1.
+    /// the vsock device it is given. A detached guest helper runs the server
+    /// when the workload runs as PID 1.
     #[cfg(unix)]
     pub fn control_socket(mut self, path: &str) -> Self {
         self.control_socket = Some(path.to_string());
