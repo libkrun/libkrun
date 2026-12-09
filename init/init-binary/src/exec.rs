@@ -10,6 +10,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process;
 
+use crate::rlimit::ResourceLimit;
 #[cfg(target_os = "linux")]
 use nix::fcntl::{self, OFlag};
 #[cfg(target_os = "linux")]
@@ -88,10 +89,11 @@ pub fn workload_is_pid1() -> bool {
 
 pub fn run_workload(
     argv: &[String],
+    rlimits: &[ResourceLimit],
     #[cfg(target_os = "linux")] control_server: Option<crate::server::Server>,
 ) -> ! {
     if workload_is_pid1() {
-        exec_workload(argv);
+        exec_workload(argv, rlimits);
     }
 
     match unsafe { unistd::fork() } {
@@ -99,11 +101,11 @@ pub fn run_workload(
             set_exit_code(125);
             process::exit(125);
         }
-        Ok(ForkResult::Child) => exec_workload(argv),
+        Ok(ForkResult::Child) => exec_workload(argv, rlimits),
         Ok(ForkResult::Parent { child }) => {
             #[cfg(target_os = "linux")]
             if let Some(server) = control_server
-                && let Err(e) = server.start(child.as_raw())
+                && let Err(e) = server.start(child.as_raw(), rlimits.to_vec())
             {
                 eprintln!("control server: {e}");
             }
@@ -126,11 +128,18 @@ pub fn run_workload(
     }
 }
 
-fn exec_workload(argv: &[String]) -> ! {
+fn exec_workload(argv: &[String], rlimits: &[ResourceLimit]) -> ! {
     #[cfg(target_os = "linux")]
     setup_redirects();
     #[cfg(target_os = "freebsd")]
     crate::freebsd::open_console();
+
+    for limit in rlimits {
+        if let Err(e) = limit.apply() {
+            eprintln!("setrlimit {}: {e}", limit.name());
+            process::exit(125);
+        }
+    }
 
     let c_argv: Vec<CString> = argv
         .iter()

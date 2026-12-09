@@ -205,12 +205,12 @@ typedef void (*krun_init_builder_workdir_fn)(KrunInitBuilder* handle, KrunStr di
 /** Add a mount specification. */
 void krun_init_builder_mount(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
 typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
-/** Append a single resource limit (`"id=cur:max"`, e.g. `"7=0:0"`). */
-void krun_init_builder_rlimit(KrunInitBuilder* handle, KrunStr limit);
-typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder* handle, KrunStr limit);
-/** Append multiple resource limits. */
-void krun_init_builder_rlimits(KrunInitBuilder* handle, const KrunStr* limits, size_t limits_len);
-typedef void (*krun_init_builder_rlimits_fn)(KrunInitBuilder* handle, const KrunStr* limits, size_t limits_len);
+/**
+ * Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.
+ * The guest init fails to start when its OS has no such resource.
+ */
+void krun_init_builder_rlimit(KrunInitBuilder* handle, KrunStr resource, uint64_t soft, uint64_t hard);
+typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder* handle, KrunStr resource, uint64_t soft, uint64_t hard);
 /** Enable DHCP client in the guest. */
 void krun_init_builder_dhcp(KrunInitBuilder* handle, bool enable);
 typedef void (*krun_init_builder_dhcp_fn)(KrunInitBuilder* handle, bool enable);
