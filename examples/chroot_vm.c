@@ -548,9 +548,15 @@ int main(int argc, char *const argv[])
         krun_device_manager_add(devices, rootfs);
     }
 
+    // macOS refuses TSI HIJACK_UNIX: krun_vsock_device_new() returns FeatureDisabled.
+#ifdef __APPLE__
+#define CHROOT_VM_TSI_FLAGS KRUN_TSI_FLAGS_HIJACK_INET
+#else
+#define CHROOT_VM_TSI_FLAGS (KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX)
+#endif
     // Add built-in vsock with TSI when not using vhost-user-vsock
     if (cmdline.vhost_user_vsock_socket == NULL) {
-        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX, &krun_err));
+        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, CHROOT_VM_TSI_FLAGS, &krun_err));
 
         // Map port 18000 in the host to 8000 in the guest (if networking uses TSI)
         if (cmdline.net_mode == NET_MODE_TSI) {
