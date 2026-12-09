@@ -37,6 +37,15 @@ pub struct Rlimit {
     pub hard: u64,
 }
 
+/// Block device to mount and pivot into as the guest root.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootDisk {
+    pub device: String,
+    pub fstype: Option<String>,
+    pub options: Option<String>,
+}
+
 /// Control server settings (exec and signal delivery for the host).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +60,7 @@ pub struct ConfigSchema {
     pub process: ProcessConfig,
     pub mounts: Vec<Mount>,
     pub rlimits: Vec<Rlimit>,
+    pub root_disk: Option<RootDisk>,
     /// Configure the guest network interface with DHCP.
     pub dhcp: bool,
     /// Keep the guest's DHCP lease renewed, retrying lost requests, instead of

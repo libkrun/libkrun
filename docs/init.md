@@ -17,7 +17,7 @@ libkrun provides guest initialization through the `init/` subsystem. In a standa
 At startup, `init-binary`:
 1. Ensures standard I/O descriptors (stdin, stdout, stderr) are open.
 2. Mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
-3. If root disk remount is requested (`KRUN_BLOCK_ROOT_DEVICE` or TEE block storage), mounts the block device and pivots root.
+3. If root disk remount is requested (`Builder::set_root_disk_remount` or TEE block storage), mounts the block device and pivots root.
 4. Reads the configuration file (`/.krun_config.json`) exposed by the virtio-fs overlay.
 5. Sets up guest networking (DHCP or TSI dummy interface).
 6. Applies environment variables, hostname, resource limits (`rlimit`), and changes working directory.

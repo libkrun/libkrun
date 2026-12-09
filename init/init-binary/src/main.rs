@@ -83,7 +83,7 @@ fn main() -> anyhow::Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        fs::mount_block_root_device()?;
+        fs::mount_block_root_device(cfg.root_disk.as_ref())?;
         fs::mount_shared_root()?;
     }
 
