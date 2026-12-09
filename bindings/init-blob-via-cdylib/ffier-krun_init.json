@@ -521,15 +521,26 @@
         {
           "name": "rlimit",
           "doc": [
-            " Append a single resource limit (`\"id=cur:max\"`, e.g. `\"7=0:0\"`)."
+            " Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.",
+            " The guest init fails to start when its OS has no such resource."
           ],
           "receiver": "value",
           "params": [
             {
-              "name": "limit",
+              "name": "resource",
               "param_kind": "regular",
               "type": "str",
               "ref_kind": "shared"
+            },
+            {
+              "name": "soft",
+              "param_kind": "regular",
+              "type": "u64"
+            },
+            {
+              "name": "hard",
+              "param_kind": "regular",
+              "type": "u64"
             }
           ],
           "ret": {
@@ -537,38 +548,6 @@
             "type": "Self"
           },
           "ffi_name": "krun_init_builder_rlimit"
-        },
-        {
-          "name": "rlimits",
-          "doc": [
-            " Append multiple resource limits."
-          ],
-          "receiver": "value",
-          "params": [
-            {
-              "name": "limits",
-              "param_kind": "slice",
-              "element": {
-                "type": "str",
-                "ref_kind": "shared"
-              },
-              "c_params": [
-                {
-                  "name": "limits",
-                  "c_type": "const KrunStr*"
-                },
-                {
-                  "name": "limits_len",
-                  "c_type": "size_t"
-                }
-              ]
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_init_builder_rlimits"
         },
         {
           "name": "dhcp",

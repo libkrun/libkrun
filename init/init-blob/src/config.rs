@@ -15,7 +15,7 @@ use crate::{FfiBorrow, FfiType};
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
 #[cfg(unix)]
 use krun_init_common::init_schema::ControlServerConfig;
-use krun_init_common::init_schema::{ConfigSchema, Mount};
+use krun_init_common::init_schema::{ConfigSchema, Mount, Rlimit};
 
 #[cfg(feature = "krun")]
 pub type VmmError = krun::VmmError;
@@ -221,7 +221,6 @@ impl Config {
 #[cfg_attr(not(unix), derive(Default))]
 pub struct Builder {
     inner: ConfigSchema,
-    rlimits: Vec<String>,
     #[cfg(unix)]
     control_socket: Option<String>,
     #[cfg(unix)]
@@ -233,7 +232,6 @@ impl Default for Builder {
     fn default() -> Self {
         Self {
             inner: ConfigSchema::default(),
-            rlimits: Vec::new(),
             control_socket: None,
             control_vsock_port: DEFAULT_VSOCK_PORT,
         }
@@ -247,6 +245,7 @@ impl Builder {
     /// Unknown fields are silently ignored. The caller can further
     /// modify the builder (e.g. add rlimits, mounts) before calling
     /// [`build()`](Self::build).
+    #[cfg_attr(not(unix), allow(clippy::needless_update))]
     pub fn from_oci_json(json: &str) -> Result<Self, ConfigError> {
         let oci: OciSchema = serde_json::from_str(json)
             .map_err(|e| ConfigError::InvalidJson(e.to_string().into()))?;
@@ -302,15 +301,14 @@ impl Builder {
         self
     }
 
-    /// Append a single resource limit (`"id=cur:max"`, e.g. `"7=0:0"`).
-    pub fn rlimit(mut self, limit: &str) -> Self {
-        self.rlimits.push(limit.to_string());
-        self
-    }
-
-    /// Append multiple resource limits.
-    pub fn rlimits(mut self, limits: &[&str]) -> Self {
-        self.rlimits.extend(limits.iter().map(|s| s.to_string()));
+    /// Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.
+    /// The guest init fails to start when its OS has no such resource.
+    pub fn rlimit(mut self, resource: &str, soft: u64, hard: u64) -> Self {
+        self.inner.rlimits.push(Rlimit {
+            resource: resource.to_string(),
+            soft,
+            hard,
+        });
         self
     }
 
@@ -382,18 +380,8 @@ impl Builder {
 
     /// Consume the builder, serialize the config, and return the
     /// finished [`Config`].
+    #[cfg_attr(not(unix), allow(unused_mut))]
     pub fn build(mut self) -> Config {
-        // FIXME: do not mixup user env vars with libkrun internal config.
-        // Inject rlimits as KRUN_RLIMITS env var.
-        if !self.rlimits.is_empty() {
-            let value = self.rlimits.join(",");
-            self.inner
-                .process
-                .env
-                .retain(|e| !e.starts_with("KRUN_RLIMITS="));
-            self.inner.process.env.push(format!("KRUN_RLIMITS={value}"));
-        }
-
         #[cfg(unix)]
         let control = self.control_socket.map(|socket_path| ControlEndpoint {
             socket_path,
@@ -445,7 +433,7 @@ mod tests {
             .env(&["HOME=/root", "TERM=xterm-256color"])
             .workdir("/home/user")
             .mount("/tmp", "tmpfs", "tmpfs")
-            .rlimits(&["7=0:0"])
+            .rlimit("RLIMIT_NOFILE", 0, 0)
             .build();
 
         let json = parse_config_json(&cfg);
@@ -455,11 +443,13 @@ mod tests {
         );
         assert_eq!(json["process"]["cwd"], "/home/user");
         assert_eq!(json["mounts"][0]["type"], "tmpfs");
-
-        // NOTE: rlimits are currently injected as env var - see FIXME in build()
         assert_eq!(
             json["process"]["env"],
-            serde_json::json!(["HOME=/root", "TERM=xterm-256color", "KRUN_RLIMITS=7=0:0"])
+            serde_json::json!(["HOME=/root", "TERM=xterm-256color"])
+        );
+        assert_eq!(
+            json["rlimits"],
+            serde_json::json!([{"resource": "RLIMIT_NOFILE", "soft": 0, "hard": 0}])
         );
     }
 

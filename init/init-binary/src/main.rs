@@ -7,6 +7,7 @@ mod exec;
 mod freebsd;
 #[cfg(target_os = "linux")]
 mod fs;
+mod rlimit;
 #[cfg(target_os = "linux")]
 mod server;
 #[cfg(feature = "timesync")]
@@ -128,7 +129,13 @@ fn main() -> anyhow::Result<()> {
 
     env::apply_env();
     env::apply_hostname();
-    env::apply_rlimits();
+    let rlimits = match env::resolve_rlimits(&cfg.rlimits) {
+        Ok(rlimits) => rlimits,
+        Err(e) => {
+            eprintln!("{e:#}");
+            std::process::exit(125);
+        }
+    };
 
     if let Some(workdir) = std::env::var("KRUN_WORKDIR").ok().or(cfg.process.cwd)
         && let Err(e) = nix::unistd::chdir(workdir.as_str())
@@ -183,6 +190,7 @@ fn main() -> anyhow::Result<()> {
 
     exec::run_workload(
         &argv,
+        &rlimits,
         #[cfg(target_os = "linux")]
         control_server,
     );

@@ -27,6 +27,16 @@ pub struct Mount {
     pub source: String,
 }
 
+/// A resource limit applied to the workload with `setrlimit(2)`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rlimit {
+    /// Resource name, e.g. `RLIMIT_NOFILE`.
+    pub resource: String,
+    pub soft: u64,
+    pub hard: u64,
+}
+
 /// Control server settings (exec and signal delivery for the host).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +50,7 @@ pub struct ControlServerConfig {
 pub struct ConfigSchema {
     pub process: ProcessConfig,
     pub mounts: Vec<Mount>,
+    pub rlimits: Vec<Rlimit>,
     /// Configure the guest network interface with DHCP.
     pub dhcp: bool,
     /// Keep the guest's DHCP lease renewed, retrying lost requests, instead of
