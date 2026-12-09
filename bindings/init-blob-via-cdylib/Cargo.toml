@@ -9,7 +9,7 @@ build = "build.rs"
 
 [features]
 # The generated client names libkrun's FsOverlay and Payload types
-# unconditionally, so libkrun-via-libc is a required dependency rather than a
+# unconditionally, so libkrun-via-cdylib is a required dependency rather than a
 # feature. Its linking mode is not selected here: the final binary picks one
 # for both clients, so this crate must not narrow that choice.
 ffier-strong = []
@@ -23,10 +23,10 @@ doctest = false
 
 [build-dependencies]
 anyhow = "1"
-ffier-gen-rust-client = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
+ffier-gen-rust-client = "0.4.0"
 pkg-config = "0.3"
 
 [dependencies]
-ffier = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
-libkrun-via-libc = { path = "../libkrun-via-libc" }
+ffier-rt = "0.4.0"
+libkrun-via-cdylib = { path = "../libkrun-via-cdylib" }
 libloading = { version = "0.8", optional = true }

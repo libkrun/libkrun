@@ -43,6 +43,9 @@ fi
 if [ -n "${KRUN_TEST_TSI_FAULTS}" ] && [ "${KRUN_TEST_FFI}" != "1" ]; then
 	RUNNER_FEATURES="$RUNNER_FEATURES --features tsi-fault-injection"
 fi
+if [ "${KRUN_TEST_INPUT}" = "1" ]; then
+	RUNNER_FEATURES="$RUNNER_FEATURES --features input"
+fi
 cargo build -p runner $RUNNER_FEATURES
 
 # On macOS, the runner needs entitlements to use Hypervisor.framework

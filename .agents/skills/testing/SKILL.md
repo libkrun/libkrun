@@ -60,7 +60,7 @@ make test TEST="freebsd-*"
 
 The CI runs the following test and lint matrix across platforms. Every clippy
 command uses `-D warnings`, matching the workflows. Build the local library
-with `make test-prefix NET=1 BLK=1 FFI=1` before running the Linux test-crate
+with `make test-prefix NET=1 BLK=1 INPUT=1 FFI=1` before running the Linux test-crate
 clippy commands that use `test-prefix/`.
 
 ### Linux (x86_64)
@@ -71,11 +71,11 @@ clippy commands that use `test-prefix/`.
   - Intel TDX: `cargo clippy --locked --features tdx -- -D warnings`
   - Devices: `cargo clippy --locked --features net,blk,gpu,input -- -D warnings`
   - AWS Nitro: `cargo clippy --locked --features aws-nitro,net -- -D warnings`
-- **Integration tests:** `make test FFI=0 NET=1 BLK=1` and `make test FFI=1 NET=1 BLK=1` (include FreeBSD guest tests when their prerequisites are present)
+- **Integration tests:** `make test FFI=0 INPUT=1 NET=1 BLK=1` and `make test FFI=1 INPUT=1 NET=1 BLK=1` (include FreeBSD guest tests when their prerequisites are present)
 - **Test crate clippy:**
   - From `tests/`: `cargo clippy --locked -p test_cases --features guest -- -D warnings`
   - From `tests/`, with the test prefix environment: `PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p test_cases --features dynamic-linking -- -D warnings`
-  - From `tests/`, with the test prefix environment: `PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner -- -D warnings`
+  - From `tests/`, with the test prefix environment: `PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner --features input -- -D warnings`
   - From `tests/`: `cargo clippy --locked --target x86_64-unknown-linux-musl -p guest-agent -- -D warnings`
 - **Examples clippy:** From `examples/`, after installing libkrun with `GPU=1 NET=1 INPUT=1`, run `PKG_CONFIG_PATH="$HOME/libkrun-prefix/lib64/pkgconfig:$PKG_CONFIG_PATH" LD_LIBRARY_PATH="$HOME/libkrun-prefix/lib64:$LD_LIBRARY_PATH" cargo clippy --locked -- -D warnings`
 - **Bindings verification:** Install `ffier-gen-c-header` as described in [the bindings guide](../../../docs/bindings-generation.md), run `make gen-libkrun-bindings` and `make gen-init-blob-bindings`, then verify `git diff --exit-code bindings/ include/`
@@ -85,11 +85,11 @@ clippy commands that use `test-prefix/`.
 - **Clippy:**
   - Default: `cargo clippy --locked -- -D warnings`
   - Devices: `cargo clippy --locked --features net,blk,gpu,input -- -D warnings`
-- **Integration tests:** `make test FFI=0 NET=1 BLK=1` and `make test FFI=1 NET=1 BLK=1` (include FreeBSD guest tests when their prerequisites are present)
+- **Integration tests:** `make test FFI=0 INPUT=1 NET=1 BLK=1` and `make test FFI=1 INPUT=1 NET=1 BLK=1` (include FreeBSD guest tests when their prerequisites are present)
 - **Test crate clippy:**
   - From `tests/`: `cargo clippy --locked -p test_cases --features guest -- -D warnings`
   - From `tests/`, with the test prefix environment: `PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p test_cases --features dynamic-linking -- -D warnings`
-  - From `tests/`, with the test prefix environment: `PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner -- -D warnings`
+  - From `tests/`, with the test prefix environment: `PKG_CONFIG_PATH="$(realpath ../test-prefix/lib64/pkgconfig/)" LD_LIBRARY_PATH="$(realpath ../test-prefix/lib64/)" cargo clippy --locked -p runner --features input -- -D warnings`
   - From `tests/`: `cargo clippy --locked --target aarch64-unknown-linux-musl -p guest-agent -- -D warnings`
 - **Examples clippy:** From `examples/`, after installing libkrun with `GPU=1 NET=1 INPUT=1`, run `PKG_CONFIG_PATH="$HOME/libkrun-prefix/lib64/pkgconfig:$PKG_CONFIG_PATH" LD_LIBRARY_PATH="$HOME/libkrun-prefix/lib64:$LD_LIBRARY_PATH" cargo clippy --locked -- -D warnings`
 

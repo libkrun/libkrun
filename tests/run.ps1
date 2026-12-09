@@ -4,7 +4,7 @@
 # -FirmwarePath; libkrun itself is linked into the runner by cargo.
 #
 # Requires Windows Hypervisor Platform, the MSVC toolchain and LLVM (clang
-# and ld.lld for the musl cross-link, libclang.dll for bindgen). See
+# and ld.lld for the musl cross-link). See
 # tests/README.md for the full instructions.
 
 param(

@@ -1,4 +1,7 @@
 {
+  "metadata": {
+    "version": "0.4.0"
+  },
   "prefix": "krun_init",
   "primitives_prefix": "krun",
   "type_registry": {
@@ -89,14 +92,6 @@
       },
       "bless": "object"
     },
-    "FfierObjectArray": {
-      "kind": {
-        "primitive": {
-          "c_type": "KrunObjectArray"
-        }
-      },
-      "bless": "object_array"
-    },
     "FfierResult": {
       "kind": {
         "primitive": {
@@ -116,7 +111,7 @@
     "FsOverlay": {
       "kind": {
         "foreign_handle": {
-          "foreign_crate": "::libkrun_via_libc",
+          "foreign_crate": "::libkrun_via_cdylib",
           "c_name": "KrunFsOverlay"
         }
       },
@@ -129,7 +124,7 @@
     "Payload": {
       "kind": {
         "foreign_handle": {
-          "foreign_crate": "::libkrun_via_libc",
+          "foreign_crate": "::libkrun_via_cdylib",
           "c_name": "KrunPayload"
         }
       }
@@ -170,7 +165,7 @@
     "VsockDevice": {
       "kind": {
         "foreign_handle": {
-          "foreign_crate": "::libkrun_via_libc",
+          "foreign_crate": "::libkrun_via_cdylib",
           "c_name": "KrunVsockDevice"
         }
       }
@@ -223,7 +218,6 @@
     {
       "name": "Config",
       "destroy_ffi_name": "krun_init_config_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "builder",
@@ -332,7 +326,6 @@
     {
       "name": "Builder",
       "destroy_ffi_name": "krun_init_builder_destroy",
-      "is_builder_type": true,
       "methods": [
         {
           "name": "from_oci_json",
@@ -716,7 +709,6 @@
     {
       "name": "Controller",
       "destroy_ffi_name": "krun_init_controller_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "open",
@@ -861,7 +853,6 @@
     {
       "name": "ExecRequest",
       "destroy_ffi_name": "krun_init_exec_request_destroy",
-      "is_builder_type": true,
       "methods": [
         {
           "name": "new",
@@ -1043,7 +1034,6 @@
     {
       "name": "Process",
       "destroy_ffi_name": "krun_init_process_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "pid",
@@ -1107,14 +1097,25 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_CONFIG_INTERNAL",
+          "code": 2,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     },
@@ -1130,11 +1131,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1162,6 +1159,21 @@
             "kind": "tuple",
             "fields": []
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_APPLY_INTERNAL",
+          "code": 4,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     },
@@ -1177,11 +1189,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1205,11 +1213,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1223,11 +1227,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1241,11 +1241,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1259,11 +1255,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1287,6 +1279,21 @@
             "kind": "tuple",
             "fields": []
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_CONTROL_INTERNAL",
+          "code": 9,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     }
@@ -1371,6 +1378,13 @@
         },
         {
           "name": "result",
+          "doc": [
+            " The result constant of this error: its type tag and code packed into",
+            " one value.",
+            "",
+            " # Safety",
+            " `handle` must be a live handle of this error type."
+          ],
           "receiver": "none",
           "params": [],
           "ret": {

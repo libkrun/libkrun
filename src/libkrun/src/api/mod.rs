@@ -30,7 +30,7 @@ pub use device_builders::CachePolicy;
 pub use device_builders::FsDevice;
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
 pub use device_builders::FsOverlay;
-#[cfg(feature = "input")]
+#[cfg(all(unix, feature = "input"))]
 pub use device_builders::InputDevice;
 #[cfg(feature = "net")]
 pub use device_builders::NetDevice;
@@ -54,8 +54,6 @@ pub use device_builders::{
     ResolvedShmRegion, TsiFlags, VsockDevice,
 };
 pub use device_builders::{ConsoleBuilder, ConsoleDevice, TermSize};
-#[cfg(any(feature = "gpu", feature = "vhost-user"))]
-pub use device_builders::{DisplayBackend, DisplayInfoBuilder};
 #[cfg(feature = "gpu")]
 pub use device_builders::{GpuCapset, GpuDevice};
 #[cfg(all(feature = "gpu", target_os = "linux"))]
@@ -64,7 +62,10 @@ pub use devices::virtio::CrossDomainChannel;
 pub use devices::virtio::balloon::FreePageReportingMode;
 #[cfg(feature = "blk")]
 pub use devices::virtio::block::{DiskFormat, SyncMode};
-pub use error::VmmError;
+pub use error::{
+    ConfigurationError, ConflictDetails, InvalidArgDetails, LogError, PayloadError, StartError,
+    VmControlError,
+};
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
 pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
@@ -73,10 +74,53 @@ pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
 pub use devices::virtio::net::device::VirtioNetBackend;
 pub use devices::virtio::port_io;
 
+// Compiled whenever the FFI bridge is built, because the callback vocabulary
+// is part of the exported C ABI; `input` additionally builds the device.
+// Workaround for the pinned ffier: defaulted trait methods bake
+// `$crate::__ffier_default_<Trait>_<method>` into the vtable mapping, and
+// `$crate` resolves at this registration site rather than in the crate that
+// owns the helpers. See ffier task `cross-crate-default-methods.md`; drop this
+// block once that lands.
+#[cfg(feature = "ffi")]
+pub use krun_display::{
+    __ffier_default_DisplayBackend_configure_scanout_dmabuf,
+    __ffier_default_DisplayBackend_discard_frame, __ffier_default_DisplayBackend_import_dmabuf,
+    __ffier_default_DisplayBackend_present_dmabuf, __ffier_default_DisplayBackend_unref_dmabuf,
+};
+
+// Compiled whenever the FFI bridge is built, because the callback vocabulary
+// is part of the exported C ABI; `gpu`/`vhost-user` additionally build the
+// devices.
+#[cfg(any(feature = "gpu", feature = "vhost-user", feature = "ffi"))]
+pub use krun_display::{
+    DisplayBackend, DisplayBackendError, DisplayBackendFactory, DisplayInfoWriter, DmabufExport,
+    DmabufPlane, Rect, ResourceFormat,
+};
+
+#[cfg(any(feature = "input", feature = "ffi"))]
+pub use krun_input::InputBackendError;
+// Input devices are not supported on Windows.
+#[cfg(all(unix, any(feature = "input", feature = "ffi")))]
+pub use krun_input::{
+    InputAbsInfo, InputDeviceIds, InputEvent, InputEventType, InputEventsImpl, InputQueryConfig,
+};
+
+// Register the local re-exports so the pinned ffier can collect metadata even
+// when the input traits are unavailable.
+#[cfg(feature = "ffi")]
+#[doc(hidden)]
+pub use krun_input::{__ffier_meta_InputEventsImpl, __ffier_meta_InputQueryConfig};
+
 #[cfg(feature = "ffi")]
 ffier::library_definition!("krun", library_tag = 1,
     primitives_prefix = "krun",
-    crate::api::error::VmmError = 1,
+    // Tag 1 belonged to the former catch-all VmmError. Tags 19 and 22 belonged
+    // to DisplayInfoBuilder and the DisplayBackend wrapper.
+    crate::api::error::ConfigurationError = 32,
+    crate::api::error::PayloadError = 33,
+    crate::api::error::StartError = 34,
+    crate::api::error::VmControlError = 35,
+    crate::api::error::LogError = 36,
     crate::api::device_builders::MmioDeviceManager<'_> = 2,
     #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))]
     crate::api::device_builders::PciDeviceManager<'_> = 25,
@@ -119,21 +163,17 @@ ffier::library_definition!("krun", library_tag = 1,
     crate::api::device_builders::NetDevice = 18,
     #[cfg(feature = "net")]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::NetDevice,
-    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-    crate::api::device_builders::DisplayInfoBuilder = 19,
     #[cfg(all(feature = "vhost-user", target_os = "linux"))]
     crate::api::device_builders::VhostUserDevice = 20,
-    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-    crate::api::device_builders::DisplayBackend = 22,
     #[cfg(feature = "gpu")]
     crate::api::device_builders::GpuDevice = 23,
     #[cfg(feature = "gpu")]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::GpuDevice,
-    #[cfg(feature = "input")]
-    crate::api::device_builders::InputDevice<'_> = 24,
-    #[cfg(feature = "input")]
+    #[cfg(all(unix, feature = "input"))]
+    crate::api::device_builders::InputDevice = 24,
+    #[cfg(all(unix, feature = "input"))]
     crate::api::device_builders::AttachDevice
-        for crate::api::device_builders::InputDevice<'_>,
+        for crate::api::device_builders::InputDevice,
     #[cfg(all(feature = "vhost-user", target_os = "linux"))]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::VhostUserDevice,
     #[cfg(not(feature = "tee"))]
@@ -141,10 +181,41 @@ ffier::library_definition!("krun", library_tag = 1,
     #[cfg(not(feature = "tee"))]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::RngDevice,
     crate::api::device_builders::AttachDevice for crate::api::device_builders::VsockDevice,
+    // The display callback vocabulary is part of the C ABI whenever the bridge
+    // is built, independent of whether the GPU or vhost-user devices are
+    // compiled in.
+    krun_display::DisplayBackendError = 37,
+    Error for krun_display::DisplayBackendError,
+    trait krun_display::DisplayBackendFactory = 38,
+    trait krun_display::DisplayBackend = 39,
+    value krun_display::Rect,
+    value krun_display::DmabufPlane,
+    value krun_display::DmabufExport,
+    enum krun_display::ResourceFormat,
+    krun_display::DisplayInfoWriter<'_> = 40,
+    // On Unix, the ABI includes the input callbacks even without the device.
+    krun_input::InputBackendError = 29,
+    Error for krun_input::InputBackendError,
+    #[cfg(unix)]
+    trait crate::api::InputQueryConfig = 30,
+    #[cfg(unix)]
+    trait crate::api::InputEventsImpl = 31,
+    #[cfg(unix)]
+    value krun_input::InputEvent,
+    #[cfg(unix)]
+    value krun_input::InputDeviceIds,
+    #[cfg(unix)]
+    value krun_input::InputAbsInfo,
+    #[cfg(unix)]
+    enum krun_input::InputEventType,
     trait crate::api::device_builders::AttachDevice = 28,
     trait ffier_builtins::PushStr = 12,
     trait ffier_builtins::Error = 13,
-    Error for crate::api::error::VmmError,
+    Error for crate::api::error::ConfigurationError,
+    Error for crate::api::error::PayloadError,
+    Error for crate::api::error::StartError,
+    Error for crate::api::error::VmControlError,
+    Error for crate::api::error::LogError,
     enum crate::vmm::vmm_config::external_kernel::KernelFormat,
     #[cfg(feature = "blk")]
     enum devices::virtio::block::DiskFormat,

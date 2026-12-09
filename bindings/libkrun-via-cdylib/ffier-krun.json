@@ -1,14 +1,10 @@
 {
+  "metadata": {
+    "version": "0.4.0"
+  },
   "prefix": "krun",
   "primitives_prefix": "krun",
   "type_registry": {
-    "*const core::ffi::c_void": {
-      "kind": {
-        "primitive": {
-          "c_type": "const void*"
-        }
-      }
-    },
     "AttachDevice": {
       "kind": {
         "trait": {
@@ -18,7 +14,7 @@
       "type_tag": 16777244,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "invariant"
         }
       ]
@@ -74,6 +70,14 @@
         }
       }
     },
+    "ConfigurationError": {
+      "kind": {
+        "error": {
+          "c_name": "KrunConfigurationError"
+        }
+      },
+      "type_tag": 16777248
+    },
     "ConsoleBuilder": {
       "kind": {
         "handle": {
@@ -83,7 +87,7 @@
       "type_tag": 16777221,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "covariant"
         }
       ]
@@ -97,7 +101,7 @@
       "type_tag": 16777220,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "covariant"
         }
       ]
@@ -118,7 +122,7 @@
       "type_tag": 16777242,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "invariant"
         }
       ]
@@ -132,19 +136,55 @@
     },
     "DisplayBackend": {
       "kind": {
-        "handle": {
+        "trait": {
           "c_name": "KrunDisplayBackend"
         }
       },
-      "type_tag": 16777238
+      "type_tag": 16777255
     },
-    "DisplayInfoBuilder": {
+    "DisplayBackendError": {
       "kind": {
-        "handle": {
-          "c_name": "KrunDisplayInfoBuilder"
+        "error": {
+          "c_name": "KrunDisplayBackendError"
         }
       },
-      "type_tag": 16777235
+      "type_tag": 16777253
+    },
+    "DisplayBackendFactory": {
+      "kind": {
+        "trait": {
+          "c_name": "KrunDisplayBackendFactory"
+        }
+      },
+      "type_tag": 16777254
+    },
+    "DisplayInfoWriter": {
+      "kind": {
+        "handle": {
+          "c_name": "KrunDisplayInfoWriter"
+        }
+      },
+      "type_tag": 16777256,
+      "lifetime_params": [
+        {
+          "name": "a",
+          "variance": "invariant"
+        }
+      ]
+    },
+    "DmabufExport": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunDmabufExport"
+        }
+      }
+    },
+    "DmabufPlane": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunDmabufPlane"
+        }
+      }
     },
     "Error": {
       "kind": {
@@ -162,14 +202,6 @@
         }
       },
       "bless": "object"
-    },
-    "FfierObjectArray": {
-      "kind": {
-        "primitive": {
-          "c_type": "KrunObjectArray"
-        }
-      },
-      "bless": "object_array"
     },
     "FfierResult": {
       "kind": {
@@ -203,7 +235,7 @@
       "type_tag": 16777219,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "covariant"
         }
       ]
@@ -217,7 +249,7 @@
       "type_tag": 16777222,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "covariant"
         }
       ]
@@ -237,19 +269,65 @@
       },
       "type_tag": 16777239
     },
+    "InputAbsInfo": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunInputAbsInfo"
+        }
+      }
+    },
+    "InputBackendError": {
+      "kind": {
+        "error": {
+          "c_name": "KrunInputBackendError"
+        }
+      },
+      "type_tag": 16777245
+    },
     "InputDevice": {
       "kind": {
         "handle": {
           "c_name": "KrunInputDevice"
         }
       },
-      "type_tag": 16777240,
-      "lifetime_params": [
-        {
-          "name": "a",
-          "variance": "covariant"
+      "type_tag": 16777240
+    },
+    "InputDeviceIds": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunInputDeviceIds"
         }
-      ]
+      }
+    },
+    "InputEvent": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunInputEvent"
+        }
+      }
+    },
+    "InputEventType": {
+      "kind": {
+        "enum": {
+          "alias_of": "u16"
+        }
+      }
+    },
+    "InputEventsImpl": {
+      "kind": {
+        "trait": {
+          "c_name": "KrunInputEventsImpl"
+        }
+      },
+      "type_tag": 16777247
+    },
+    "InputQueryConfig": {
+      "kind": {
+        "trait": {
+          "c_name": "KrunInputQueryConfig"
+        }
+      },
+      "type_tag": 16777246
     },
     "KernelFormat": {
       "kind": {
@@ -257,6 +335,14 @@
           "alias_of": "u32"
         }
       }
+    },
+    "LogError": {
+      "kind": {
+        "error": {
+          "c_name": "KrunLogError"
+        }
+      },
+      "type_tag": 16777252
     },
     "LogLevel": {
       "kind": {
@@ -288,7 +374,7 @@
       "type_tag": 16777218,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "invariant"
         }
       ]
@@ -332,6 +418,14 @@
       },
       "type_tag": 16777224
     },
+    "PayloadError": {
+      "kind": {
+        "error": {
+          "c_name": "KrunPayloadError"
+        }
+      },
+      "type_tag": 16777249
+    },
     "PciDeviceManager": {
       "kind": {
         "handle": {
@@ -341,7 +435,7 @@
       "type_tag": 16777241,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "invariant"
         }
       ]
@@ -373,10 +467,24 @@
     "RawHandle": {
       "kind": {
         "primitive": {
-          "c_type": "void *"
+          "c_type": "HANDLE"
         }
       },
       "bless": "raw_handle"
+    },
+    "Rect": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunRect"
+        }
+      }
+    },
+    "ResourceFormat": {
+      "kind": {
+        "enum": {
+          "alias_of": "u32"
+        }
+      }
     },
     "RngDevice": {
       "kind": {
@@ -401,6 +509,14 @@
         }
       },
       "bless": "replaces_self"
+    },
+    "StartError": {
+      "kind": {
+        "error": {
+          "c_name": "KrunStartError"
+        }
+      },
+      "type_tag": 16777250
     },
     "SyncMode": {
       "kind": {
@@ -431,6 +547,14 @@
       },
       "type_tag": 16777236
     },
+    "VmControlError": {
+      "kind": {
+        "error": {
+          "c_name": "KrunVmControlError"
+        }
+      },
+      "type_tag": 16777251
+    },
     "Vmm": {
       "kind": {
         "handle": {
@@ -440,7 +564,7 @@
       "type_tag": 16777227,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "covariant"
         }
       ]
@@ -454,18 +578,10 @@
       "type_tag": 16777226,
       "lifetime_params": [
         {
-          "name": "a",
+          "name": "vmm",
           "variance": "invariant"
         }
       ]
-    },
-    "VmmError": {
-      "kind": {
-        "error": {
-          "c_name": "KrunVmmError"
-        }
-      },
-      "type_tag": 16777217
     },
     "VmmHandle": {
       "kind": {
@@ -553,7 +669,6 @@
     {
       "name": "MmioDeviceManager",
       "destroy_ffi_name": "krun_mmio_device_manager_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -569,7 +684,7 @@
             "return_kind": "value",
             "type": "MmioDeviceManager",
             "type_args": [
-              "a"
+              "vmm"
             ]
           },
           "ffi_name": "krun_mmio_device_manager_new"
@@ -579,7 +694,6 @@
     {
       "name": "PciDeviceManager",
       "destroy_ffi_name": "krun_pci_device_manager_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -592,7 +706,7 @@
             "return_kind": "value",
             "type": "PciDeviceManager",
             "type_args": [
-              "a"
+              "vmm"
             ]
           },
           "ffi_name": "krun_pci_device_manager_new"
@@ -624,7 +738,6 @@
     {
       "name": "FsDevice",
       "destroy_ffi_name": "krun_fs_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -659,10 +772,10 @@
             "ok": {
               "type": "FsDevice",
               "type_args": [
-                "a"
+                "vmm"
               ]
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_fs_device_new"
@@ -692,10 +805,10 @@
             "ok": {
               "type": "FsDevice",
               "type_args": [
-                "a"
+                "vmm"
               ]
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_fs_device_new_read_only"
@@ -723,10 +836,10 @@
             "ok": {
               "type": "FsDevice",
               "type_args": [
-                "a"
+                "vmm"
               ]
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_fs_device_new_null"
@@ -746,7 +859,7 @@
               "param_kind": "regular",
               "type": "FsOverlay",
               "type_args": [
-                "a"
+                "vmm"
               ]
             }
           ],
@@ -787,9 +900,9 @@
             " `LinuxSimplifiedFixedOwner` also disables xattrs and idmaps, but keeps attribute",
             " caching, and needs an owner from [`set_fixed_owner`](Self::set_fixed_owner).",
             " Selecting `LinuxSimplified` on a Linux host, or `LinuxSimplifiedFixedOwner` on a host",
-            " other than macOS or Linux, returns `InvalidParam` without changing the device configuration.",
+            " other than macOS or Linux, returns `ConfigurationError::InvalidArg` without changing the device configuration.",
             " Selecting the semantics again clears the fixed owner.",
-            " A NullFs device has no host permission semantics and returns `InvalidParam`."
+            " A NullFs device has no host permission semantics and returns `ConfigurationError::InvalidArg`."
           ],
           "receiver": "mut",
           "params": [
@@ -802,7 +915,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_fs_device_set_permission_semantics"
@@ -821,7 +934,7 @@
             " and `gid`, so with a `uid` of 0 such a file runs as root in the guest. Mount the share",
             " with `nosuid` unless the guest should allow that.",
             "",
-            " Returns `InvalidParam` unless the permission semantics are `LinuxSimplifiedFixedOwner`."
+            " Returns `ConfigurationError::InvalidArg` unless the permission semantics are `LinuxSimplifiedFixedOwner`."
           ],
           "receiver": "mut",
           "params": [
@@ -839,7 +952,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_fs_device_set_fixed_owner"
@@ -853,7 +966,7 @@
             " I/O to the server without caching it in the guest. `Always` keeps cached file data",
             " across opens and should only be used when the filesystem has exclusive access to",
             " the shared directory. Attribute caching is controlled by the permission semantics.",
-            " A NullFs device has no host-backed file data and returns `InvalidParam`."
+            " A NullFs device has no host-backed file data and returns `ConfigurationError::InvalidArg`."
           ],
           "receiver": "mut",
           "params": [
@@ -866,7 +979,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_fs_device_set_cache_policy"
@@ -881,7 +994,7 @@
             " directories the host modifies while the guest uses them, at the cost of one more",
             " request to the server per lookup or attribute read. With `LinuxSimplified`",
             " attributes are never cached, and `attr_timeout_ms` applies again after switching to",
-            " another mode. A NullFs device has no host-backed entries and returns `InvalidParam`."
+            " another mode. A NullFs device has no host-backed entries and returns `ConfigurationError::InvalidArg`."
           ],
           "receiver": "mut",
           "params": [
@@ -899,7 +1012,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_fs_device_set_cache_timeouts"
@@ -925,7 +1038,6 @@
     {
       "name": "ConsoleDevice",
       "destroy_ffi_name": "krun_console_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -941,7 +1053,7 @@
             "return_kind": "value",
             "type": "ConsoleBuilder",
             "type_args": [
-              "a"
+              "vmm"
             ]
           },
           "ffi_name": "krun_console_device_builder"
@@ -951,7 +1063,6 @@
     {
       "name": "ConsoleBuilder",
       "destroy_ffi_name": "krun_console_builder_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "add_tty_port",
@@ -984,7 +1095,7 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ]
             }
           ],
@@ -993,7 +1104,7 @@
             "ok": {
               "type": "u32"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_console_builder_add_tty_port",
@@ -1026,7 +1137,7 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1035,7 +1146,7 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1052,7 +1163,7 @@
             "ok": {
               "type": "u32"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_console_builder_add_inout_port",
@@ -1072,10 +1183,10 @@
             "ok": {
               "type": "ConsoleDevice",
               "type_args": [
-                "a"
+                "vmm"
               ]
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_console_builder_build"
@@ -1104,7 +1215,7 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1113,7 +1224,7 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1122,7 +1233,7 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             }
@@ -1130,7 +1241,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_console_builder_add_default_console",
@@ -1153,7 +1264,7 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ]
             }
           ],
@@ -1162,7 +1273,7 @@
             "ok": {
               "type": "u32"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_console_builder_add_tty_port",
@@ -1195,7 +1306,7 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1204,7 +1315,7 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1221,7 +1332,7 @@
             "ok": {
               "type": "u32"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_console_builder_add_inout_port",
@@ -1238,7 +1349,7 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1247,7 +1358,7 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1256,7 +1367,7 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             }
@@ -1264,7 +1375,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_console_builder_add_default_console",
@@ -1277,7 +1388,6 @@
     {
       "name": "FsOverlay",
       "destroy_ffi_name": "krun_fs_overlay_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "new",
@@ -1290,7 +1400,7 @@
             "return_kind": "value",
             "type": "FsOverlay",
             "type_args": [
-              "a"
+              "vmm"
             ]
           },
           "ffi_name": "krun_fs_overlay_new"
@@ -1320,7 +1430,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_fs_overlay_add_dir"
@@ -1346,7 +1456,7 @@
               "param_kind": "regular",
               "type": "[u8]",
               "ref_kind": "shared",
-              "ref_lifetime": "a"
+              "ref_lifetime": "vmm"
             },
             {
               "name": "mode",
@@ -1362,7 +1472,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_fs_overlay_add_file"
@@ -1388,7 +1498,6 @@
     {
       "name": "Payload",
       "destroy_ffi_name": "krun_payload_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "load_krunfw",
@@ -1399,7 +1508,7 @@
             "ok": {
               "type": "Payload"
             },
-            "err_type": "VmmError",
+            "err_type": "PayloadError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_payload_load_krunfw"
@@ -1427,7 +1536,7 @@
             "ok": {
               "type": "Payload"
             },
-            "err_type": "VmmError",
+            "err_type": "PayloadError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_payload_load_krunfw_tee"
@@ -1466,7 +1575,7 @@
             "ok": {
               "type": "Payload"
             },
-            "err_type": "VmmError",
+            "err_type": "PayloadError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_payload_load_external"
@@ -1489,12 +1598,8 @@
             }
           ],
           "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "Payload"
-            },
-            "err_type": "VmmError",
-            "c_convention": "handle_or_null"
+            "return_kind": "value",
+            "type": "Payload"
           },
           "ffi_name": "krun_payload_load_firmware"
         },
@@ -1536,12 +1641,8 @@
             }
           ],
           "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "Payload"
-            },
-            "err_type": "VmmError",
-            "c_convention": "handle_or_null"
+            "return_kind": "value",
+            "type": "Payload"
           },
           "ffi_name": "krun_payload_nitro_enclave",
           "cfg": {
@@ -1554,7 +1655,6 @@
     {
       "name": "NitroConfig",
       "destroy_ffi_name": "krun_nitro_config_destroy",
-      "is_builder_type": true,
       "methods": [
         {
           "name": "new",
@@ -1726,7 +1826,6 @@
     {
       "name": "VmmBuilder",
       "destroy_ffi_name": "krun_vmm_builder_destroy",
-      "is_builder_type": true,
       "methods": [
         {
           "name": "new",
@@ -1736,7 +1835,7 @@
             "return_kind": "value",
             "type": "VmmBuilder",
             "type_args": [
-              "a"
+              "vmm"
             ]
           },
           "ffi_name": "krun_vmm_builder_new"
@@ -1756,7 +1855,7 @@
             "ok": {
               "type": "Self"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_builder_vcpus"
@@ -1776,7 +1875,7 @@
             "ok": {
               "type": "Self"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_builder_ram_mib"
@@ -1811,7 +1910,7 @@
               "param_kind": "impl_trait",
               "trait_name": "DeviceManager",
               "type_args": [
-                "a"
+                "vmm"
               ]
             }
           ],
@@ -1857,7 +1956,7 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1866,18 +1965,14 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             }
           ],
           "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "Self"
-            },
-            "err_type": "VmmError",
-            "c_convention": "out_param"
+            "return_kind": "value",
+            "type": "Self"
           },
           "ffi_name": "krun_vmm_builder_add_serial_console",
           "cfg": {
@@ -1903,7 +1998,7 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             },
@@ -1912,18 +2007,14 @@
               "param_kind": "regular",
               "type": "BorrowedHandle",
               "type_args": [
-                "a"
+                "vmm"
               ],
               "optional": true
             }
           ],
           "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "Self"
-            },
-            "err_type": "VmmError",
-            "c_convention": "out_param"
+            "return_kind": "value",
+            "type": "Self"
           },
           "ffi_name": "krun_vmm_builder_add_serial_console",
           "cfg": {
@@ -1995,7 +2086,7 @@
             "ok": {
               "type": "Self"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_builder_invariant_tsc"
@@ -2015,7 +2106,7 @@
             "ok": {
               "type": "Self"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_builder_split_irqchip"
@@ -2043,7 +2134,7 @@
             "ok": {
               "type": "Self"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_builder_transparent_huge_pages"
@@ -2070,7 +2161,7 @@
             "ok": {
               "type": "Self"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_builder_acpi"
@@ -2124,10 +2215,10 @@
             "ok": {
               "type": "Vmm",
               "type_args": [
-                "a"
+                "vmm"
               ]
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_vmm_builder_build"
@@ -2137,7 +2228,6 @@
     {
       "name": "Vmm",
       "destroy_ffi_name": "krun_vmm_destroy",
-      "is_builder_type": false,
       "methods": [
         {
           "name": "handle",
@@ -2154,17 +2244,22 @@
             "ok": {
               "type": "VmmHandle"
             },
-            "err_type": "VmmError",
+            "err_type": "VmControlError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_vmm_handle"
         },
         {
           "name": "run",
+          "doc": [
+            " Run the VM. Guest termination exits the host process with the guest's",
+            " exit status. The method returns if the host cannot run the VM."
+          ],
           "receiver": "value",
           "params": [],
           "ret": {
-            "return_kind": "void"
+            "return_kind": "result_never_ok",
+            "err_type": "StartError"
           },
           "ffi_name": "krun_vmm_run"
         }
@@ -2173,7 +2268,6 @@
     {
       "name": "VmmHandle",
       "destroy_ffi_name": "krun_vmm_handle_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2184,15 +2278,15 @@
             " Request a VM pause. Success means the request was queued.",
             " The VMM processes it asynchronously and logs any execution failures.",
             "",
-            " Returns [`VmmError::FeatureDisabled`] on Windows, for SEV and TDX guests,",
-            " and with a split irqchip."
+            " Returns [`VmControlError::Unsupported`] on Windows, for SEV and TDX",
+            " guests, and with a split irqchip."
           ],
           "receiver": "ref",
           "params": [],
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "VmControlError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_handle_pause"
@@ -2203,14 +2297,15 @@
             " Request that a paused VM resume. Success means the request was queued.",
             " The VMM processes it asynchronously and logs any execution failures.",
             "",
-            " Returns [`VmmError::FeatureDisabled`] where [`VmmHandle::pause`] does."
+            " Returns [`VmControlError::Unsupported`] where [`VmmHandle::pause`]",
+            " does."
           ],
           "receiver": "ref",
           "params": [],
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "VmControlError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_handle_resume"
@@ -2224,14 +2319,14 @@
             " before building the VMM. On aarch64 macOS it writes to the GPIO",
             " device's eventfd, which triggers a restart-key press in the guest. On",
             " other platforms, or when support was not enabled, it returns",
-            " [`VmmError::FeatureDisabled`]."
+            " [`VmControlError::Unsupported`]."
           ],
           "receiver": "ref",
           "params": [],
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "VmControlError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vmm_handle_shutdown"
@@ -2241,7 +2336,6 @@
     {
       "name": "BalloonDevice",
       "destroy_ffi_name": "krun_balloon_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2255,7 +2349,7 @@
             "ok": {
               "type": "BalloonDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_balloon_device_new"
@@ -2301,7 +2395,6 @@
     {
       "name": "RngDevice",
       "destroy_ffi_name": "krun_rng_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2315,7 +2408,7 @@
             "ok": {
               "type": "RngDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_rng_device_new"
@@ -2332,7 +2425,6 @@
     {
       "name": "RtcDevice",
       "destroy_ffi_name": "krun_rtc_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2346,7 +2438,7 @@
             "ok": {
               "type": "RtcDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_rtc_device_new"
@@ -2360,7 +2452,6 @@
     {
       "name": "VsockDevice",
       "destroy_ffi_name": "krun_vsock_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2372,7 +2463,7 @@
             "",
             " `tsi_features` is a bitmask of TSI flags ([`TsiFlags::empty`] to disable).",
             " On macOS, requesting [`TsiFlags::HIJACK_UNIX`] returns",
-            " [`VmmError::FeatureDisabled`]. Use [`TsiFlags::HIJACK_INET`] alone to",
+            " [`ConfigurationError::InvalidArg`]. Use [`TsiFlags::HIJACK_INET`] alone to",
             " preserve native guest UNIX sockets while enabling Internet networking."
           ],
           "receiver": "none",
@@ -2393,7 +2484,7 @@
             "ok": {
               "type": "VsockDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_vsock_device_new"
@@ -2415,7 +2506,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_vsock_device_add_port_forward"
@@ -2504,7 +2595,6 @@
     {
       "name": "BlockDevice",
       "destroy_ffi_name": "krun_block_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2542,7 +2632,7 @@
             "ok": {
               "type": "BlockDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_block_device_new"
@@ -2656,7 +2746,6 @@
     {
       "name": "NetDevice",
       "destroy_ffi_name": "krun_net_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -2666,7 +2755,7 @@
           "doc": [
             " Create a net device backed by a Unix datagram socket path.",
             "",
-            " Fails with `InvalidParam` if `flags` combines `VNET_HDR` and `VFKIT`."
+            " Fails with `ConfigurationError::InvalidArg` if `flags` combines `VNET_HDR` and `VFKIT`."
           ],
           "receiver": "none",
           "params": [
@@ -2704,7 +2793,7 @@
             "ok": {
               "type": "NetDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_net_device_new_unixgram_path"
@@ -2756,7 +2845,7 @@
             "ok": {
               "type": "NetDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_net_device_new_unixgram_fd",
@@ -2769,7 +2858,7 @@
           "doc": [
             " Create a net device backed by a Unix stream socket path.",
             "",
-            " Fails with `InvalidParam` if `flags` contains `VNET_HDR`."
+            " Fails with `ConfigurationError::InvalidArg` if `flags` contains `VNET_HDR`."
           ],
           "receiver": "none",
           "params": [
@@ -2807,7 +2896,7 @@
             "ok": {
               "type": "NetDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_net_device_new_unixstream_path"
@@ -2819,7 +2908,7 @@
             "",
             " Takes ownership of `fd`; the caller must not close it after this call.",
             "",
-            " Fails with `InvalidParam` if `flags` contains `VNET_HDR`."
+            " Fails with `ConfigurationError::InvalidArg` if `flags` contains `VNET_HDR`."
           ],
           "receiver": "none",
           "params": [
@@ -2856,7 +2945,7 @@
             "ok": {
               "type": "NetDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_net_device_new_unixstream_fd",
@@ -2897,7 +2986,7 @@
             "ok": {
               "type": "NetDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_net_device_new_tap"
@@ -2909,153 +2998,8 @@
       }
     },
     {
-      "name": "DisplayInfoBuilder",
-      "destroy_ffi_name": "krun_display_info_builder_destroy",
-      "is_builder_type": true,
-      "methods": [
-        {
-          "name": "new",
-          "receiver": "none",
-          "params": [
-            {
-              "name": "width",
-              "param_kind": "regular",
-              "type": "u32"
-            },
-            {
-              "name": "height",
-              "param_kind": "regular",
-              "type": "u32"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "DisplayInfoBuilder"
-          },
-          "ffi_name": "krun_display_info_builder_new"
-        },
-        {
-          "name": "edid",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "edid",
-              "param_kind": "regular",
-              "type": "[u8]",
-              "ref_kind": "shared"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_edid"
-        },
-        {
-          "name": "dpi",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "dpi",
-              "param_kind": "regular",
-              "type": "u32"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_dpi"
-        },
-        {
-          "name": "physical_size",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "width_mm",
-              "param_kind": "regular",
-              "type": "u16"
-            },
-            {
-              "name": "height_mm",
-              "param_kind": "regular",
-              "type": "u16"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_physical_size"
-        },
-        {
-          "name": "refresh_rate",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "rate",
-              "param_kind": "regular",
-              "type": "u32"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_refresh_rate"
-        },
-        {
-          "name": "edid_name",
-          "doc": [
-            " Set the PNP manufacturer ID and product name of the generated EDID.",
-            "",
-            " `manufacturer` must be exactly 3 ASCII uppercase letters and",
-            " `display_name` at most 13 bytes, matching the EDID descriptor limits."
-          ],
-          "receiver": "value",
-          "params": [
-            {
-              "name": "manufacturer",
-              "param_kind": "regular",
-              "type": "str",
-              "ref_kind": "shared"
-            },
-            {
-              "name": "display_name",
-              "param_kind": "regular",
-              "type": "str",
-              "ref_kind": "shared"
-            }
-          ],
-          "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "Self"
-            },
-            "err_type": "VmmError",
-            "c_convention": "out_param"
-          },
-          "ffi_name": "krun_display_info_builder_edid_name"
-        }
-      ],
-      "cfg": {
-        "kind": "any",
-        "value": [
-          {
-            "kind": "feature",
-            "value": "gpu"
-          },
-          {
-            "kind": "feature",
-            "value": "vhost-user"
-          }
-        ]
-      }
-    },
-    {
       "name": "VhostUserDevice",
       "destroy_ffi_name": "krun_vhost_user_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -3121,7 +3065,7 @@
             "ok": {
               "type": "VhostUserDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_vhost_user_device_new"
@@ -3129,14 +3073,18 @@
         {
           "name": "set_display_backend",
           "doc": [
-            " Set the display backend for this device (for vhost-user GPU devices)."
+            " Set the display backend for this device (for vhost-user GPU devices).",
+            " The backend reports the displays."
           ],
           "receiver": "mut",
           "params": [
             {
-              "name": "backend",
-              "param_kind": "regular",
-              "type": "DisplayBackend"
+              "name": "factory",
+              "param_kind": "impl_trait",
+              "trait_name": "DisplayBackendFactory",
+              "lifetime_bounds": [
+                "static"
+              ]
             }
           ],
           "ret": {
@@ -3160,95 +3108,8 @@
       }
     },
     {
-      "name": "DisplayBackend",
-      "destroy_ffi_name": "krun_display_backend_destroy",
-      "is_builder_type": false,
-      "methods": [
-        {
-          "name": "new",
-          "doc": [
-            " Create from the opaque pre-ffier `krun_display_backend` vtable pointer.",
-            "",
-            " # Safety",
-            "",
-            " `vtable` must point to a valid `krun_display_backend` struct of at least",
-            " `vtable_size` bytes. The struct is copied — the caller retains ownership",
-            " of the original."
-          ],
-          "receiver": "none",
-          "params": [
-            {
-              "name": "vtable",
-              "param_kind": "regular",
-              "type": "*const core::ffi::c_void"
-            },
-            {
-              "name": "vtable_size",
-              "param_kind": "regular",
-              "type": "usize"
-            }
-          ],
-          "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "DisplayBackend"
-            },
-            "err_type": "VmmError",
-            "c_convention": "handle_or_null"
-          },
-          "ffi_name": "krun_display_backend_new"
-        },
-        {
-          "name": "new_noop",
-          "doc": [
-            " Create a display backend without a display, for headless GPU",
-            " acceleration.",
-            "",
-            " No scanouts can be configured: every scanout operation is rejected, so",
-            " the GPU is only usable for off-screen rendering."
-          ],
-          "receiver": "none",
-          "params": [],
-          "ret": {
-            "return_kind": "value",
-            "type": "DisplayBackend"
-          },
-          "ffi_name": "krun_display_backend_new_noop"
-        },
-        {
-          "name": "add_display",
-          "receiver": "mut",
-          "params": [
-            {
-              "name": "display",
-              "param_kind": "regular",
-              "type": "DisplayInfoBuilder"
-            }
-          ],
-          "ret": {
-            "return_kind": "void"
-          },
-          "ffi_name": "krun_display_backend_add_display"
-        }
-      ],
-      "cfg": {
-        "kind": "any",
-        "value": [
-          {
-            "kind": "feature",
-            "value": "gpu"
-          },
-          {
-            "kind": "feature",
-            "value": "vhost-user"
-          }
-        ]
-      }
-    },
-    {
       "name": "GpuDevice",
       "destroy_ffi_name": "krun_gpu_device_destroy",
-      "is_builder_type": true,
       "thread_safety": {
         "send": true
       },
@@ -3260,9 +3121,9 @@
             "",
             " An empty mask selects Rutabaga's CPU-backed 2D backend.",
             " `CROSS_DOMAIN` can be used alone or with either renderer.",
-            " Unknown bits or capsets from both renderers return `InvalidParam`.",
             " Virglrenderer capsets require `gpu-virglrenderer`. Gfxstream capsets require",
-            " `gpu-gfxstream`. Requesting a renderer missing from the build returns `FeatureDisabled`."
+            " `gpu-gfxstream`. Unknown bits, capsets from both renderers, or a renderer missing",
+            " from the build return [`ConfigurationError::InvalidArg`]."
           ],
           "receiver": "none",
           "params": [
@@ -3277,7 +3138,7 @@
             "ok": {
               "type": "GpuDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_gpu_device_new"
@@ -3285,14 +3146,20 @@
         {
           "name": "set_display_backend",
           "doc": [
-            " Replace the display backend and its scanouts."
+            " Replace the display backend. The backend reports the displays.",
+            "",
+            " The device calls [`DisplayBackendFactory::create`] on the thread that",
+            " will drive the backend."
           ],
           "receiver": "mut",
           "params": [
             {
-              "name": "backend",
-              "param_kind": "regular",
-              "type": "DisplayBackend"
+              "name": "factory",
+              "param_kind": "impl_trait",
+              "trait_name": "DisplayBackendFactory",
+              "lifetime_bounds": [
+                "static"
+              ]
             }
           ],
           "ret": {
@@ -3441,7 +3308,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_gpu_device_set_cross_domain_channel_path",
@@ -3467,7 +3334,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_gpu_device_set_cross_domain_channel_from_env",
@@ -3495,7 +3362,7 @@
           "ret": {
             "return_kind": "result",
             "ok": null,
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
           "ffi_name": "krun_gpu_device_set_drm_render_node",
@@ -3513,7 +3380,6 @@
     {
       "name": "InputDevice",
       "destroy_ffi_name": "krun_input_device_destroy",
-      "is_builder_type": false,
       "thread_safety": {
         "send": true
       },
@@ -3521,59 +3387,37 @@
         {
           "name": "new",
           "doc": [
-            " Create from opaque config/events backend vtables.",
-            "",
-            " # Safety",
-            "",
-            " `config_backend` must point to a valid `InputConfigBackend` struct of at",
-            " least `config_backend_size` bytes, and `event_provider_backend` must",
-            " point to a valid `InputEventProviderBackend` struct of at least",
-            " `event_provider_backend_size` bytes. Both structs are copied — the",
-            " caller retains ownership of the originals."
+            " Takes ownership of the configuration and event backends."
           ],
           "receiver": "none",
           "params": [
             {
               "name": "config_backend",
-              "param_kind": "regular",
-              "type": "*const core::ffi::c_void"
+              "param_kind": "impl_trait",
+              "trait_name": "InputQueryConfig",
+              "lifetime_bounds": [
+                "static"
+              ]
             },
             {
-              "name": "config_backend_size",
-              "param_kind": "regular",
-              "type": "usize"
-            },
-            {
-              "name": "event_provider_backend",
-              "param_kind": "regular",
-              "type": "*const core::ffi::c_void"
-            },
-            {
-              "name": "event_provider_backend_size",
-              "param_kind": "regular",
-              "type": "usize"
+              "name": "events_backend",
+              "param_kind": "impl_trait",
+              "trait_name": "InputEventsImpl",
+              "lifetime_bounds": [
+                "static"
+              ]
             }
           ],
           "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "InputDevice",
-              "type_args": [
-                "a"
-              ]
-            },
-            "err_type": "VmmError",
-            "c_convention": "handle_or_null"
+            "return_kind": "value",
+            "type": "InputDevice"
           },
           "ffi_name": "krun_input_device_new"
         },
         {
           "name": "new_from_fd",
           "doc": [
-            " Create a passthrough input device from an evdev fd.",
-            "",
-            " The fd must refer to a Linux `/dev/input/eventN` device and remain open",
-            " for the lifetime of the returned device. The caller retains ownership."
+            " Duplicates a Linux evdev descriptor and takes ownership of the duplicates."
           ],
           "receiver": "none",
           "params": [
@@ -3582,19 +3426,16 @@
               "param_kind": "regular",
               "type": "BorrowedFd",
               "type_args": [
-                "a"
+                "_"
               ]
             }
           ],
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "InputDevice",
-              "type_args": [
-                "a"
-              ]
+              "type": "InputDevice"
             },
-            "err_type": "VmmError",
+            "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
           "ffi_name": "krun_input_device_new_from_fd",
@@ -3605,9 +3446,146 @@
         }
       ],
       "cfg": {
-        "kind": "feature",
-        "value": "input"
+        "kind": "all",
+        "value": [
+          {
+            "kind": "feature",
+            "value": "input"
+          },
+          {
+            "kind": "unix"
+          }
+        ]
       }
+    },
+    {
+      "name": "DisplayInfoWriter",
+      "destroy_ffi_name": "krun_display_info_writer_destroy",
+      "methods": [
+        {
+          "name": "size",
+          "doc": [
+            " Sets the display's preferred mode and marks it connected."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "width",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "height",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_size"
+        },
+        {
+          "name": "edid",
+          "doc": [
+            " Reports `edid` to the guest verbatim instead of a generated EDID."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "edid",
+              "param_kind": "regular",
+              "type": "[u8]",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_edid"
+        },
+        {
+          "name": "dpi",
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "dpi",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_dpi"
+        },
+        {
+          "name": "physical_size",
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "width_mm",
+              "param_kind": "regular",
+              "type": "u16"
+            },
+            {
+              "name": "height_mm",
+              "param_kind": "regular",
+              "type": "u16"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_physical_size"
+        },
+        {
+          "name": "refresh_rate",
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "rate",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_refresh_rate"
+        },
+        {
+          "name": "edid_name",
+          "doc": [
+            " Sets the PNP manufacturer ID and product name of the generated EDID.",
+            "",
+            " `manufacturer` must be exactly 3 ASCII uppercase letters and",
+            " `display_name` 1 to 13 bytes, matching the EDID descriptor limits."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "manufacturer",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            },
+            {
+              "name": "display_name",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_info_writer_edid_name"
+        }
+      ]
     }
   ],
   "value_structs": [
@@ -3624,27 +3602,163 @@
           "type": "u16"
         }
       ]
+    },
+    {
+      "name": "Rect",
+      "c_name": "KrunRect",
+      "fields": [
+        {
+          "name": "x",
+          "type": "u32"
+        },
+        {
+          "name": "y",
+          "type": "u32"
+        },
+        {
+          "name": "width",
+          "type": "u32"
+        },
+        {
+          "name": "height",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DmabufPlane",
+      "c_name": "KrunDmabufPlane",
+      "fields": [
+        {
+          "name": "fd",
+          "type": "i32"
+        },
+        {
+          "name": "stride",
+          "type": "u32"
+        },
+        {
+          "name": "offset",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DmabufExport",
+      "c_name": "KrunDmabufExport",
+      "fields": [
+        {
+          "name": "planes",
+          "type": "DmabufPlane",
+          "array_len": 4
+        },
+        {
+          "name": "n_planes",
+          "type": "u32"
+        },
+        {
+          "name": "width",
+          "type": "u32"
+        },
+        {
+          "name": "height",
+          "type": "u32"
+        },
+        {
+          "name": "fourcc",
+          "type": "u32"
+        },
+        {
+          "name": "modifier",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "InputEvent",
+      "c_name": "KrunInputEvent",
+      "fields": [
+        {
+          "name": "type_",
+          "type": "u16"
+        },
+        {
+          "name": "code",
+          "type": "u16"
+        },
+        {
+          "name": "value",
+          "type": "i32"
+        }
+      ],
+      "cfg": {
+        "kind": "unix"
+      }
+    },
+    {
+      "name": "InputDeviceIds",
+      "c_name": "KrunInputDeviceIds",
+      "fields": [
+        {
+          "name": "bustype",
+          "type": "u16"
+        },
+        {
+          "name": "vendor",
+          "type": "u16"
+        },
+        {
+          "name": "product",
+          "type": "u16"
+        },
+        {
+          "name": "version",
+          "type": "u16"
+        }
+      ],
+      "cfg": {
+        "kind": "unix"
+      }
+    },
+    {
+      "name": "InputAbsInfo",
+      "c_name": "KrunInputAbsInfo",
+      "fields": [
+        {
+          "name": "min",
+          "type": "i32"
+        },
+        {
+          "name": "max",
+          "type": "i32"
+        },
+        {
+          "name": "fuzz",
+          "type": "i32"
+        },
+        {
+          "name": "flat",
+          "type": "i32"
+        },
+        {
+          "name": "res",
+          "type": "i32"
+        }
+      ],
+      "cfg": {
+        "kind": "unix"
+      }
     }
   ],
   "errors": [
     {
-      "name": "VmmError",
+      "name": "ConfigurationError",
       "variants": [
         {
-          "name": "InvalidParam",
-          "c_name": "KRUN_ERROR_VMM_INVALID_PARAM",
+          "name": "InvalidArg",
+          "c_name": "KRUN_ERROR_CONFIGURATION_INVALID_ARG",
           "code": 1,
-          "message": "InvalidParam",
-          "data": {
-            "kind": "tuple",
-            "fields": []
-          }
-        },
-        {
-          "name": "MissingConfig",
-          "c_name": "KRUN_ERROR_VMM_MISSING_CONFIG",
-          "code": 2,
-          "message": "MissingConfig",
+          "message": "invalid argument",
           "data": {
             "kind": "tuple",
             "fields": [
@@ -3655,60 +3769,10 @@
           }
         },
         {
-          "name": "OutOfRange",
-          "c_name": "KRUN_ERROR_VMM_OUT_OF_RANGE",
+          "name": "Conflicting",
+          "c_name": "KRUN_ERROR_CONFIGURATION_CONFLICTING",
           "code": 3,
-          "message": "OutOfRange",
-          "data": {
-            "kind": "tuple",
-            "fields": []
-          }
-        },
-        {
-          "name": "FileNotFound",
-          "c_name": "KRUN_ERROR_VMM_FILE_NOT_FOUND",
-          "code": 4,
-          "message": "FileNotFound",
-          "data": {
-            "kind": "tuple",
-            "fields": []
-          }
-        },
-        {
-          "name": "ResourceAlloc",
-          "c_name": "KRUN_ERROR_VMM_RESOURCE_ALLOC",
-          "code": 5,
-          "message": "ResourceAlloc",
-          "data": {
-            "kind": "tuple",
-            "fields": []
-          }
-        },
-        {
-          "name": "BadFd",
-          "c_name": "KRUN_ERROR_VMM_BAD_FD",
-          "code": 6,
-          "message": "BadFd",
-          "data": {
-            "kind": "tuple",
-            "fields": []
-          }
-        },
-        {
-          "name": "FeatureDisabled",
-          "c_name": "KRUN_ERROR_VMM_FEATURE_DISABLED",
-          "code": 7,
-          "message": "FeatureDisabled",
-          "data": {
-            "kind": "tuple",
-            "fields": []
-          }
-        },
-        {
-          "name": "BootError",
-          "c_name": "KRUN_ERROR_VMM_BOOT_ERROR",
-          "code": 8,
-          "message": "BootError",
+          "message": "conflicting settings",
           "data": {
             "kind": "tuple",
             "fields": [
@@ -3720,9 +3784,29 @@
         },
         {
           "name": "Internal",
-          "c_name": "KRUN_ERROR_VMM_INTERNAL",
-          "code": 9,
-          "message": "Internal",
+          "c_name": "KRUN_ERROR_CONFIGURATION_INTERNAL",
+          "code": 2,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
+        }
+      ]
+    },
+    {
+      "name": "PayloadError",
+      "variants": [
+        {
+          "name": "NotFound",
+          "c_name": "KRUN_ERROR_PAYLOAD_NOT_FOUND",
+          "code": 1,
+          "message": "file not found",
           "data": {
             "kind": "tuple",
             "fields": [
@@ -3731,11 +3815,354 @@
               }
             ]
           }
+        },
+        {
+          "name": "Libkrunfw",
+          "c_name": "KRUN_ERROR_PAYLOAD_LIBKRUNFW",
+          "code": 2,
+          "message": "libkrunfw error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Unsupported",
+          "c_name": "KRUN_ERROR_PAYLOAD_UNSUPPORTED",
+          "code": 3,
+          "message": "unsupported",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_ERROR_PAYLOAD_INTERNAL",
+          "code": 4,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
+        }
+      ]
+    },
+    {
+      "name": "StartError",
+      "variants": [
+        {
+          "name": "Internal",
+          "c_name": "KRUN_ERROR_START_INTERNAL",
+          "code": 1,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
+        }
+      ]
+    },
+    {
+      "name": "VmControlError",
+      "variants": [
+        {
+          "name": "Unsupported",
+          "c_name": "KRUN_ERROR_VM_CONTROL_UNSUPPORTED",
+          "code": 1,
+          "message": "unsupported",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Disconnected",
+          "c_name": "KRUN_ERROR_VM_CONTROL_DISCONNECTED",
+          "code": 3,
+          "message": "Disconnected",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_ERROR_VM_CONTROL_INTERNAL",
+          "code": 2,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
+        }
+      ]
+    },
+    {
+      "name": "LogError",
+      "variants": [
+        {
+          "name": "AlreadyInitialized",
+          "c_name": "KRUN_ERROR_LOG_ALREADY_INITIALIZED",
+          "code": 1,
+          "message": "logger already initialized",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Target",
+          "c_name": "KRUN_ERROR_LOG_TARGET",
+          "code": 2,
+          "message": "invalid log target",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_ERROR_LOG_INTERNAL",
+          "code": 3,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
+        }
+      ]
+    },
+    {
+      "name": "DisplayBackendError",
+      "variants": [
+        {
+          "name": "InternalError",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_INTERNAL_ERROR",
+          "code": 1,
+          "message": "InternalError",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "MethodNotSupported",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_METHOD_NOT_SUPPORTED",
+          "code": 2,
+          "message": "MethodNotSupported",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "InvalidScanoutId",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_INVALID_SCANOUT_ID",
+          "code": 3,
+          "message": "InvalidScanoutId",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "InvalidParam",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_INVALID_PARAM",
+          "code": 4,
+          "message": "InvalidParam",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "OutOfBuffers",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_OUT_OF_BUFFERS",
+          "code": 5,
+          "message": "OutOfBuffers",
+          "data": {
+            "kind": "fieldless"
+          }
+        }
+      ]
+    },
+    {
+      "name": "InputBackendError",
+      "variants": [
+        {
+          "name": "InternalError",
+          "c_name": "KRUN_ERROR_INPUT_BACKEND_INTERNAL_ERROR",
+          "code": 1,
+          "message": "InternalError",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "Again",
+          "c_name": "KRUN_ERROR_INPUT_BACKEND_AGAIN",
+          "code": 2,
+          "message": "Again",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "MethodNotSupported",
+          "c_name": "KRUN_ERROR_INPUT_BACKEND_METHOD_NOT_SUPPORTED",
+          "code": 3,
+          "message": "MethodNotSupported",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "InvalidParam",
+          "c_name": "KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM",
+          "code": 4,
+          "message": "InvalidParam",
+          "data": {
+            "kind": "fieldless"
+          }
         }
       ]
     }
   ],
   "enum_constants": [
+    {
+      "name": "ResourceFormat",
+      "variants": [
+        {
+          "name": "BlueGreenRedAlpha",
+          "c_name": "KRUN_RESOURCE_FORMAT_BLUE_GREEN_RED_ALPHA",
+          "value": 1
+        },
+        {
+          "name": "BlueGreenRedPad",
+          "c_name": "KRUN_RESOURCE_FORMAT_BLUE_GREEN_RED_PAD",
+          "value": 2
+        },
+        {
+          "name": "AlphaRedGreenBlue",
+          "c_name": "KRUN_RESOURCE_FORMAT_ALPHA_RED_GREEN_BLUE",
+          "value": 3
+        },
+        {
+          "name": "PadRedGreenBlue",
+          "c_name": "KRUN_RESOURCE_FORMAT_PAD_RED_GREEN_BLUE",
+          "value": 4
+        },
+        {
+          "name": "RedGreenBlueAlpha",
+          "c_name": "KRUN_RESOURCE_FORMAT_RED_GREEN_BLUE_ALPHA",
+          "value": 67
+        },
+        {
+          "name": "PadBlueGreenRed",
+          "c_name": "KRUN_RESOURCE_FORMAT_PAD_BLUE_GREEN_RED",
+          "value": 68
+        },
+        {
+          "name": "AlphaBlueGreenRed",
+          "c_name": "KRUN_RESOURCE_FORMAT_ALPHA_BLUE_GREEN_RED",
+          "value": 121
+        },
+        {
+          "name": "RedGreenBluePad",
+          "c_name": "KRUN_RESOURCE_FORMAT_RED_GREEN_BLUE_PAD",
+          "value": 134
+        }
+      ]
+    },
+    {
+      "name": "InputEventType",
+      "variants": [
+        {
+          "name": "Syn",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_SYN",
+          "value": 0
+        },
+        {
+          "name": "Key",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_KEY",
+          "value": 1
+        },
+        {
+          "name": "Rel",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_REL",
+          "value": 2
+        },
+        {
+          "name": "Abs",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_ABS",
+          "value": 3
+        },
+        {
+          "name": "Msc",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_MSC",
+          "value": 4
+        },
+        {
+          "name": "Sw",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_SW",
+          "value": 5
+        },
+        {
+          "name": "Led",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_LED",
+          "value": 17
+        },
+        {
+          "name": "Snd",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_SND",
+          "value": 18
+        },
+        {
+          "name": "Rep",
+          "c_name": "KRUN_INPUT_EVENT_TYPE_REP",
+          "value": 20
+        }
+      ],
+      "cfg": {
+        "kind": "unix"
+      }
+    },
     {
       "name": "KernelFormat",
       "variants": [
@@ -4130,7 +4557,7 @@
       "ret": {
         "return_kind": "result",
         "ok": null,
-        "err_type": "VmmError",
+        "err_type": "LogError",
         "c_convention": "out_param"
       },
       "cfg": {
@@ -4169,7 +4596,7 @@
       "ret": {
         "return_kind": "result",
         "ok": null,
-        "err_type": "VmmError",
+        "err_type": "LogError",
         "c_convention": "out_param"
       },
       "cfg": {
@@ -4211,7 +4638,7 @@
               "param_kind": "impl_trait",
               "trait_name": "AttachDevice",
               "type_args": [
-                "a"
+                "vmm"
               ]
             }
           ],
@@ -4228,6 +4655,701 @@
       "own_method_count": 1,
       "num_slots": 1,
       "no_vtable": true
+    },
+    {
+      "name": "DisplayBackendFactory",
+      "destroy_ffi_name": "krun_display_backend_factory_destroy",
+      "type_tag_constant": "KRUN_DISPLAY_BACKEND_FACTORY_TYPE_TAG",
+      "vtable_struct_c_name": "KrunDisplayBackendFactoryVtable",
+      "wrapper_c_name": "KrunVtableDisplayBackendFactory",
+      "vtable_struct_name": "DisplayBackendFactoryVtable",
+      "wrapper_name": "VtableDisplayBackendFactory",
+      "thread_safety": {
+        "send": true
+      },
+      "associated_types": [
+        {
+          "name": "Instance",
+          "bound": "DisplayBackend"
+        }
+      ],
+      "methods": [
+        {
+          "name": "display_count",
+          "doc": [
+            " The number of displays, at most 16.",
+            "",
+            " The device reads this once, before creating the instance, because the",
+            " guest sees the count as a fixed property of the GPU."
+          ],
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_display_backend_factory_display_count",
+          "trait_definition": {
+            "index": 0,
+            "has_default": false
+          }
+        },
+        {
+          "name": "create",
+          "receiver": "mut",
+          "params": [],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "DisplayBackend",
+              "associated_type": "Instance"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "handle_or_null"
+          },
+          "trait_definition": {
+            "index": 1,
+            "has_default": false
+          }
+        }
+      ],
+      "own_method_count": 2,
+      "num_slots": 2
+    },
+    {
+      "name": "DisplayBackend",
+      "destroy_ffi_name": "krun_display_backend_destroy",
+      "type_tag_constant": "KRUN_DISPLAY_BACKEND_TYPE_TAG",
+      "vtable_struct_c_name": "KrunDisplayBackendVtable",
+      "wrapper_c_name": "KrunVtableDisplayBackend",
+      "vtable_struct_name": "DisplayBackendVtable",
+      "wrapper_name": "VtableDisplayBackend",
+      "methods": [
+        {
+          "name": "display_info",
+          "doc": [
+            " Describes display `index`, one of the",
+            " [`DisplayBackendFactory::display_count`] displays, through `info`.",
+            "",
+            " An error, or leaving the size unset, reports the display as",
+            " disconnected. `info` is valid only during this call; a C implementation",
+            " releases it with `krun_display_info_writer_destroy` before returning."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "index",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "info",
+              "param_kind": "regular",
+              "type": "DisplayInfoWriter",
+              "type_args": [
+                "_"
+              ]
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_display_info",
+          "trait_definition": {
+            "index": 0,
+            "has_default": false
+          }
+        },
+        {
+          "name": "configure_scanout",
+          "doc": [
+            " Configures or reconfigures a scanout.",
+            "",
+            " `width` and `height` describe the scanout, `display_width` and",
+            " `display_height` the display's preferred mode."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "display_width",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "display_height",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "width",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "height",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "format",
+              "param_kind": "regular",
+              "type": "ResourceFormat"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_configure_scanout",
+          "trait_definition": {
+            "index": 1,
+            "has_default": false
+          }
+        },
+        {
+          "name": "disable_scanout",
+          "doc": [
+            " Disables a scanout and releases any state attached to it."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_disable_scanout",
+          "trait_definition": {
+            "index": 2,
+            "has_default": false
+          }
+        },
+        {
+          "name": "alloc_frame",
+          "doc": [
+            " Allocates a frame for `scanout_id` and returns its ID.",
+            "",
+            " The ID is opaque to the caller and stays valid until the frame is",
+            " presented or discarded."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u32"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_alloc_frame",
+          "trait_definition": {
+            "index": 3,
+            "has_default": false
+          }
+        },
+        {
+          "name": "frame_buffer",
+          "doc": [
+            " Returns the writable buffer for `frame_id`.",
+            "",
+            " The returned buffer stays exclusively borrowed by the caller until the",
+            " frame is presented or discarded."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "frame_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "[u8]",
+              "ref_kind": "mut"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_frame_buffer",
+          "trait_definition": {
+            "index": 4,
+            "has_default": false
+          }
+        },
+        {
+          "name": "present_frame",
+          "doc": [
+            " Presents the frame identified by `frame_id` on `scanout_id` and releases it.",
+            "",
+            " The frame's buffer must not be written after this call."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "frame_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "damage_area",
+              "param_kind": "regular",
+              "type": "Rect",
+              "ref_kind": "shared",
+              "optional": true
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_present_frame",
+          "trait_definition": {
+            "index": 5,
+            "has_default": false
+          }
+        },
+        {
+          "name": "discard_frame",
+          "doc": [
+            " Releases the frame identified by `frame_id` without presenting it.",
+            "",
+            " The consumer calls this when filling a frame failed, so the backend can",
+            " recycle the buffer instead of leaking it. Doing nothing is sound: an",
+            " unreleased frame is reclaimed on the next allocation for that scanout or",
+            " when the backend is dropped."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "_frame_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_backend_discard_frame",
+          "trait_definition": {
+            "index": 6,
+            "has_default": true
+          }
+        },
+        {
+          "name": "import_dmabuf",
+          "doc": [
+            " Imports a dmabuf and returns an id that stays valid until",
+            " [`DisplayBackend::unref_dmabuf`].",
+            "",
+            " Several imports may be alive at once. Ownership of the fds named by",
+            " `dmabuf.n_planes` transfers only when the import succeeds; on error the",
+            " caller keeps them and closes them itself."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "dmabuf",
+              "param_kind": "regular",
+              "type": "DmabufExport",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u32"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_import_dmabuf",
+          "trait_definition": {
+            "index": 7,
+            "has_default": true
+          }
+        },
+        {
+          "name": "unref_dmabuf",
+          "doc": [
+            " Releases an imported dmabuf."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "dmabuf_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_unref_dmabuf",
+          "trait_definition": {
+            "index": 8,
+            "has_default": true
+          }
+        },
+        {
+          "name": "configure_scanout_dmabuf",
+          "doc": [
+            " Attaches an imported dmabuf to a scanout."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "display_width",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "display_height",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "dmabuf_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "src_rect",
+              "param_kind": "regular",
+              "type": "Rect",
+              "ref_kind": "shared",
+              "optional": true
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_configure_scanout_dmabuf",
+          "trait_definition": {
+            "index": 9,
+            "has_default": true
+          }
+        },
+        {
+          "name": "present_dmabuf",
+          "doc": [
+            " Presents the dmabuf currently attached to `scanout_id`."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "damage_area",
+              "param_kind": "regular",
+              "type": "Rect",
+              "ref_kind": "shared",
+              "optional": true
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_backend_present_dmabuf",
+          "trait_definition": {
+            "index": 10,
+            "has_default": true
+          }
+        }
+      ],
+      "own_method_count": 11,
+      "num_slots": 11
+    },
+    {
+      "name": "InputQueryConfig",
+      "destroy_ffi_name": "krun_input_query_config_destroy",
+      "type_tag_constant": "KRUN_INPUT_QUERY_CONFIG_TYPE_TAG",
+      "vtable_struct_c_name": "KrunInputQueryConfigVtable",
+      "wrapper_c_name": "KrunVtableInputQueryConfig",
+      "vtable_struct_name": "InputQueryConfigVtable",
+      "wrapper_name": "VtableInputQueryConfig",
+      "thread_safety": {
+        "send": true,
+        "sync": true
+      },
+      "methods": [
+        {
+          "name": "query_device_name",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "name_buf",
+              "param_kind": "regular",
+              "type": "[u8]",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u8"
+            },
+            "err_type": "InputBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_input_query_config_query_device_name",
+          "trait_definition": {
+            "index": 0,
+            "has_default": false
+          }
+        },
+        {
+          "name": "query_serial_name",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "name_buf",
+              "param_kind": "regular",
+              "type": "[u8]",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u8"
+            },
+            "err_type": "InputBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_input_query_config_query_serial_name",
+          "trait_definition": {
+            "index": 1,
+            "has_default": false
+          }
+        },
+        {
+          "name": "query_device_ids",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "ids",
+              "param_kind": "regular",
+              "type": "InputDeviceIds",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "InputBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_input_query_config_query_device_ids",
+          "trait_definition": {
+            "index": 2,
+            "has_default": false
+          }
+        },
+        {
+          "name": "query_event_capabilities",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "event_type",
+              "param_kind": "regular",
+              "type": "u8"
+            },
+            {
+              "name": "bitmap_buf",
+              "param_kind": "regular",
+              "type": "[u8]",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u8"
+            },
+            "err_type": "InputBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_input_query_config_query_event_capabilities",
+          "trait_definition": {
+            "index": 3,
+            "has_default": false
+          }
+        },
+        {
+          "name": "query_abs_info",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "abs_axis",
+              "param_kind": "regular",
+              "type": "u8"
+            },
+            {
+              "name": "abs_info",
+              "param_kind": "regular",
+              "type": "InputAbsInfo",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "InputBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_input_query_config_query_abs_info",
+          "trait_definition": {
+            "index": 4,
+            "has_default": false
+          }
+        },
+        {
+          "name": "query_properties",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "properties",
+              "param_kind": "regular",
+              "type": "[u8]",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u8"
+            },
+            "err_type": "InputBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_input_query_config_query_properties",
+          "trait_definition": {
+            "index": 5,
+            "has_default": false
+          }
+        }
+      ],
+      "own_method_count": 6,
+      "num_slots": 6,
+      "cfg": {
+        "kind": "unix"
+      }
+    },
+    {
+      "name": "InputEventsImpl",
+      "destroy_ffi_name": "krun_input_events_impl_destroy",
+      "type_tag_constant": "KRUN_INPUT_EVENTS_IMPL_TYPE_TAG",
+      "vtable_struct_c_name": "KrunInputEventsImplVtable",
+      "wrapper_c_name": "KrunVtableInputEventsImpl",
+      "vtable_struct_name": "InputEventsImplVtable",
+      "wrapper_name": "VtableInputEventsImpl",
+      "thread_safety": {
+        "send": true
+      },
+      "methods": [
+        {
+          "name": "get_read_notify_fd",
+          "doc": [
+            " The descriptor becomes readable when input events are available and must",
+            " remain valid while the backend is owned by the device."
+          ],
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "BorrowedFd",
+              "type_args": [
+                "_"
+              ]
+            },
+            "err_type": "InputBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_input_events_impl_get_read_notify_fd",
+          "trait_definition": {
+            "index": 0,
+            "has_default": false
+          }
+        },
+        {
+          "name": "next_event",
+          "doc": [
+            " Returns immediately, with None when no events are available."
+          ],
+          "receiver": "mut",
+          "params": [],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "InputEvent",
+              "optional": true
+            },
+            "err_type": "InputBackendError",
+            "c_convention": "optional_value_out_param"
+          },
+          "ffi_name": "krun_input_events_impl_next_event",
+          "trait_definition": {
+            "index": 1,
+            "has_default": false
+          }
+        }
+      ],
+      "own_method_count": 2,
+      "num_slots": 2,
+      "cfg": {
+        "kind": "unix"
+      }
     },
     {
       "name": "AttachDevice",
@@ -4324,6 +5446,13 @@
         },
         {
           "name": "result",
+          "doc": [
+            " The result constant of this error: its type tag and code packed into",
+            " one value.",
+            "",
+            " # Safety",
+            " `handle` must be a live handle of this error type."
+          ],
           "receiver": "none",
           "params": [],
           "ret": {
@@ -4346,13 +5475,13 @@
       "trait_name": "DeviceManager",
       "struct_name": "MmioDeviceManager",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "struct_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [
         {
@@ -4364,7 +5493,7 @@
               "param_kind": "impl_trait",
               "trait_name": "AttachDevice",
               "type_args": [
-                "a"
+                "vmm"
               ]
             }
           ],
@@ -4379,13 +5508,13 @@
       "trait_name": "DeviceManager",
       "struct_name": "PciDeviceManager",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "struct_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [
         {
@@ -4397,7 +5526,7 @@
               "param_kind": "impl_trait",
               "trait_name": "AttachDevice",
               "type_args": [
-                "a"
+                "vmm"
               ]
             }
           ],
@@ -4434,10 +5563,10 @@
       "trait_name": "AttachDevice",
       "struct_name": "RtcDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4449,13 +5578,13 @@
       "trait_name": "AttachDevice",
       "struct_name": "FsDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "struct_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4479,13 +5608,13 @@
       "trait_name": "AttachDevice",
       "struct_name": "ConsoleDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "struct_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": []
     },
@@ -4493,10 +5622,10 @@
       "trait_name": "AttachDevice",
       "struct_name": "BlockDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4508,10 +5637,10 @@
       "trait_name": "AttachDevice",
       "struct_name": "NetDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4523,10 +5652,10 @@
       "trait_name": "AttachDevice",
       "struct_name": "GpuDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4538,28 +5667,33 @@
       "trait_name": "AttachDevice",
       "struct_name": "InputDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
-      ],
-      "struct_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
-        "kind": "feature",
-        "value": "input"
+        "kind": "all",
+        "value": [
+          {
+            "kind": "feature",
+            "value": "input"
+          },
+          {
+            "kind": "unix"
+          }
+        ]
       }
     },
     {
       "trait_name": "AttachDevice",
       "struct_name": "VhostUserDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4580,10 +5714,10 @@
       "trait_name": "AttachDevice",
       "struct_name": "BalloonDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4598,10 +5732,10 @@
       "trait_name": "AttachDevice",
       "struct_name": "RngDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": [],
       "cfg": {
@@ -4616,16 +5750,16 @@
       "trait_name": "AttachDevice",
       "struct_name": "VsockDevice",
       "lifetimes": [
-        "a"
+        "vmm"
       ],
       "trait_lifetime_args": [
-        "a"
+        "vmm"
       ],
       "methods": []
     },
     {
       "trait_name": "Error",
-      "struct_name": "VmmError",
+      "struct_name": "DisplayBackendError",
       "methods": [
         {
           "name": "code",
@@ -4635,7 +5769,7 @@
             "return_kind": "value",
             "type": "u32"
           },
-          "ffi_name": "krun_vmm_error_code"
+          "ffi_name": "krun_display_backend_error_code"
         },
         {
           "name": "message",
@@ -4651,7 +5785,199 @@
           "ret": {
             "return_kind": "void"
           },
-          "ffi_name": "krun_vmm_error_message"
+          "ffi_name": "krun_display_backend_error_message"
+        }
+      ]
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "InputBackendError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_input_backend_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_input_backend_error_message"
+        }
+      ]
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "ConfigurationError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_configuration_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_configuration_error_message"
+        }
+      ]
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "PayloadError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_payload_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_payload_error_message"
+        }
+      ]
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "StartError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_start_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_start_error_message"
+        }
+      ]
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "VmControlError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_vm_control_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_vm_control_error_message"
+        }
+      ]
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "LogError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_log_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_log_error_message"
         }
       ]
     }

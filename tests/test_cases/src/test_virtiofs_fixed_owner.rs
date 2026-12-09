@@ -15,6 +15,7 @@ mod host {
     use super::*;
 
     use std::fs;
+    use std::io;
 
     use crate::common::{build_and_run, build_init_config, setup_rootfs};
     use crate::{ShouldRun, Test, TestOutcome, TestSetup};
@@ -33,34 +34,37 @@ mod host {
 
             let root_path = root_dir.to_str().unwrap();
             let mut complete = krun::FsDevice::new("/dev/root", root_path)
-                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
             complete
                 .set_permission_semantics(krun::PermissionSemantics::LinuxComplete)
-                .map_err(|e| anyhow::anyhow!("set_permission_semantics: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("set_permission_semantics: {e}"))?;
             anyhow::ensure!(
                 complete.set_fixed_owner(OWNER_UID, OWNER_GID).is_err(),
                 "set_fixed_owner must fail outside LinuxSimplifiedFixedOwner"
             );
 
+            let stdin = io::stdin();
+            let stdout = io::stdout();
+            let stderr = io::stderr();
             let init_config = build_init_config(&test_setup.test_case, &[]);
             let mut rootfs = krun::FsDevice::new("/dev/root", root_path)
-                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
             rootfs
                 .set_permission_semantics(krun::PermissionSemantics::LinuxSimplifiedFixedOwner)
-                .map_err(|e| anyhow::anyhow!("set_permission_semantics: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("set_permission_semantics: {e}"))?;
             rootfs
                 .set_fixed_owner(OWNER_UID, OWNER_GID)
-                .map_err(|e| anyhow::anyhow!("set_fixed_owner: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("set_fixed_owner: {e}"))?;
 
             let mut payload =
-                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
             let mut overlay = krun::FsOverlay::new();
             init_config
                 .apply(&mut overlay, &mut payload)
                 .map_err(|e| anyhow::anyhow!("Config::apply: {e}"))?;
             rootfs.set_overlay(overlay);
 
-            build_and_run(1, 512, rootfs, payload)
+            build_and_run(1, 512, rootfs, payload, &stdin, &stdout, &stderr)
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, test_setup: TestSetup) -> TestOutcome {

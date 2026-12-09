@@ -1,8 +1,8 @@
 use clap::Parser;
 use clap_derive::Parser;
 use gtk_display::{
-    Axis, DisplayBackendHandle, DisplayInputOptions, InputBackendHandle, TouchArea,
-    TouchScreenOptions,
+    Axis, DisplayBackendHandle, DisplayInputOptions, DisplaySettings, InputBackendHandle,
+    PhysicalSize, TouchArea, TouchScreenOptions,
 };
 
 use log::LevelFilter;
@@ -20,12 +20,6 @@ use std::thread;
 
 use anyhow::Context;
 use krun::{DeviceManager, GpuCapset};
-
-#[derive(Debug, Copy, Clone)]
-pub enum PhysicalSize {
-    Dpi(u32),
-    DimensionsMillimeters(u16, u16),
-}
 
 #[derive(Debug, Clone, Copy)]
 struct DisplayArg {
@@ -174,27 +168,17 @@ fn krun_thread(
         .build()
         .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
-    let display_backend_vtable = display_backend_handle.get();
-    let mut display_backend = krun::DisplayBackend::new(
-        &raw const display_backend_vtable as *const std::ffi::c_void,
-        std::mem::size_of_val(&display_backend_vtable),
-    )
-    .map_err(|e| anyhow::anyhow!("DisplayBackend::new: {e}"))?;
-
-    for display in &args.display {
-        let mut display_builder = krun::DisplayInfoBuilder::new(display.width, display.height);
-        if let Some(refresh_rate) = display.refresh_rate {
-            display_builder = display_builder.refresh_rate(refresh_rate);
-        }
-        display_builder = match display.physical_size {
-            None => display_builder,
-            Some(PhysicalSize::Dpi(dpi)) => display_builder.dpi(dpi),
-            Some(PhysicalSize::DimensionsMillimeters(width_mm, height_mm)) => {
-                display_builder.physical_size(width_mm, height_mm)
-            }
-        };
-        display_backend.add_display(display_builder);
-    }
+    let displays: Vec<DisplaySettings> = args
+        .display
+        .iter()
+        .map(|display| DisplaySettings {
+            width: display.width,
+            height: display.height,
+            refresh_rate: display.refresh_rate,
+            physical_size: display.physical_size,
+        })
+        .collect();
+    let display_backend = display_backend_handle.get(&displays);
 
     let input_files = args
         .input
@@ -254,13 +238,7 @@ fn krun_thread(
         let config_backend = handle.get_config();
         let event_provider_backend = handle.get_events();
 
-        let input_device = krun::InputDevice::new(
-            &raw const config_backend as *const std::ffi::c_void,
-            std::mem::size_of_val(&config_backend),
-            &raw const event_provider_backend as *const std::ffi::c_void,
-            std::mem::size_of_val(&event_provider_backend),
-        )
-        .map_err(|e| anyhow::anyhow!("InputDevice::new: {e}"))?;
+        let input_device = krun::InputDevice::new(config_backend, event_provider_backend);
         devices.add(input_device);
     }
 
@@ -274,8 +252,8 @@ fn krun_thread(
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!("libkrun's VmmBuilder::run() should never return");
+    let error = vmm.run().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run: {error}"))
 }
 
 fn main() -> anyhow::Result<()> {

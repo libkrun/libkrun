@@ -1,21 +1,55 @@
-use krun_display::{
-    DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBackendNew,
-    DisplayBasicFramebufferVtable, DisplayFeatures, DisplayVtable, IntoDisplayBackend, Rect,
-    ResourceFormat,
-};
-use std::ffi::c_void;
-use std::marker::PhantomData;
-use std::ptr::{null, null_mut};
+// Copyright 2026, Red Hat Inc. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
 
+use krun_display::{
+    DisplayBackend, DisplayBackendError, DisplayBackendFactory, DisplayInfo, DisplayInfoWriter,
+    Rect, ResourceFormat,
+};
+
+/// Asks the backend to describe each of its `count` displays.
+pub fn query_displays(backend: &mut impl DisplayBackend, count: u32) -> Box<[DisplayInfo]> {
+    (0..count)
+        .map(|index| {
+            let mut info = DisplayInfo::default();
+            if let Err(e) = backend.display_info(index, DisplayInfoWriter::new(&mut info)) {
+                log::warn!("display backend cannot describe display {index}: {e}");
+                info = DisplayInfo::default();
+            }
+            info
+        })
+        .collect()
+}
+
+/// A backend that rejects every scanout operation.
+///
+/// Used for headless GPU acceleration, where the guest may render off-screen but
+/// has no display attached.
 pub struct NoopDisplayBackend;
 
-impl DisplayBackendNew<()> for NoopDisplayBackend {
-    fn new(_userdata: Option<&()>) -> Self {
-        Self
+impl DisplayBackendFactory for NoopDisplayBackend {
+    type Instance = NoopDisplay;
+
+    fn display_count(&self) -> u32 {
+        0
+    }
+
+    fn create(&mut self) -> Result<NoopDisplay, DisplayBackendError> {
+        Ok(NoopDisplay)
     }
 }
 
-impl DisplayBackendBasicFramebuffer for NoopDisplayBackend {
+/// The instance of [`NoopDisplayBackend`].
+pub struct NoopDisplay;
+
+impl DisplayBackend for NoopDisplay {
+    fn display_info(
+        &mut self,
+        _index: u32,
+        _info: DisplayInfoWriter<'_>,
+    ) -> Result<(), DisplayBackendError> {
+        Err(DisplayBackendError::InvalidParam)
+    }
+
     fn configure_scanout(
         &mut self,
         _scanout_id: u32,
@@ -32,7 +66,11 @@ impl DisplayBackendBasicFramebuffer for NoopDisplayBackend {
         Err(DisplayBackendError::InvalidScanoutId)
     }
 
-    fn alloc_frame(&mut self, _scanout_id: u32) -> Result<(u32, &mut [u8]), DisplayBackendError> {
+    fn alloc_frame(&mut self, _scanout_id: u32) -> Result<u32, DisplayBackendError> {
+        Err(DisplayBackendError::InvalidScanoutId)
+    }
+
+    fn frame_buffer(&mut self, _frame_id: u32) -> Result<&mut [u8], DisplayBackendError> {
         Err(DisplayBackendError::InvalidScanoutId)
     }
 
@@ -40,125 +78,21 @@ impl DisplayBackendBasicFramebuffer for NoopDisplayBackend {
         &mut self,
         _scanout_id: u32,
         _frame_id: u32,
-        _rect: Option<&Rect>,
+        _damage_area: Option<&Rect>,
     ) -> Result<(), DisplayBackendError> {
         Err(DisplayBackendError::InvalidScanoutId)
     }
 }
 
-impl IntoDisplayBackend<()> for NoopDisplayBackend {
-    fn into_display_backend(_userdata: Option<&()>) -> DisplayBackend<'_> {
-        extern "C" fn create_fn(
-            instance: *mut *mut c_void,
-            _userdata: *const c_void,
-            _reserved: *const c_void,
-        ) -> i32 {
-            unsafe {
-                assert_ne!(instance, null_mut());
-                *(instance as *mut *mut NoopDisplayBackend) =
-                    Box::into_raw(Box::new(NoopDisplayBackend));
-            }
-            0
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        extern "C" fn destroy_fn(instance: *mut c_void) -> i32 {
-            drop(unsafe { Box::from_raw(instance as *mut NoopDisplayBackend) });
-            0
-        }
-
-        fn cast_instance(instance: *mut c_void) -> &'static mut NoopDisplayBackend {
-            assert_ne!(instance, null_mut());
-            unsafe { &mut *(instance as *mut NoopDisplayBackend) }
-        }
-
-        unsafe fn ptr_to_option_ref<'a, T>(x: *const T) -> Option<&'a T> {
-            if x.is_null() {
-                None
-            } else {
-                unsafe { Some(&*x) }
-            }
-        }
-
-        fn from_rust_result(result: Result<(), DisplayBackendError>) -> i32 {
-            match result {
-                Ok(()) => 0,
-                Err(e) => e as i32,
-            }
-        }
-
-        extern "C" fn configure_scanout_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            display_width: u32,
-            display_height: u32,
-            width: u32,
-            height: u32,
-            format: u32,
-        ) -> i32 {
-            let Ok(format) = ResourceFormat::try_from(format) else {
-                return DisplayBackendError::InvalidParam as i32;
-            };
-
-            from_rust_result(cast_instance(instance).configure_scanout(
-                scanout_id,
-                display_width,
-                display_height,
-                width,
-                height,
-                format,
-            ))
-        }
-
-        extern "C" fn disable_scanout_fn(instance: *mut c_void, scanout_id: u32) -> i32 {
-            from_rust_result(cast_instance(instance).disable_scanout(scanout_id))
-        }
-
-        extern "C" fn alloc_frame_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            buffer: *mut *mut u8,
-            buffer_size: *mut usize,
-        ) -> i32 {
-            match cast_instance(instance).alloc_frame(scanout_id) {
-                Ok((frame_id, allocated_buffer)) => {
-                    unsafe {
-                        *buffer_size = allocated_buffer.len();
-                        *buffer = allocated_buffer.as_mut_ptr();
-                    }
-                    frame_id as i32
-                }
-                Err(e) => e as i32,
-            }
-        }
-
-        extern "C" fn present_frame_fn(
-            instance: *mut c_void,
-            scanout_id: u32,
-            frame_id: u32,
-            rect: *const Rect,
-        ) -> i32 {
-            let rect = unsafe { ptr_to_option_ref(rect) };
-            from_rust_result(cast_instance(instance).present_frame(scanout_id, frame_id, rect))
-        }
-
-        DisplayBackend {
-            create_userdata: null(),
-            create_userdata_lifetime: PhantomData,
-            features: DisplayFeatures::BASIC_FRAMEBUFFER.bits(),
-            create_fn: Some(create_fn),
-            vtable: DisplayVtable {
-                basic_framebuffer: DisplayBasicFramebufferVtable {
-                    destroy: Some(destroy_fn),
-                    configure_scanout: Some(configure_scanout_fn),
-                    present_frame: Some(present_frame_fn),
-                    alloc_frame: Some(alloc_frame_fn),
-                    disable_scanout: Some(disable_scanout_fn),
-                    import_dmabuf: None,
-                    unref_dmabuf: None,
-                    configure_scanout_dmabuf: None,
-                    present_dmabuf: None,
-                },
-            },
-        }
+    #[test]
+    fn noop_display_backend_has_no_displays() {
+        let mut factory = NoopDisplayBackend;
+        assert_eq!(factory.display_count(), 0);
+        let mut instance = factory.create().unwrap();
+        assert!(query_displays(&mut instance, 0).is_empty());
     }
 }

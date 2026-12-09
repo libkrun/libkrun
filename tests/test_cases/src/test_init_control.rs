@@ -17,7 +17,7 @@ const CHILD_EXIT_CODE: i32 = 7;
 mod host {
     use super::*;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::{DeviceManager, ffier::Symbol};
 
     use std::fs::File;
     use std::io::{Read, Write};
@@ -120,7 +120,7 @@ mod host {
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
-                .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
             let (mut devices, payload) = setup_standard_devices_with_vsock(
                 &test_setup,
                 &init_config,
@@ -136,16 +136,16 @@ mod host {
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(1024)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {

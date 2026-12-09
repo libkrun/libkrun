@@ -50,7 +50,7 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
-                .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
             vsock.add_unix_port(MISSING_PORT, missing_sock.to_str().unwrap(), false);
             vsock.add_unix_port(STALE_PORT, stale_sock.to_str().unwrap(), false);
             vsock.add_unix_port(WORKING_PORT, working_sock.to_str().unwrap(), false);
@@ -58,16 +58,16 @@ mod host {
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(1024)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
 
         fn timeout_secs(&self) -> u64 {

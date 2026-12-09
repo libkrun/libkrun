@@ -37,46 +37,55 @@ impl NitroConfig {
         Self::default()
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn rootfs(mut self, path: &str) -> Self {
         self.rootfs = Some(path.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn exec_path(mut self, path: &str) -> Self {
         self.exec_path = Some(path.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn args(mut self, args: &str) -> Self {
         self.args = Some(args.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn env(mut self, env: &str) -> Self {
         self.env = Some(env.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn workdir(mut self, path: &str) -> Self {
         self.workdir = Some(path.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn rlimits(mut self, rlimits: &str) -> Self {
         self.rlimits = Some(rlimits.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn console_output(mut self, path: &str) -> Self {
         self.console_output = Some(PathBuf::from(path));
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn net_fd(mut self, fd: i32) -> Self {
         self.net_unixfd = if fd >= 0 { Some(fd) } else { None };
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn debug(mut self, enable: bool) -> Self {
         self.debug = enable;
         self
@@ -89,14 +98,22 @@ impl NitroConfig {
         self,
         vcpus: u8,
         mem_size_mib: usize,
-    ) -> Result<aws_nitro::enclave::NitroEnclave, String> {
-        let rootfs = self.rootfs.ok_or("rootfs not specified")?;
-        let exec_path = self.exec_path.ok_or("exec path not specified")?;
-        let exec_env = self.env.ok_or("execution env not specified")?;
-        let exec_args = self.args.ok_or("execution args not specified")?;
+    ) -> Result<aws_nitro::enclave::NitroEnclave, ConfigurationError> {
+        let rootfs = self
+            .rootfs
+            .ok_or_else(|| ConfigurationError::invalid_arg("rootfs", "not specified"))?;
+        let exec_path = self
+            .exec_path
+            .ok_or_else(|| ConfigurationError::invalid_arg("exec_path", "not specified"))?;
+        let exec_env = self
+            .env
+            .ok_or_else(|| ConfigurationError::invalid_arg("env", "not specified"))?;
+        let exec_args = self
+            .args
+            .ok_or_else(|| ConfigurationError::invalid_arg("args", "not specified"))?;
         let output_path = self
             .console_output
-            .ok_or("console output path not specified")?;
+            .ok_or_else(|| ConfigurationError::invalid_arg("console_output", "not specified"))?;
         Ok(aws_nitro::enclave::NitroEnclave {
             mem_size_mib,
             vcpus,

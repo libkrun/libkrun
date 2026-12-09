@@ -8,10 +8,7 @@ use crate::enclave::{
 use std::{
     io::{ErrorKind, Read, Write},
     mem::size_of,
-    os::{
-        fd::{FromRawFd, OwnedFd, RawFd},
-        unix::net::UnixStream,
-    },
+    os::{fd::OwnedFd, unix::net::UnixStream},
     time::Duration,
 };
 use vsock::{VMADDR_CID_ANY, VsockAddr, VsockListener, VsockStream};
@@ -25,13 +22,13 @@ pub struct NetProxy {
     buf: Vec<u8>,
 }
 
-impl TryFrom<RawFd> for NetProxy {
+impl TryFrom<OwnedFd> for NetProxy {
     type Error = Error;
 
-    fn try_from(fd: RawFd) -> Result<Self> {
+    fn try_from(fd: OwnedFd) -> Result<Self> {
         let buf = Vec::new();
 
-        let unix = unsafe { UnixStream::from(OwnedFd::from_raw_fd(fd)) };
+        let unix = UnixStream::from(fd);
         unix.set_read_timeout(Some(Duration::from_millis(250)))
             .map_err(Error::UnixReadTimeoutSet)?;
 

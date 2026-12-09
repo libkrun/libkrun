@@ -13,9 +13,6 @@ use std::time::Duration;
 use krun_init_common::client::{self, ClientError, Connection, Session, SessionIo};
 use krun_init_common::control::{ExecSpec, WindowSize};
 
-#[cfg(feature = "ffi")]
-use crate::{FfiBorrow, FfiType};
-
 /// Error type for control server operations.
 #[derive(Debug, thiserror::Error)]
 #[cfg_attr(feature = "ffi", derive(ffier::FfiError))]
@@ -23,7 +20,7 @@ use crate::{FfiBorrow, FfiType};
 pub enum ControlError {
     /// I/O error talking to the control socket.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
     Io(Box<str>),
     /// The guest did not answer before the timeout expired.
     #[error("the guest control server did not answer in time")]
@@ -31,19 +28,19 @@ pub enum ControlError {
     Timeout(),
     /// The guest answered something unexpected.
     #[error("control protocol error: {0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 3))]
+    #[cfg_attr(feature = "ffi", ffier(code = 3, opaque))]
     Protocol(Box<str>),
     /// The executable does not exist in the guest.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 4))]
+    #[cfg_attr(feature = "ffi", ffier(code = 4, opaque))]
     ExecutableNotFound(Box<str>),
     /// The guest could not start the process for another reason.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 5))]
+    #[cfg_attr(feature = "ffi", ffier(code = 5, opaque))]
     SpawnFailed(Box<str>),
     /// The guest refused the request.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 6))]
+    #[cfg_attr(feature = "ffi", ffier(code = 6, opaque))]
     Rejected(Box<str>),
     /// The connection ended before the process did.
     #[error("connection to the guest lost")]
@@ -53,6 +50,14 @@ pub enum ControlError {
     #[error("the process has already been waited for")]
     #[cfg_attr(feature = "ffi", ffier(code = 8))]
     AlreadyWaited(),
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 9, opaque, unknown, message = "internal error")
+    )]
+    Internal(Box<str>),
 }
 
 impl From<ClientError> for ControlError {
@@ -93,6 +98,7 @@ impl ExecRequest {
 
     /// Append an argument. The first one is `argv[0]`; without any, the
     /// program path is used.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn arg(mut self, arg: &str) -> Self {
         self.spec.args.push(arg.to_string());
         self
@@ -100,33 +106,39 @@ impl ExecRequest {
 
     /// Append an environment variable (`"KEY=value"`). The process gets
     /// exactly the variables given here.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn env_var(mut self, var: &str) -> Self {
         self.spec.env.push(var.to_string());
         self
     }
 
     /// Set the working directory.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn cwd(mut self, dir: &str) -> Self {
         self.spec.cwd = Some(dir.to_string());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn uid(mut self, uid: u32) -> Self {
         self.spec.uid = Some(uid);
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn gid(mut self, gid: u32) -> Self {
         self.spec.gid = Some(gid);
         self
     }
 
     /// Append a supplementary group.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn additional_gid(mut self, gid: u32) -> Self {
         self.spec.additional_gids.push(gid);
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn umask(mut self, umask: u32) -> Self {
         self.spec.umask = Some(umask);
         self
@@ -134,6 +146,7 @@ impl ExecRequest {
 
     /// Give the process a pseudo-terminal of this size instead of pipes.
     /// [`Controller::exec_tty`] sets this from the terminal it is given.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn window_size(mut self, rows: u16, cols: u16) -> Self {
         self.spec.tty = Some(WindowSize { rows, cols });
         self

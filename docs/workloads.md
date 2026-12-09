@@ -102,7 +102,7 @@ Pass `None` to clear the render node.
 
 ## Headless GPU Acceleration
 
-For workloads that need GPU compute without display output (off-screen rendering, EGL surfaceless, machine learning), attach a `GpuDevice` with its default no-op display backend. The backend exposes no scanouts and rejects display operations. Use `GpuDevice::set_display_backend()` to supply a display backend with scanouts.
+For workloads that need GPU compute without display output (off-screen rendering, EGL surfaceless, machine learning), attach a `GpuDevice` with its default no-op display backend. The backend exposes no scanouts and rejects display operations. Use `GpuDevice::set_display_backend()` to supply a display backend that reports displays.
 
 - **Example**: `examples/chroot_vm.c` (`--gpu` flag).
 
@@ -112,6 +112,6 @@ For workloads that need GPU compute without display output (off-screen rendering
 
 `libkrun` does not depend on any specific GUI toolkit. Instead, it exposes low-level display scanout and input event interfaces, allowing embedders to integrate graphical microVMs into their own UI frameworks or window managers. This can run in-process or out-of-process (where the embedder provides their own IPC mechanism to transport scanout buffers and input events).
 
-- **Display**: `DisplayBackend` is a low-level callback interface that receives raw guest framebuffer scanouts, EDID configuration, and display mode changes.
+- **Display**: `DisplayBackendFactory` and `DisplayBackend` are low-level callback interfaces. The factory reports how many displays exist and creates the `DisplayBackend` on the GPU device's own thread, where it stays, so it need not be thread-safe. The backend describes each display (size, refresh rate, physical size, or a raw EDID) and receives raw guest framebuffer scanouts and display mode changes. A C factory returns its backend from `create` as a vtable object made with `krun_vtable_handle_new(KRUN_DISPLAY_BACKEND_TYPE_TAG, ...)`.
 - **Input**: `InputDevice` accepts input events either directly from host evdev descriptors (`InputDevice::new_from_fd`) or via custom event provider callbacks fed by the host UI event loop.
 - **Examples**: `examples/gui_vm` demonstrates in-process GTK4 embedding using the unstable helper crate in `examples/krun_gtk_display`.

@@ -12,16 +12,14 @@ use std::borrow::Cow;
 use crate::init_schema::ControlServerConfig;
 use crate::init_schema::{ConfigSchema, Mount};
 use crate::oci_schema::OciSchema;
-#[cfg(feature = "ffi")]
-use crate::{FfiBorrow, FfiType};
 #[cfg(unix)]
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
 
 #[cfg(feature = "krun")]
-pub type VmmError = krun::VmmError;
+pub type ConfigurationError = krun::ConfigurationError;
 
 #[cfg(feature = "ffi")]
-pub type VmmError = libkrun_via_libc::VmmError;
+pub type ConfigurationError = libkrun_via_cdylib::ConfigurationError;
 
 /// Error type for init configuration operations.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -30,8 +28,16 @@ pub type VmmError = libkrun_via_libc::VmmError;
 pub enum ConfigError {
     /// The JSON string could not be parsed.
     #[error("invalid config JSON: {0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
     InvalidJson(Box<str>),
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 2, opaque, unknown, message = "internal error")
+    )]
+    Internal(Box<str>),
 }
 
 /// Error returned by [`Config::apply`].
@@ -42,17 +48,25 @@ pub enum ConfigError {
 pub enum ApplyError {
     /// A required libkrun symbol could not be loaded.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
     SymbolNotFound(Box<str>),
     /// An error occurred while adding an overlay file.
     #[error("overlay error: {0}")]
     #[cfg_attr(feature = "ffi", ffier(code = 2, opaque))]
-    OverlayError(VmmError),
+    OverlayError(ConfigurationError),
     /// A control socket was configured but `apply` was used instead of `apply_with_vsock`.
     #[cfg(unix)]
     #[error("the control socket needs a vsock device, use apply_with_vsock")]
     #[cfg_attr(feature = "ffi", ffier(code = 3))]
     ControlSocketWithoutVsock(),
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 4, opaque, unknown, message = "internal error")
+    )]
+    Internal(Box<str>),
 }
 
 /// Guest-side path of the init binary (e.g. for `init=` kernel arg).
@@ -106,10 +120,10 @@ impl Config {
     /// referenced until the VM exits.
     pub fn apply<'a>(
         &'a self,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunFsOverlay")]
-        overlay: &mut libkrun_via_libc::FsOverlay<'a>,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunPayload")]
-        payload: &mut libkrun_via_libc::Payload,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunFsOverlay")]
+        overlay: &mut libkrun_via_cdylib::FsOverlay<'a>,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunPayload")]
+        payload: &mut libkrun_via_cdylib::Payload,
     ) -> Result<(), ApplyError> {
         #[cfg(unix)]
         if self.control.is_some() {
@@ -123,16 +137,16 @@ impl Config {
     #[cfg(unix)]
     pub fn apply_with_vsock<'a>(
         &'a self,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunFsOverlay")]
-        overlay: &mut libkrun_via_libc::FsOverlay<'a>,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunPayload")]
-        payload: &mut libkrun_via_libc::Payload,
-        #[ffier(foreign = ::libkrun_via_libc, c_name = "KrunVsockDevice")]
-        vsock: &mut libkrun_via_libc::VsockDevice,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunFsOverlay")]
+        overlay: &mut libkrun_via_cdylib::FsOverlay<'a>,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunPayload")]
+        payload: &mut libkrun_via_cdylib::Payload,
+        #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunVsockDevice")]
+        vsock: &mut libkrun_via_cdylib::VsockDevice,
     ) -> Result<(), ApplyError> {
         if let Some(control) = &self.control {
-            libkrun_via_libc::ffi::require(&[
-                libkrun_via_libc::ffi::Symbol::KrunVsockDeviceAddUnixPort,
+            libkrun_via_cdylib::ffier::require(&[
+                libkrun_via_cdylib::ffier::Symbol::KrunVsockDeviceAddUnixPort,
             ])
             .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
             vsock.add_unix_port(control.vsock_port, &control.socket_path, true);
@@ -145,12 +159,12 @@ impl Config {
 impl Config {
     fn apply_files<'a>(
         &'a self,
-        overlay: &mut libkrun_via_libc::FsOverlay<'a>,
-        payload: &mut libkrun_via_libc::Payload,
+        overlay: &mut libkrun_via_cdylib::FsOverlay<'a>,
+        payload: &mut libkrun_via_cdylib::Payload,
     ) -> Result<(), ApplyError> {
-        libkrun_via_libc::ffi::require(&[
-            libkrun_via_libc::ffi::Symbol::KrunFsOverlayAddFile,
-            libkrun_via_libc::ffi::Symbol::KrunPayloadAppendCmdline,
+        libkrun_via_cdylib::ffier::require(&[
+            libkrun_via_cdylib::ffier::Symbol::KrunFsOverlayAddFile,
+            libkrun_via_cdylib::ffier::Symbol::KrunPayloadAppendCmdline,
         ])
         .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
 
@@ -257,12 +271,14 @@ impl Builder {
     }
 
     /// Append a single argument to argv.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn arg(mut self, arg: &str) -> Self {
         self.inner.process.args.push(arg.to_string());
         self
     }
 
     /// Append multiple arguments to argv.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn args(mut self, argv: &[&str]) -> Self {
         self.inner
             .process
@@ -272,12 +288,14 @@ impl Builder {
     }
 
     /// Append a single environment variable (`"KEY=value"`).
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn env_var(mut self, var: &str) -> Self {
         self.inner.process.env.push(var.to_string());
         self
     }
 
     /// Append multiple environment variables.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn env(mut self, vars: &[&str]) -> Self {
         self.inner
             .process
@@ -287,12 +305,14 @@ impl Builder {
     }
 
     /// Set the guest working directory.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn workdir(mut self, dir: &str) -> Self {
         self.inner.process.cwd = Some(dir.to_string());
         self
     }
 
     /// Add a mount specification.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn mount(mut self, destination: &str, fs_type: &str, source: &str) -> Self {
         self.inner.mounts.push(Mount {
             destination: destination.to_string(),
@@ -303,18 +323,21 @@ impl Builder {
     }
 
     /// Append a single resource limit (`"id=cur:max"`, e.g. `"7=0:0"`).
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn rlimit(mut self, limit: &str) -> Self {
         self.rlimits.push(limit.to_string());
         self
     }
 
     /// Append multiple resource limits.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn rlimits(mut self, limits: &[&str]) -> Self {
         self.rlimits.extend(limits.iter().map(|s| s.to_string()));
         self
     }
 
     /// Enable DHCP client in the guest.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn dhcp(mut self, enable: bool) -> Self {
         self.inner.dhcp = enable.then_some(true);
         self
@@ -323,6 +346,7 @@ impl Builder {
     /// Keep the guest's DHCP lease renewed, retrying lost requests, instead of
     /// configuring the interface once. Intended for guests on a physical
     /// network; requires the DHCP client to be enabled.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn dhcp_renew(mut self, enable: bool) -> Self {
         self.inner.dhcp_renew = enable.then_some(true);
         self
@@ -338,6 +362,7 @@ impl Builder {
     /// [`Config::apply_with_vsock`] maps the server's vsock port to `path` on
     /// the vsock device it is given. Not available when the workload runs as PID 1.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn control_socket(mut self, path: &str) -> Self {
         self.control_socket = Some(path.to_string());
         self
@@ -345,12 +370,14 @@ impl Builder {
 
     /// Override the guest vsock port of the control server.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn control_vsock_port(mut self, port: u32) -> Self {
         self.control_vsock_port = port;
         self
     }
 
     /// Set the root disk to remount on boot.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn set_root_disk_remount(
         mut self,
         device: &str,

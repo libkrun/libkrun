@@ -173,6 +173,20 @@ incoming TCP, DNS and UDP/DTLS. These
 fixtures do not cover arbitrary routed topologies, link-local scope IDs or
 every UDP service; broader service compatibility remains an additional target.
 
+The virtio input test checks guest evdev configuration and signed events from
+owned callback backends. Run it through the native Rust API and generated FFI
+client with:
+
+```bash
+make test FFI=0 INPUT=1 TEST=virtio-input
+make test INPUT=1 FFI=1 TEST=virtio-input
+```
+
+When invoking `run.sh` directly, set `KRUN_TEST_INPUT=1` to enable input in the
+native runner, and `KRUN_TEST_FFI=1` to use the generated client. The library must
+also be built with the matching features. Linux guests need virtio-input and
+evdev support in their kernel.
+
 ## Running on macOS
 
 ### Prerequisites
@@ -203,8 +217,8 @@ make test
 ## Running locally on Windows
 
 Use an x86-64 Windows host with Windows Hypervisor Platform enabled, the Rust
-MSVC toolchain, the MSVC linker and Windows SDK, and LLVM (`clang`, `ld.lld`,
-and `libclang.dll`). Install the Rust guest target once.
+MSVC toolchain, the MSVC linker and Windows SDK, and LLVM (`clang` and
+`ld.lld`). Install the Rust guest target once.
 
 ```powershell
 rustup target add x86_64-unknown-linux-musl
@@ -243,8 +257,7 @@ Run the Windows unit suite separately from the repository root.
 
 ```powershell
 $env:Path = 'C:\Program Files\LLVM\bin;' + $env:Path
-$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-cargo test --locked --workspace --features 'krun-input/bindgen_clang_runtime,krun-display/bindgen_clang_runtime'
+cargo test --locked --workspace
 ```
 
 ## Adding tests

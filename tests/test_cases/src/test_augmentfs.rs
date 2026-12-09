@@ -17,6 +17,8 @@ fn make_test_payload() -> Vec<u8> {
 mod host {
     use super::*;
 
+    use std::io;
+
     use crate::common::{build_and_run, build_init_config};
     use crate::{Test, TestSetup};
 
@@ -32,19 +34,22 @@ mod host {
             let marker: &[u8] = b"virtual-file-marker-content-12345";
             let nested_content: &[u8] = b"deep-nested-content";
 
+            let stdin = io::stdin();
+            let stdout = io::stdout();
+            let stderr = io::stderr();
             let mut rootfs = krun::FsDevice::new_null("/dev/root")
-                .map_err(|e| anyhow::anyhow!("FsDevice::new_null: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("FsDevice::new_null: {e}"))?;
 
             let mut overlay = krun::FsOverlay::new();
             // Mount point dirs needed by init.
             for dir in ["dev", "proc", "sys"] {
                 overlay
                     .add_dir(dir, 0o040_755)
-                    .map_err(|e| anyhow::anyhow!("overlay.add_dir: {e:?}"))?;
+                    .map_err(|e| anyhow::anyhow!("overlay.add_dir: {e}"))?;
             }
 
             let mut payload =
-                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
             init_config
                 .apply(&mut overlay, &mut payload)
                 .map_err(|e| anyhow::anyhow!("Config::apply: {e}"))?;
@@ -52,29 +57,29 @@ mod host {
             // Guest-agent (one-shot, executable).
             overlay
                 .add_file("guest-agent", guest_agent_bytes, 0o100_755, true)
-                .map_err(|e| anyhow::anyhow!("overlay.add_file guest-agent: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("overlay.add_file guest-agent: {e}"))?;
             // Persistent marker file.
             overlay
                 .add_file("marker.txt", marker, 0o100_644, false)
-                .map_err(|e| anyhow::anyhow!("overlay.add_file marker: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("overlay.add_file marker: {e}"))?;
             // Deterministic 8 KiB payload for range-read tests.
             overlay
                 .add_file("testdata.bin", test_payload, 0o100_444, false)
-                .map_err(|e| anyhow::anyhow!("overlay.add_file testdata: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("overlay.add_file testdata: {e}"))?;
             // Nested path test: etc/nested/deep.txt
             overlay
                 .add_dir("etc", 0o040_755)
-                .map_err(|e| anyhow::anyhow!("overlay.add_dir etc: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("overlay.add_dir etc: {e}"))?;
             overlay
                 .add_dir("etc/nested", 0o040_755)
-                .map_err(|e| anyhow::anyhow!("overlay.add_dir etc/nested: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("overlay.add_dir etc/nested: {e}"))?;
             overlay
                 .add_file("etc/nested/deep.txt", nested_content, 0o100_644, false)
-                .map_err(|e| anyhow::anyhow!("overlay.add_file deep.txt: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("overlay.add_file deep.txt: {e}"))?;
 
             rootfs.set_overlay(overlay);
 
-            build_and_run(1, 512, rootfs, payload)
+            build_and_run(1, 512, rootfs, payload, &stdin, &stdout, &stderr)
         }
     }
 }

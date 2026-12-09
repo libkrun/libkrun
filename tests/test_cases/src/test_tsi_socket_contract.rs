@@ -34,7 +34,7 @@ mod host {
     use crate::{Test, TestOutcome, TestSetup};
     use anyhow::ensure;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::{DeviceManager, ffier::Symbol};
     use nix::sys::socket::{
         AddressFamily, SockFlag, SockType, SockaddrStorage, bind, getsockname, setsockopt, socket,
         sockopt,
@@ -277,8 +277,8 @@ mod host {
             drop(refused);
             #[cfg(target_os = "macos")]
             let _keep_pending = pending;
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _setup: TestSetup) -> TestOutcome {

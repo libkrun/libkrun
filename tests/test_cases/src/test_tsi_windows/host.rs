@@ -7,7 +7,7 @@ use std::ptr::from_ref;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 
 use super::{GUEST_OK, TestTsiWindows, VSOCK_PORT};
 use crate::common::{build_init_config, guest_agent_path};
@@ -233,8 +233,7 @@ fn run_vm(setup: &TestSetup, environment: &[&str], vsock: VsockDevice) -> anyhow
         .devices(devices)
         .build()
         .context("build WHP VM")?;
-    vm.run();
-    bail!("WHP VM returned")
+    Err(vm.run().unwrap_err()).context("run WHP VM")
 }
 
 impl Test for TestTsiWindows {

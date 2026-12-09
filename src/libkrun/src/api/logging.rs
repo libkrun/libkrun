@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::error::VmmError;
+use super::error::LogError;
 use super::export_bitflags;
 
 #[cfg_attr(feature = "ffi", ffier::export)]
@@ -84,7 +84,7 @@ pub(crate) mod init_log_fn {
         level: super::LogLevel,
         style: super::LogStyle,
         options: super::LogOptions,
-    ) -> Result<(), super::VmmError> {
+    ) -> Result<(), super::LogError> {
         struct FdWriter(std::os::fd::BorrowedFd<'static>);
 
         impl std::io::Write for FdWriter {
@@ -120,7 +120,7 @@ pub(crate) mod init_log_fn {
             .format_timestamp_micros()
             .target(target)
             .try_init()
-            .map_err(|e| super::VmmError::Internal(format!("logger init: {e}")))?;
+            .map_err(|e| super::LogError::AlreadyInitialized(e.to_string().into()))?;
 
         Ok(())
     }
@@ -131,7 +131,7 @@ pub(crate) mod init_log_fn {
         level: super::LogLevel,
         style: super::LogStyle,
         options: super::LogOptions,
-    ) -> Result<(), super::VmmError> {
+    ) -> Result<(), super::LogError> {
         struct FdWriter(std::fs::File);
 
         impl std::io::Write for FdWriter {
@@ -150,7 +150,7 @@ pub(crate) mod init_log_fn {
                 // Converts BorrowedHandle into an owned File handle without taking ownership
                 // or closing the underlying OS handle when dropped.
                 let file = std::fs::File::from(handle.try_clone_to_owned().map_err(|e| {
-                    super::VmmError::Internal(format!("failed to clone handle: {e}"))
+                    super::LogError::Target(format!("cannot duplicate the log handle: {e}").into())
                 })?);
                 env_logger::Target::Pipe(Box::new(FdWriter(file)))
             }
@@ -174,7 +174,7 @@ pub(crate) mod init_log_fn {
             .format_timestamp_micros()
             .target(target)
             .try_init()
-            .map_err(|e| super::VmmError::Internal(format!("logger init: {e}")))?;
+            .map_err(|e| super::LogError::AlreadyInitialized(e.to_string().into()))?;
 
         Ok(())
     }

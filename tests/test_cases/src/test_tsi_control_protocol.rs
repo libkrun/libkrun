@@ -10,7 +10,7 @@ mod host {
     use crate::common::{build_init_config, setup_standard_devices};
     use crate::{ShouldRun, Test, TestOutcome, TestSetup};
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::{DeviceManager, ffier::Symbol};
     use std::{env, io};
     #[cfg(target_os = "linux")]
     use std::{os::unix::net::UnixDatagram, thread, time::Duration};
@@ -109,8 +109,8 @@ mod host {
                 .devices(devices)
                 .build()
                 .map_err(|e| anyhow::anyhow!("VM: {e}"))?;
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _setup: TestSetup) -> TestOutcome {

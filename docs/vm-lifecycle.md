@@ -84,15 +84,18 @@ The caller must ensure its guest kernel supports virtio-rtc before enabling it.
   to prefer a paravirtual clock. Opt in with `invariant_tsc(true)?` (C API:
   `krun_vmm_builder_invariant_tsc()`) to allow the guest to select TSC as its
   clocksource. This controls CPUID.80000007H:EDX[8]; it does not stop the TSC
-  during a VM pause. Enabling it on other architectures returns `InvalidParam`.
+  during a VM pause. Enabling it on other architectures returns `ConfigurationError`.
 
 ## 5. Execution & Control
 
 Building the `VmmBuilder` produces a `Vmm` instance:
 
-- **Foreground Execution**: Calling `vmm.run()` (C API: `krun_vmm_run()`) starts vCPUs, enters the guest event loop, and blocks until VM termination.
+- **Foreground Execution**. Building a microVM starts its vCPUs.
+  Run the event loop with `vmm.run()` in Rust or `krun_vmm_run(vmm, &err)` in C.
+  Guest shutdown exits the process. A return from `vmm.run()` carries a `StartError`.
 - **Background Control**. Call `vmm.handle()` (`krun_vmm_handle` in C) on the built `Vmm` before `vmm.run()` consumes it, then move the `VmmHandle` to another thread.
-  Pause and resume are supported on macOS and Linux, except for SEV and TDX guests and with a split irqchip, where they return `FeatureDisabled`.
+  Pause and resume are supported on macOS and Linux, except for SEV and TDX guests and with a split irqchip, where they return `VmControlError::Unsupported`.
   A successful call queues the request for asynchronous processing, and the VMM logs any execution failures.
+  Requests return `VmControlError::Disconnected` after the VMM is dropped or its event loop fails.
   The guest's clock is held while paused. On x86_64 Linux this applies to kvmclock, so a guest timing with the TSC sees the pause.
-  Shutdown is supported on aarch64 macOS when `VmmBuilder::shutdown_support(true)` was enabled, and returns `FeatureDisabled` elsewhere.
+  Shutdown is supported on aarch64 macOS when `VmmBuilder::shutdown_support(true)` was enabled, and returns `VmControlError::Unsupported` elsewhere.

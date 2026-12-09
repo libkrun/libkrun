@@ -121,7 +121,7 @@ mod host {
 
     #[cfg(feature = "dynamic-linking")]
     fn symbols_available() -> bool {
-        use krun::ffi::Symbol;
+        use krun::ffier::Symbol;
         [
             Symbol::KrunVsockDeviceNew,
             Symbol::KrunVsockDeviceDestroy,
@@ -847,8 +847,8 @@ mod host {
                 .devices(devices)
                 .build()
                 .map_err(|e| anyhow::anyhow!("VM: {e}"))?;
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _setup: TestSetup) -> TestOutcome {

@@ -17,7 +17,8 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Read, Write},
-    os::fd::RawFd,
+    mem::MaybeUninit,
+    os::fd::{FromRawFd, OwnedFd, RawFd},
     path::{Path, PathBuf},
     thread::{self, JoinHandle},
 };
@@ -62,58 +63,62 @@ pub struct NitroEnclave {
 
 impl NitroEnclave {
     /// Run an application within a nitro enclave.
-    pub fn run(mut self) -> Result<i32, Error> {
-        // Collect all launch parameters (rootfs, execution arguments, device proxies) and establish
-        // an enclave argument writer to write this data to the nitro enclave when started.
+    pub fn run(self) -> Result<i32, Error> {
+        let net_fd = self.net_unixfd.map(|fd| {
+            // SAFETY: The caller transfers the socket descriptor to the enclave.
+            unsafe { OwnedFd::from_raw_fd(fd) }
+        });
         let rootfs_archive = self.rootfs_archive().map_err(Error::RootFsArchive)?;
-        let proxies = self.proxies().map_err(Error::DeviceProxy)?;
+        let signals = SignalMask::block_all().map_err(Error::SignalMask)?;
+        let (mut launcher, eif, timeout) = self.prepare_launch().map_err(Error::Start)?;
+        // SAFETY: Launcher creates the descriptor and leaves it open when dropped.
+        let _enclave_fd = unsafe { OwnedFd::from_raw_fd(launcher.vm_fd()) };
 
-        let writer = EnclaveArgsWriter::new(
-            &rootfs_archive,
-            &self.exec_path,
-            &self.exec_args,
-            &self.exec_env,
-            &proxies,
-        );
+        // Proxy setup installs the signal handler. Complete recoverable
+        // preparation before registering it.
+        let proxies = self.proxies(net_fd).map_err(Error::DeviceProxy)?;
 
-        // Disable signals to launch enclave VM.
-        self.signals(false);
+        // Once set_memory is attempted, nitro-enclaves can leave huge-page
+        // mappings in the process even on error. Keep the process exit path
+        // for failures after that point so those mappings are released.
+        let result = (|| {
+            let writer = EnclaveArgsWriter::new(
+                &rootfs_archive,
+                &self.exec_path,
+                &self.exec_args,
+                &self.exec_env,
+                &proxies,
+            );
+            let cid = self.start(&mut launcher, &eif).map_err(Error::Start)?;
+            if self.debug {
+                self.start_console_debug(cid).map_err(Error::DeviceProxy)?;
+            }
 
-        // Launch the enclave and write the configured launch parameters to the initramfs.
-        let (cid, timeout) = self.start().map_err(Error::Start)?;
-
-        // If debug mode is enabled, attach to the serial console immediately after the enclave VM
-        // is started to get logs.
-        if self.debug {
-            self.start_console_debug(cid).map_err(Error::DeviceProxy)?;
-        }
-
-        writer.write_args(cid, timeout).map_err(Error::ArgsWrite)?;
-
-        // Establish the vsock listener for the application's return code upon termination.
-        let retcode_listener = VsockListener::bind(&VsockAddr::new(
-            VMADDR_CID_ANY,
-            cid + (VsockPortOffset::ReturnCode as u32),
-        ))
-        .map_err(return_code::Error::VsockBind)
-        .map_err(Error::ReturnCodeListener)?;
-
-        // Enable signals now that enclave VM is started.
-        self.signals(true);
-
-        // Run the device proxies. Each proxy is run within its own thread that can only be
-        // terminated by the enclave (by closing the vsock connection).
-        proxies.run(cid).map_err(Error::DeviceProxy)?;
-
-        let ret = self
-            .shutdown_ret(retcode_listener)
+            writer.write_args(cid, timeout).map_err(Error::ArgsWrite)?;
+            let retcode_listener = VsockListener::bind(&VsockAddr::new(
+                VMADDR_CID_ANY,
+                cid + (VsockPortOffset::ReturnCode as u32),
+            ))
+            .map_err(return_code::Error::VsockBind)
             .map_err(Error::ReturnCodeListener)?;
 
-        Ok(ret)
+            signals.unblock_all().map_err(Error::SignalMask)?;
+            proxies.run(cid).map_err(Error::DeviceProxy)?;
+
+            self.shutdown_ret(retcode_listener)
+                .map_err(Error::ReturnCodeListener)
+        })();
+
+        match result {
+            Ok(exit_code) => Ok(exit_code),
+            Err(error) => {
+                log::error!("error running Nitro enclave: {error}");
+                unsafe { libc::_exit(-libc::EINVAL) }
+            }
+        }
     }
 
-    /// Start a nitro enclave.
-    fn start(&mut self) -> Result<(u32, PollTimeout), start::Error> {
+    fn prepare_launch(&self) -> Result<(Launcher, Vec<u8>, PollTimeout), start::Error> {
         // Read the cached EIF file required to run the enclave.
         let eif = {
             let path = env::var(KRUN_NITRO_EIF_PATH_ENV_VAR)
@@ -127,12 +132,13 @@ impl NitroEnclave {
         let timeout = PollTimeout::try_from((eif.as_slice(), self.mem_size_mib << 20))
             .map_err(start::Error::PollTimeoutCalculate)?;
 
-        // Launch an enclave VM with the configured number of vCPUs and amount of RAM.
         let device = Device::open().map_err(start::Error::DeviceOpen)?;
+        let launcher = Launcher::new(&device).map_err(start::Error::VmCreate)?;
+        Ok((launcher, eif, timeout))
+    }
 
-        let mut launcher = Launcher::new(&device).map_err(start::Error::VmCreate)?;
-
-        let mem = MemoryInfo::new(ImageType::Eif(&eif), self.mem_size_mib);
+    fn start(&self, launcher: &mut Launcher, eif: &[u8]) -> Result<u32, start::Error> {
+        let mem = MemoryInfo::new(ImageType::Eif(eif), self.mem_size_mib);
         launcher
             .set_memory(mem)
             .map_err(start::Error::VmMemorySet)?;
@@ -154,11 +160,11 @@ impl NitroEnclave {
             .map_err(start::Error::VmStart)?;
 
         // Safe to unwrap.
-        Ok((cid.try_into().unwrap(), timeout))
+        Ok(cid.try_into().unwrap())
     }
 
     /// Initialize and collect all device proxies used for the enclave.
-    fn proxies(&self) -> Result<DeviceProxyList, proxy::Error> {
+    fn proxies(&self, net_fd: Option<OwnedFd>) -> Result<DeviceProxyList, proxy::Error> {
         let mut proxies: Vec<Box<dyn Send + DeviceProxy>> = vec![];
 
         // Only specify application output proxy if not running in debug mode.
@@ -167,7 +173,7 @@ impl NitroEnclave {
             proxies.push(Box::new(output));
         }
 
-        if let Some(fd) = self.net_unixfd {
+        if let Some(fd) = net_fd {
             let net = NetProxy::try_from(fd)?;
             proxies.push(Box::new(net));
         }
@@ -234,21 +240,6 @@ impl NitroEnclave {
         Ok(i32::from_ne_bytes(buf))
     }
 
-    /// Enable or disable all signals.
-    fn signals(&self, enable: bool) {
-        let sig = if enable {
-            libc::SIG_UNBLOCK
-        } else {
-            libc::SIG_BLOCK
-        };
-
-        let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-        unsafe {
-            libc::sigfillset(&mut set);
-            libc::pthread_sigmask(sig, &set, std::ptr::null_mut());
-        }
-    }
-
     /// Start the debug output thread, read from the serial console. Run this proxy separate
     /// from the others, as it is not easily controlled by the user due to the connection to
     /// the enclave VM's serial console.
@@ -262,6 +253,52 @@ impl NitroEnclave {
         });
 
         Ok(())
+    }
+}
+
+struct SignalMask {
+    all: libc::sigset_t,
+    previous: libc::sigset_t,
+}
+
+impl SignalMask {
+    fn block_all() -> io::Result<Self> {
+        let mut all = MaybeUninit::zeroed();
+        let mut previous = MaybeUninit::zeroed();
+        let status = unsafe {
+            libc::sigfillset(all.as_mut_ptr());
+            libc::pthread_sigmask(libc::SIG_BLOCK, all.as_ptr(), previous.as_mut_ptr())
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+        Ok(Self {
+            all: unsafe { all.assume_init() },
+            previous: unsafe { previous.assume_init() },
+        })
+    }
+
+    fn unblock_all(&self) -> io::Result<()> {
+        let status =
+            unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &self.all, std::ptr::null_mut()) };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SignalMask {
+    fn drop(&mut self) {
+        let status = unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, std::ptr::null_mut())
+        };
+        if status != 0 {
+            log::error!(
+                "cannot restore caller's signal mask: {}",
+                io::Error::from_raw_os_error(status)
+            );
+        }
     }
 }
 

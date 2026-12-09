@@ -31,5 +31,6 @@ pub mod signal;
 pub mod sized_vec;
 pub mod sm;
 pub mod syscall;
+pub mod thread_bound;
 pub mod time;
 pub mod worker_message;

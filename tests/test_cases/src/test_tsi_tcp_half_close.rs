@@ -119,27 +119,27 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::HIJACK_INET)
-                .map_err(|error| anyhow::anyhow!("VsockDevice: {error:?}"))?;
+                .map_err(|error| anyhow::anyhow!("VsockDevice: {error}"))?;
             vsock
                 .add_port_forward(&format!("{DATA_PORT}:{DATA_PORT}"))
-                .map_err(|error| anyhow::anyhow!("add_port_forward: {error:?}"))?;
+                .map_err(|error| anyhow::anyhow!("add_port_forward: {error}"))?;
             vsock
                 .add_port_forward(&format!("{STATUS_PORT}:{STATUS_PORT}"))
-                .map_err(|error| anyhow::anyhow!("add_port_forward: {error:?}"))?;
+                .map_err(|error| anyhow::anyhow!("add_port_forward: {error}"))?;
             devices.add(vsock);
 
             let vmm = krun::VmmBuilder::new()
                 .vcpus(1)
-                .map_err(|error| anyhow::anyhow!("vcpus: {error:?}"))?
+                .map_err(|error| anyhow::anyhow!("vcpus: {error}"))?
                 .ram_mib(512)
-                .map_err(|error| anyhow::anyhow!("ram_mib: {error:?}"))?
+                .map_err(|error| anyhow::anyhow!("ram_mib: {error}"))?
                 .payload(payload)
                 .devices(devices)
                 .build()
-                .map_err(|error| anyhow::anyhow!("build: {error:?}"))?;
+                .map_err(|error| anyhow::anyhow!("build: {error}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run: {error}"))
         }
     }
 }

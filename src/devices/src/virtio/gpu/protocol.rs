@@ -751,6 +751,10 @@ impl From<DisplayBackendError> for GpuResponse {
             }
             DisplayBackendError::InvalidScanoutId => GpuResponse::ErrInvalidScanoutId,
             DisplayBackendError::InvalidParam => GpuResponse::ErrInvalidParameter,
+            _ => {
+                error!("Unhandled display backend error: {err}");
+                GpuResponse::ErrUnspec
+            }
         }
     }
 }

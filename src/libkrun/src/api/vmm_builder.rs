@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, BorrowedFd};
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 
@@ -12,7 +12,7 @@ use crate::vmm::VmCtl;
 use crate::vmm::Vmm as InnerVmm;
 use crate::vmm::resources::SerialConsoleConfig;
 use crate::vmm::resources::VmResources;
-use crate::vmm::vmm_config::machine_config::VmConfig;
+use crate::vmm::vmm_config::machine_config::{VmConfig, VmConfigError};
 use crossbeam_channel::unbounded;
 use polly::event_manager::EventManager;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -21,15 +21,38 @@ use utils::eventfd::EventFd;
 use utils::pollable_channel::PollableChannelSender;
 
 use super::device_builders::DeviceManager;
-use super::error::VmmError;
+use super::error::{ConfigurationError, StartError, VmControlError};
 use super::payload::Payload;
 
+// ffier recognizes `Never` as an uninhabited success type. Stable Rust only
+// permits spelling `!` in a function return type.
+mod never {
+    pub trait ReturnType {
+        type Output;
+    }
+
+    impl<T> ReturnType for fn() -> T {
+        type Output = T;
+    }
+
+    pub type Never = <fn() -> ! as ReturnType>::Output;
+}
+
+use never::Never;
+
+/// Builder for a VM.
+///
+/// `'vmm` is the VM's runtime lifetime. Every borrowed resource passed to the
+/// builder, its device managers and its devices — file descriptors, virtual
+/// overlay data, input and display backends — must stay valid for all of
+/// `'vmm`. The built [`Vmm`] keeps the same parameter, so it cannot outlive
+/// anything it borrowed.
 #[derive(Default)]
-pub struct VmmBuilder<'a> {
+pub struct VmmBuilder<'vmm> {
     vcpus: Option<u8>,
     ram_mib: Option<u32>,
     payload: Option<Payload>,
-    device_manager: Option<Box<dyn DeviceManager<'a> + 'a>>,
+    device_manager: Option<Box<dyn DeviceManager<'vmm> + 'vmm>>,
     serial_consoles: Vec<SerialConsoleConfig>,
     kernel_console: Option<String>,
     nested_virt: bool,
@@ -42,28 +65,37 @@ pub struct VmmBuilder<'a> {
     shutdown_support: bool,
 }
 
-#[cfg_attr(feature = "ffi", ffier::export(invariant('a)))]
-impl<'a> VmmBuilder<'a> {
+#[cfg_attr(feature = "ffi", ffier::export(invariant('vmm)))]
+impl<'vmm> VmmBuilder<'vmm> {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn vcpus(mut self, count: u8) -> Result<Self, VmmError> {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn vcpus(mut self, count: u8) -> Result<Self, ConfigurationError> {
         if count == 0 {
-            return Err(VmmError::OutOfRange());
+            return Err(ConfigurationError::invalid_arg(
+                "count",
+                "the vCPU count must be at least 1",
+            ));
         }
         self.vcpus = Some(count);
         Ok(self)
     }
 
-    pub fn ram_mib(mut self, mib: u32) -> Result<Self, VmmError> {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn ram_mib(mut self, mib: u32) -> Result<Self, ConfigurationError> {
         if mib == 0 {
-            return Err(VmmError::OutOfRange());
+            return Err(ConfigurationError::invalid_arg(
+                "mib",
+                "the RAM size must be at least 1 MiB",
+            ));
         }
         self.ram_mib = Some(mib);
         Ok(self)
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn payload(mut self, payload: Payload) -> Self {
         self.payload = Some(payload);
         self
@@ -72,11 +104,13 @@ impl<'a> VmmBuilder<'a> {
     /// Add devices using their manager's transport.
     ///
     /// PCI devices require ACPI to be enabled with [`VmmBuilder::acpi`].
-    pub fn devices(mut self, devices: impl DeviceManager<'a>) -> Self {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn devices(mut self, devices: impl DeviceManager<'vmm>) -> Self {
         self.device_manager = Some(Box::new(devices));
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn set_kernel_console(mut self, console: &str) -> Self {
         self.kernel_console = Some(console.to_string());
         self
@@ -91,18 +125,19 @@ impl<'a> VmmBuilder<'a> {
     /// The descriptors are borrowed, not duplicated. They must remain open and valid
     /// until the VMM exits.
     #[cfg(not(target_os = "windows"))]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_serial_console(
         mut self,
-        input_fd: Option<BorrowedFd<'a>>,
-        output_fd: Option<BorrowedFd<'a>>,
-    ) -> Result<Self, VmmError> {
+        input_fd: Option<BorrowedFd<'vmm>>,
+        output_fd: Option<BorrowedFd<'vmm>>,
+    ) -> Self {
         let in_fd = input_fd.map_or(-1, |fd| fd.as_raw_fd());
         let out_fd = output_fd.map_or(-1, |fd| fd.as_raw_fd());
         self.serial_consoles.push(SerialConsoleConfig {
             input_fd: in_fd,
             output_fd: out_fd,
         });
-        Ok(self)
+        self
     }
 
     /// Add a legacy serial console device with the given Windows handles.
@@ -110,20 +145,22 @@ impl<'a> VmmBuilder<'a> {
     /// Can be called multiple times to add multiple serial consoles (ttyS0, ttyS1, …).
     /// The handles are borrowed, not duplicated. They must remain valid until the VMM exits.
     #[cfg(target_os = "windows")]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_serial_console(
         mut self,
-        input_handle: Option<BorrowedHandle<'a>>,
-        output_handle: Option<BorrowedHandle<'a>>,
-    ) -> Result<Self, VmmError> {
+        input_handle: Option<BorrowedHandle<'vmm>>,
+        output_handle: Option<BorrowedHandle<'vmm>>,
+    ) -> Self {
         self.serial_consoles.push(SerialConsoleConfig {
             input_handle: input_handle
                 .map_or(INVALID_HANDLE_VALUE, |handle| handle.as_raw_handle()),
             output_handle: output_handle
                 .map_or(INVALID_HANDLE_VALUE, |handle| handle.as_raw_handle()),
         });
-        Ok(self)
+        self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn nested_virt(mut self, enabled: bool) -> Self {
         self.nested_virt = enabled;
         self
@@ -137,6 +174,7 @@ impl<'a> VmmBuilder<'a> {
     /// A guest reset reaches the VMM through PSCI SYSTEM_RESET on aarch64 and
     /// the i8042 reset line on x86_64; an exit code set by the guest init
     /// takes precedence.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn reset_exit_code(mut self, code: u8) -> Self {
         self.reset_exit_code = Some(code);
         self
@@ -147,17 +185,25 @@ impl<'a> VmmBuilder<'a> {
     /// Disabled by default so Linux guests can prefer a paravirtual clock.
     /// Enabling this preserves backend support for CPUID.80000007H:EDX[8];
     /// it does not add support when the host lacks it.
-    pub fn invariant_tsc(mut self, enabled: bool) -> Result<Self, VmmError> {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn invariant_tsc(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
         if enabled && !cfg!(target_arch = "x86_64") {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "enabled",
+                "invariant TSC is only available on x86_64",
+            ));
         }
         self.invariant_tsc = enabled;
         Ok(self)
     }
 
-    pub fn split_irqchip(mut self, enabled: bool) -> Result<Self, VmmError> {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn split_irqchip(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
         if enabled && !cfg!(target_arch = "x86_64") {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "enabled",
+                "a split irqchip is only available on x86_64",
+            ));
         }
         self.split_irqchip = enabled;
         Ok(self)
@@ -169,9 +215,13 @@ impl<'a> VmmBuilder<'a> {
     /// `madvise` backs it with huge pages. Building the VM fails if the host
     /// kernel is built without transparent huge page support. Only supported
     /// on Linux.
-    pub fn transparent_huge_pages(mut self, enabled: bool) -> Result<Self, VmmError> {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn transparent_huge_pages(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
         if enabled && !cfg!(target_os = "linux") {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "enabled",
+                "transparent huge pages are only available on Linux",
+            ));
         }
         self.transparent_huge_pages = enabled;
         Ok(self)
@@ -182,14 +232,19 @@ impl<'a> VmmBuilder<'a> {
     /// When disabled (the default), virtio-mmio devices are passed on the kernel
     /// command line and SMP uses the MP table. When enabled, devices and the PCI
     /// host bridge are described in ACPI and the RSDP is published in boot parameters.
-    pub fn acpi(mut self, enabled: bool) -> Result<Self, VmmError> {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn acpi(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
         if enabled && !cfg!(target_arch = "x86_64") {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "enabled",
+                "ACPI is only available on x86_64",
+            ));
         }
         self.acpi = enabled;
         Ok(self)
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_smbios_oem_string(mut self, s: &str) -> Self {
         self.smbios_oem_strings.push(s.to_string());
         self
@@ -200,12 +255,13 @@ impl<'a> VmmBuilder<'a> {
     /// When enabled on aarch64 macOS, [`VmmHandle::shutdown`] signals the
     /// guest through the PL061 GPIO device. The device is not attached by
     /// default. On other platforms, shutdown remains unsupported.
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn shutdown_support(mut self, enabled: bool) -> Self {
         self.shutdown_support = enabled;
         self
     }
 
-    pub fn build(self) -> Result<Vmm<'a>, VmmError> {
+    pub fn build(self) -> Result<Vmm<'vmm>, ConfigurationError> {
         build_vm(self).inspect_err(|e| log::error!("{e}"))
     }
 }
@@ -226,19 +282,42 @@ enum VmmInner {
     Nitro(aws_nitro::enclave::NitroEnclave),
 }
 
-pub struct Vmm<'a> {
+/// A built VM.
+///
+/// `'vmm` is the VM's runtime lifetime: everything the VM borrowed from the
+/// host at build time stays borrowed for as long as the VM exists.
+pub struct Vmm<'vmm> {
+    // Drop the connection before the event loop and the devices it controls.
+    connection: ControlConnection,
     inner: VmmInner,
-    _lifetime: PhantomData<&'a ()>,
+    _lifetime: PhantomData<&'vmm ()>,
+}
+
+struct ControlConnection(Arc<Mutex<bool>>);
+
+impl ControlConnection {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(true)))
+    }
+}
+
+impl Drop for ControlConnection {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = false;
+    }
 }
 
 /// Handle to the inner VMM, usable from another thread while the
 /// event loop runs on the main thread via [`Vmm::run`].
 ///
 /// Obtain via [`Vmm::handle`] before calling `run()`.
+/// Requests return [`VmControlError::Disconnected`] after the VM stops
+/// processing requests or is dropped.
 // FIXME: make Vmm::run() non-blocking (requires making EventManager Send)
 // so that run() returns a RunningVmm with wait(). Then this handle
 // can be obtained from RunningVmm instead of requiring a pre-run call.
 pub struct VmmHandle {
+    connected: Arc<Mutex<bool>>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     vm_ctl_tx: PollableChannelSender<VmCtl>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -250,6 +329,7 @@ pub struct VmmHandle {
 impl Clone for VmmHandle {
     fn clone(&self) -> Self {
         Self {
+            connected: self.connected.clone(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             vm_ctl_tx: self.vm_ctl_tx.clone(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -268,38 +348,41 @@ impl VmmHandle {
     /// Request a VM pause. Success means the request was queued.
     /// The VMM processes it asynchronously and logs any execution failures.
     ///
-    /// Returns [`VmmError::FeatureDisabled`] on Windows, for SEV and TDX guests,
-    /// and with a split irqchip.
-    pub fn pause(&self) -> Result<(), VmmError> {
+    /// Returns [`VmControlError::Unsupported`] on Windows, for SEV and TDX
+    /// guests, and with a split irqchip.
+    pub fn pause(&self) -> Result<(), VmControlError> {
+        let _connection = self.lock_connection()?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            if !self.pause_supported {
-                return Err(VmmError::FeatureDisabled());
-            }
-            self.vm_ctl_tx
-                .send(VmCtl::Pause)
-                .map_err(|e| VmmError::Internal(format!("pause: {e}")))
+            self.check_pause_supported()?;
+            self.vm_ctl_tx.send(VmCtl::Pause).map_err(|e| {
+                VmControlError::Internal(format!("cannot queue the pause request: {e}").into())
+            })
         }
         #[cfg(target_os = "windows")]
-        Err(VmmError::FeatureDisabled())
+        Err(VmControlError::Unsupported(
+            "pausing a VM is not supported on Windows".into(),
+        ))
     }
 
     /// Request that a paused VM resume. Success means the request was queued.
     /// The VMM processes it asynchronously and logs any execution failures.
     ///
-    /// Returns [`VmmError::FeatureDisabled`] where [`VmmHandle::pause`] does.
-    pub fn resume(&self) -> Result<(), VmmError> {
+    /// Returns [`VmControlError::Unsupported`] where [`VmmHandle::pause`]
+    /// does.
+    pub fn resume(&self) -> Result<(), VmControlError> {
+        let _connection = self.lock_connection()?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            if !self.pause_supported {
-                return Err(VmmError::FeatureDisabled());
-            }
-            self.vm_ctl_tx
-                .send(VmCtl::Resume)
-                .map_err(|e| VmmError::Internal(format!("resume: {e}")))
+            self.check_pause_supported()?;
+            self.vm_ctl_tx.send(VmCtl::Resume).map_err(|e| {
+                VmControlError::Internal(format!("cannot queue the resume request: {e}").into())
+            })
         }
         #[cfg(target_os = "windows")]
-        Err(VmmError::FeatureDisabled())
+        Err(VmControlError::Unsupported(
+            "resuming a VM is not supported on Windows".into(),
+        ))
     }
 
     /// Signal the guest to perform an orderly ACPI shutdown.
@@ -308,29 +391,57 @@ impl VmmHandle {
     /// before building the VMM. On aarch64 macOS it writes to the GPIO
     /// device's eventfd, which triggers a restart-key press in the guest. On
     /// other platforms, or when support was not enabled, it returns
-    /// [`VmmError::FeatureDisabled`].
-    pub fn shutdown(&self) -> Result<(), VmmError> {
+    /// [`VmControlError::Unsupported`].
+    pub fn shutdown(&self) -> Result<(), VmControlError> {
+        let _connection = self.lock_connection()?;
         #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         {
             let Some(shutdown_efd) = &self.shutdown_efd else {
-                return Err(VmmError::FeatureDisabled());
+                return Err(VmControlError::Unsupported(
+                    "shutdown support was not enabled with VmmBuilder::shutdown_support".into(),
+                ));
             };
-            shutdown_efd
-                .write(1)
-                .map_err(|e| VmmError::Internal(format!("shutdown: {e}")))
+            shutdown_efd.write(1).map_err(|e| {
+                VmControlError::Internal(
+                    format!("cannot signal the guest to shut down: {e}").into(),
+                )
+            })
         }
         #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-        Err(VmmError::FeatureDisabled())
+        Err(VmControlError::Unsupported(
+            "orderly shutdown is only supported on aarch64 macOS".into(),
+        ))
     }
 }
 
-#[cfg_attr(feature = "ffi", ffier::export(covariant('a)))]
-impl<'a> Vmm<'a> {
+impl VmmHandle {
+    fn lock_connection(&self) -> Result<MutexGuard<'_, bool>, VmControlError> {
+        let connected = self.connected.lock().unwrap();
+        if !*connected {
+            return Err(VmControlError::Disconnected);
+        }
+        Ok(connected)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn check_pause_supported(&self) -> Result<(), VmControlError> {
+        if self.pause_supported {
+            Ok(())
+        } else {
+            Err(VmControlError::Unsupported(
+                "pausing is not supported for SEV or TDX guests or with a split irqchip".into(),
+            ))
+        }
+    }
+}
+
+#[cfg_attr(feature = "ffi", ffier::export(covariant('vmm)))]
+impl<'vmm> Vmm<'vmm> {
     /// Obtain a thread-safe handle to the inner VMM.
     ///
     /// Must be called before [`run`](Self::run) which consumes `self`.
     /// The handle can be moved to another thread for pause/resume.
-    pub fn handle(&self) -> Result<VmmHandle, VmmError> {
+    pub fn handle(&self) -> Result<VmmHandle, VmControlError> {
         match &self.inner {
             VmmInner::Vmm {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -341,6 +452,7 @@ impl<'a> Vmm<'a> {
                 pause_supported,
                 ..
             } => Ok(VmmHandle {
+                connected: self.connection.0.clone(),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 vm_ctl_tx: vmm.lock().unwrap().vm_ctl_sender(),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -351,26 +463,31 @@ impl<'a> Vmm<'a> {
                     .map(|efd| efd.try_clone().expect("dup shutdown_efd")),
             }),
             #[cfg(feature = "aws-nitro")]
-            VmmInner::Nitro(_) => Err(VmmError::FeatureDisabled()),
+            VmmInner::Nitro(_) => Err(VmControlError::Unsupported(
+                "a Nitro enclave has no VMM handle".into(),
+            )),
         }
     }
 
-    pub fn run(self) {
+    /// Run the VM. Guest termination exits the host process with the guest's
+    /// exit status. The method returns if the host cannot run the VM.
+    pub fn run(self) -> Result<Never, StartError> {
         match self.inner {
             VmmInner::Vmm {
                 mut event_manager, ..
             } => loop {
                 if let Err(e) = event_manager.run() {
-                    log::error!("fatal event loop error: {e:?}");
-                    return;
+                    drop(self.connection);
+                    return Err(StartError::Internal(
+                        format!("fatal event loop error: {e:?}").into(),
+                    ));
                 }
             },
             #[cfg(feature = "aws-nitro")]
             VmmInner::Nitro(enclave) => {
-                let exit_code = enclave.run().unwrap_or_else(|e| {
-                    log::error!("Error running nitro enclave: {e}");
-                    -libc::EINVAL
-                });
+                let exit_code = enclave.run().map_err(|e| {
+                    StartError::Internal(format!("error running Nitro enclave: {e}").into())
+                })?;
                 unsafe { libc::_exit(exit_code) }
             }
         }
@@ -404,25 +521,59 @@ pub fn check_nested_virt() -> bool {
     }
 }
 
-fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
+fn configuration_error(e: crate::vmm::builder::StartMicrovmError) -> ConfigurationError {
+    use crate::vmm::builder::StartMicrovmError::*;
+    let argument = match e {
+        AttachDevice(error) => return error,
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows")
+        ))]
+        PciRequiresAcpi => "acpi",
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows")
+        ))]
+        PciSharedMemoryNotSupported => "devices",
+        NetDeviceNotConfigured => "devices",
+        InitrdLoad | KernelDoesNotFit(..) | MissingMemSizeConfig => "ram_mib",
+        ImageBz2Decoder(_)
+        | ImageBz2Invalid
+        | ImageGzDecoder(_)
+        | ImageGzInvalid
+        | ImageZstdDecoder(_)
+        | ImageZstdInvalid
+        | InvalidTee
+        | InvalidKernelBundle(_)
+        | KernelCmdline(_)
+        | KernelFormatUnsupported
+        | LoadCommandline(_)
+        | MissingKernelConfig
+        | PeGzDecoder(_)
+        | PeGzInvalid => "payload",
+        _ => return ConfigurationError::Internal(e.to_string().into()),
+    };
+    ConfigurationError::invalid_arg(argument, e.to_string())
+}
+
+fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> {
     use super::payload::PayloadKind;
 
     let vcpus_count = builder_cfg
         .vcpus
-        .ok_or_else(|| VmmError::MissingConfig("vcpus not set".into()))?;
+        .ok_or_else(|| ConfigurationError::invalid_arg("vcpus", "the vCPU count is not set"))?;
     let ram_mib = builder_cfg
         .ram_mib
-        .ok_or_else(|| VmmError::MissingConfig("ram_mib not set".into()))?;
+        .ok_or_else(|| ConfigurationError::invalid_arg("ram_mib", "the RAM size is not set"))?;
     let payload = builder_cfg
         .payload
-        .ok_or_else(|| VmmError::MissingConfig("payload not set".into()))?;
+        .ok_or_else(|| ConfigurationError::invalid_arg("payload", "no payload is set"))?;
 
     #[cfg(feature = "aws-nitro")]
     if let PayloadKind::Nitro(nitro_config) = payload.kind {
-        let enclave = nitro_config
-            .into_enclave(vcpus_count, ram_mib as usize)
-            .map_err(|e| VmmError::MissingConfig(e.to_string()))?;
+        let enclave = nitro_config.into_enclave(vcpus_count, ram_mib as usize)?;
         return Ok(Vmm {
+            connection: ControlConnection::new(),
             inner: VmmInner::Nitro(enclave),
             _lifetime: PhantomData,
         });
@@ -433,12 +584,16 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
         .as_ref()
         .is_some_and(|manager| manager.uses_pci());
     if pci_enabled && !builder_cfg.acpi {
-        return Err(VmmError::InvalidParam());
+        return Err(ConfigurationError::conflicting(
+            "devices",
+            "acpi",
+            "PCI devices require ACPI, enable it with VmmBuilder::acpi",
+        ));
     }
 
     let device_manager = builder_cfg
         .device_manager
-        .ok_or_else(|| VmmError::MissingConfig("no device manager set".into()))?;
+        .ok_or_else(|| ConfigurationError::invalid_arg("devices", "no devices are set"))?;
 
     let mut vm_resources = VmResources::default();
     vm_resources
@@ -449,8 +604,11 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
             cpu_template: None,
         })
         .map_err(|e| {
-            log::error!("vm config: {e:?}");
-            VmmError::InvalidParam()
+            let argument = match e {
+                VmConfigError::InvalidVcpuCount => "vcpus",
+                VmConfigError::InvalidMemorySize => "ram_mib",
+            };
+            ConfigurationError::invalid_arg(argument, e.to_string())
         })?;
 
     match payload.kind {
@@ -476,8 +634,7 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
             vm_resources.kernel_bundle = Some(bundle);
             if let Some(qboot_bundle) = qboot_bundle {
                 vm_resources.set_qboot_bundle(qboot_bundle).map_err(|e| {
-                    log::error!("qboot bundle: {e}");
-                    VmmError::InvalidParam()
+                    ConfigurationError::Internal(format!("libkrunfw qboot bundle: {e}").into())
                 })?;
             }
             #[cfg(feature = "tdx")]
@@ -491,8 +648,7 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
             }
             vm_resources.set_initrd_bundle(initrd_bundle);
             vm_resources.set_tee_config(tee_config_path).map_err(|e| {
-                log::error!("tee config: {e:?}");
-                VmmError::InvalidParam()
+                ConfigurationError::invalid_arg("payload", format!("TEE configuration: {e:?}"))
             })?;
         }
         #[cfg(feature = "aws-nitro")]
@@ -522,14 +678,17 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
 
     vm_resources.serial_consoles = builder_cfg.serial_consoles;
 
-    let mut event_manager =
-        EventManager::new().map_err(|e| VmmError::Internal(format!("{e:?}")))?;
+    let mut event_manager = EventManager::new().map_err(|e| {
+        ConfigurationError::Internal(format!("cannot create the event manager: {e:?}").into())
+    })?;
 
     let (sender, receiver) = unbounded();
 
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     let shutdown_efd = if builder_cfg.shutdown_support {
-        Some(EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(|_| VmmError::ResourceAlloc())?)
+        Some(EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the shutdown eventfd: {e}").into())
+        })?)
     } else {
         None
     };
@@ -548,7 +707,7 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
         sender.clone(),
         device_manager,
     )
-    .map_err(|e| VmmError::BootError(format!("{e:?}")))?;
+    .map_err(configuration_error)?;
 
     let needs_worker = {
         #[cfg(any(feature = "amd-sev", feature = "tdx"))]
@@ -570,13 +729,15 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
     };
 
     if needs_worker {
-        crate::vmm::worker::start_worker_thread(inner.clone(), receiver.clone())
-            .map_err(|e| VmmError::Internal(format!("worker thread: {e}")))?;
+        crate::vmm::worker::start_worker_thread(inner.clone(), receiver.clone()).map_err(|e| {
+            ConfigurationError::Internal(format!("cannot start the worker thread: {e}").into())
+        })?;
     } else {
         let _ = receiver;
     }
 
     Ok(Vmm {
+        connection: ControlConnection::new(),
         inner: VmmInner::Vmm {
             vmm: inner,
             event_manager,
@@ -589,4 +750,55 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
         },
         _lifetime: PhantomData,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux", not(feature = "tee")))]
+    #[test]
+    fn pci_without_acpi_reports_conflict() {
+        use crate::api::PciDeviceManager;
+
+        let result = VmmBuilder::new()
+            .vcpus(1)
+            .unwrap()
+            .ram_mib(1)
+            .unwrap()
+            .payload(Payload::load_firmware("unused", ""))
+            .devices(PciDeviceManager::new())
+            .build();
+
+        let Err(ConfigurationError::Conflicting(details)) = result else {
+            panic!("expected a PCI/ACPI configuration conflict");
+        };
+        assert!(
+            details
+                .to_string()
+                .starts_with("conflicting settings 'devices' and 'acpi': ")
+        );
+    }
+
+    #[test]
+    fn control_requests_fail_after_disconnect() {
+        let connection = ControlConnection::new();
+        let handle = VmmHandle {
+            connected: connection.0.clone(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            vm_ctl_tx: utils::pollable_channel::pollable_channel().unwrap().0,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            pause_supported: true,
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            shutdown_efd: None,
+        };
+        drop(connection);
+
+        assert!(matches!(handle.pause(), Err(VmControlError::Disconnected)));
+        assert!(matches!(handle.resume(), Err(VmControlError::Disconnected)));
+        assert!(matches!(
+            handle.shutdown(),
+            Err(VmControlError::Disconnected)
+        ));
+    }
 }

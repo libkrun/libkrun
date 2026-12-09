@@ -14,15 +14,15 @@ amd-sev = ["blk", "bitfield", "iocuddle", "tee", "kbs-types", "serde", "serde_js
 tdx = ["blk", "tee", "kbs-types", "serde", "serde_json", "dep:tdx", "devices/tdx", "arch/tdx", "cpuid/tdx"]
 net = ["devices/net"]
 blk = ["devices/blk"]
-gpu = ["devices/gpu", "krun_display"]
+gpu = ["devices/gpu", "dep:krun_display"]
 gpu-virglrenderer = ["gpu", "devices/gpu-virglrenderer"]
 gpu-gfxstream = ["gpu", "devices/gpu-gfxstream"]
-input = ["krun_input", "devices/input"]
+input = ["dep:krun_input", "devices/input"]
 virgl_resource_map2 = ["devices/virgl_resource_map2"]
 aws-nitro = ["devices/aws-nitro", "dep:aws-nitro", "aws-nitro/aws-nitro", "dep:nitro-enclaves"]
-vhost-user = ["devices/vhost-user", "krun_display"]
+vhost-user = ["devices/vhost-user", "dep:krun_display"]
 timesync = ["devices/timesync"]
-ffi = ["serde_json", "dep:ffier", "dep:ffier-builtins", "devices/ffi"]
+ffi = ["serde_json", "dep:ffier", "dep:ffier-builtins", "devices/ffi", "dep:krun_input", "dep:krun_display"]
 tsi-fault-injection = ["devices/tsi-fault-injection"]
 
 [dependencies]
@@ -45,8 +45,8 @@ serde_json = { version = "1.0.64", optional = true }
 thiserror = "2"
 vm-memory = { version = "0.18.0", default-features = false, features = ["backend-mmap"] }
 vmm-sys-util = "0.15"
-krun_display = { package = "krun-display", version = "0.1.0", path = "../display", optional = true, features = ["bindgen_clang_runtime"] }
-krun_input = { package = "krun-input", version = "0.1.0", path = "../input", optional = true, features = ["bindgen_clang_runtime"] }
+krun_display = { package = "krun-display", version = "0.1.0", path = "../display", optional = true }
+krun_input = { package = "krun-input", version = "0.1.0", path = "../input", optional = true }
 
 arch = { package = "krun-arch", version = "=0.1.0-2.0.0-dev", path = "../arch" }
 arch_gen = { package = "krun-arch-gen", version = "=0.1.0-2.0.0-dev", path = "../arch_gen" }
