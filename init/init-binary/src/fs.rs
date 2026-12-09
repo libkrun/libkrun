@@ -1,9 +1,9 @@
-use std::env;
 use std::fs::{self, File, Permissions};
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::fs::{self as unix_fs, PermissionsExt};
 
 use anyhow::{Context, bail};
+use krun_init_common::init_schema::RootDisk;
 use nix::errno::Errno;
 use nix::mount::{self, MsFlags};
 use nix::unistd;
@@ -147,25 +147,21 @@ pub fn try_mount(
     bail!("no supported filesystem found for {source}")
 }
 
-/// Handle KRUN_BLOCK_ROOT_DEVICE: mount the block device at /newroot,
-/// ask the virtiofs device to remove the temporary root, then pivot.
-pub fn mount_block_root_device() -> anyhow::Result<()> {
-    let Some(krun_root) = env::var_os("KRUN_BLOCK_ROOT_DEVICE") else {
+/// Mount the configured root disk at /newroot, ask the virtiofs device to
+/// remove the temporary root, then pivot.
+pub fn mount_block_root_device(root_disk: Option<&RootDisk>) -> anyhow::Result<()> {
+    let Some(root_disk) = root_disk else {
         return Ok(());
     };
-    let krun_root = krun_root.to_string_lossy().into_owned();
 
     fs::create_dir_all("/newroot").context("create /newroot")?;
 
-    let fstype = env::var("KRUN_BLOCK_ROOT_FSTYPE").ok();
-    let options = env::var("KRUN_BLOCK_ROOT_OPTIONS").ok();
-
     try_mount(
-        &krun_root,
+        &root_disk.device,
         "/newroot",
-        fstype.as_deref(),
+        root_disk.fstype.as_deref(),
         MsFlags::empty(),
-        options.as_deref(),
+        root_disk.options.as_deref(),
     )?;
 
     unistd::chdir("/newroot").context("chdir /newroot")?;

@@ -15,7 +15,7 @@ use crate::{FfiBorrow, FfiType};
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
 #[cfg(unix)]
 use krun_init_common::init_schema::ControlServerConfig;
-use krun_init_common::init_schema::{ConfigSchema, Mount, Rlimit};
+use krun_init_common::init_schema::{ConfigSchema, Mount, Rlimit, RootDisk};
 
 #[cfg(feature = "krun")]
 pub type VmmError = krun::VmmError;
@@ -355,26 +355,11 @@ impl Builder {
         fstype: Option<&str>,
         options: Option<&str>,
     ) -> Self {
-        self.inner
-            .process
-            .env
-            .retain(|e| !e.starts_with("KRUN_BLOCK_ROOT_"));
-        self.inner
-            .process
-            .env
-            .push(format!("KRUN_BLOCK_ROOT_DEVICE={device}"));
-        if let Some(fs) = fstype {
-            self.inner
-                .process
-                .env
-                .push(format!("KRUN_BLOCK_ROOT_FSTYPE={fs}"));
-        }
-        if let Some(opts) = options {
-            self.inner
-                .process
-                .env
-                .push(format!("KRUN_BLOCK_ROOT_OPTIONS={opts}"));
-        }
+        self.inner.root_disk = Some(RootDisk {
+            device: device.to_string(),
+            fstype: fstype.map(str::to_string),
+            options: options.map(str::to_string),
+        });
         self
     }
 
@@ -507,6 +492,20 @@ mod tests {
         assert_eq!(cfg.files[0].path, INIT_PATH);
         assert!(!cfg.files[0].data.is_empty());
         assert_eq!(cfg.files[1].path, "/.krun_config.json");
+    }
+
+    #[test]
+    fn root_disk_is_serialized() {
+        let cfg = Config::builder()
+            .env_var("FOO=bar")
+            .set_root_disk_remount("/dev/vda", Some("ext4"), None)
+            .build();
+        let json = parse_config_json(&cfg);
+        assert_eq!(
+            json["root_disk"],
+            serde_json::json!({"device": "/dev/vda", "fstype": "ext4", "options": null})
+        );
+        assert_eq!(json["process"]["env"], serde_json::json!(["FOO=bar"]));
     }
 
     #[test]
