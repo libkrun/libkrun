@@ -18,7 +18,6 @@ const KENV_VARS: &[&str] = &[
     "KRUN_CONFIG",
     "KRUN_HOME",
     "KRUN_INIT",
-    "KRUN_INIT_PID1",
     "KRUN_TERM",
     "KRUN_WORKDIR",
 ];

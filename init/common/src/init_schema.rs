@@ -69,6 +69,8 @@ pub struct ConfigSchema {
     /// network.
     pub dhcp_renew: bool,
     pub control_server: Option<ControlServerConfig>,
+    /// Replace init with the workload instead of supervising it.
+    pub workload_as_pid1: bool,
 }
 
 #[cfg(test)]

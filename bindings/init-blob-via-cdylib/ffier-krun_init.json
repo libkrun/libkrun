@@ -610,6 +610,26 @@
           "ffi_name": "krun_init_builder_dhcp_renew"
         },
         {
+          "name": "workload_as_pid1",
+          "doc": [
+            " Exec the workload as PID 1, replacing the guest init, instead of",
+            " running it as a supervised child."
+          ],
+          "receiver": "value",
+          "params": [
+            {
+              "name": "enable",
+              "param_kind": "regular",
+              "type": "bool"
+            }
+          ],
+          "ret": {
+            "return_kind": "value",
+            "type": "Self"
+          },
+          "ffi_name": "krun_init_builder_workload_as_pid1"
+        },
+        {
           "name": "control_socket",
           "doc": [
             " Run a control server in the guest and expose it to the host as the",

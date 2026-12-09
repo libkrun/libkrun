@@ -1,4 +1,3 @@
-use std::env;
 use std::ffi::CString;
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -80,19 +79,13 @@ pub fn set_exit_code(code: i32) {
 #[cfg(not(target_os = "linux"))]
 pub fn set_exit_code(_code: i32) {}
 
-// Match the C init which checked *env_init_pid1 == '1' (first-byte prefix),
-// accepting "1", "10", "1\n", etc.  Exact equality with "1" would reject
-// values that arrive with a trailing newline.
-pub fn workload_is_pid1() -> bool {
-    env::var("KRUN_INIT_PID1").is_ok_and(|v| v.starts_with('1'))
-}
-
 pub fn run_workload(
     argv: &[String],
     rlimits: &[ResourceLimit],
+    as_pid1: bool,
     #[cfg(target_os = "linux")] control_server: Option<crate::server::Server>,
 ) -> ! {
-    if workload_is_pid1() {
+    if as_pid1 {
         exec_workload(argv, rlimits);
     }
 
