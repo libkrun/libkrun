@@ -226,4 +226,10 @@ if [ -n "${LIBKRUN_LIB_PATH}" ]; then
 	fi
 fi
 
+# macOS has no user namespaces, so tests that require uid mapping skip
+# themselves through this flag.
+if [ "$OS" = "Darwin" ]; then
+	export KRUN_NO_UNSHARE=1
+fi
+
 exec target/debug/runner "$@"
