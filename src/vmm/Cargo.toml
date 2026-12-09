@@ -50,7 +50,7 @@ bitflags = { version = "2.10.0", optional = true }
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 bzip2 = "0.5"
 cpuid = { package = "krun-cpuid", version = "=0.1.0-1.19.8", path = "../cpuid" }
-zstd = "0.13"
+zstd = "0.14"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tdx = { version = "0.1.0", optional = true }
