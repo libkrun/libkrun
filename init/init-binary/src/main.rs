@@ -179,7 +179,7 @@ fn main() -> anyhow::Result<()> {
 
     #[cfg(target_os = "linux")]
     let control_server = cfg.control_server.and_then(|control| {
-        if exec::workload_is_pid1() {
+        if cfg.workload_as_pid1 {
             eprintln!("control server: not available when the workload runs as PID 1");
             return None;
         }
@@ -191,6 +191,7 @@ fn main() -> anyhow::Result<()> {
     exec::run_workload(
         &argv,
         &rlimits,
+        cfg.workload_as_pid1,
         #[cfg(target_os = "linux")]
         control_server,
     );

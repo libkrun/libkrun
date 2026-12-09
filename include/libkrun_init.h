@@ -224,6 +224,12 @@ typedef void (*krun_init_builder_dhcp_fn)(KrunInitBuilder* handle, bool enable);
  */
 void krun_init_builder_dhcp_renew(KrunInitBuilder* handle, bool enable);
 typedef void (*krun_init_builder_dhcp_renew_fn)(KrunInitBuilder* handle, bool enable);
+/**
+ * Exec the workload as PID 1, replacing the guest init, instead of
+ * running it as a supervised child.
+ */
+void krun_init_builder_workload_as_pid1(KrunInitBuilder* handle, bool enable);
+typedef void (*krun_init_builder_workload_as_pid1_fn)(KrunInitBuilder* handle, bool enable);
 #if (defined(__unix__) || defined(__APPLE__))
 /**
  * Run a control server in the guest and expose it to the host as the

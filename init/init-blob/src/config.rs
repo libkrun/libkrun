@@ -332,6 +332,13 @@ impl Builder {
         self
     }
 
+    /// Exec the workload as PID 1, replacing the guest init, instead of
+    /// running it as a supervised child.
+    pub fn workload_as_pid1(mut self, enable: bool) -> Self {
+        self.inner.workload_as_pid1 = enable;
+        self
+    }
+
     /// Run a control server in the guest and expose it to the host as the
     /// Unix socket `path`.
     ///
@@ -513,6 +520,14 @@ mod tests {
             serde_json::json!({"device": "/dev/vda", "fstype": "ext4", "options": null})
         );
         assert_eq!(json["process"]["env"], serde_json::json!(["FOO=bar"]));
+    }
+
+    #[test]
+    fn workload_as_pid1_is_serialized() {
+        let json = parse_config_json(&Config::builder().workload_as_pid1(true).build());
+        assert_eq!(json["workload_as_pid1"], serde_json::json!(true));
+        let json = parse_config_json(&Config::builder().workload_as_pid1(false).build());
+        assert_eq!(json["workload_as_pid1"], serde_json::json!(false));
     }
 
     #[test]

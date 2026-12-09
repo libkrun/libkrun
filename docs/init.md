@@ -22,7 +22,7 @@ At startup, `init-binary`:
 5. Sets up guest networking (DHCP or TSI dummy interface).
 6. Applies environment variables, hostname, resource limits (`rlimit`), and changes working directory.
 7. Rewires stdio to configured virtio-console ports (`krun-stdin`, `krun-stdout`, `krun-stderr`).
-8. Spawns and supervises the workload (capturing its exit code to notify the VMM via virtiofs ioctl and shutting down the VM), or directly execs as PID 1 if `KRUN_INIT_PID1=1`.
+8. Spawns and supervises the workload (capturing its exit code to notify the VMM via virtiofs ioctl and shutting down the VM), or directly execs as PID 1 if `Builder::workload_as_pid1` is set.
 
 ### 2. `init/init-blob` (Host Configuration & Embedding)
 
@@ -43,7 +43,7 @@ vsock)` with the VM's `VsockDevice`. The call maps the configured host Unix
 socket to the guest init's vsock port. `Config::apply` returns an error when a
 control socket was configured without a vsock device. Keep the `Config` alive
 for the VM's lifetime, as with other overlay files. The channel is unavailable
-when `KRUN_INIT_PID1=1`, because that mode replaces init with the workload.
+when `Builder::workload_as_pid1` is set, because that mode replaces init with the workload.
 Windows builds do not expose the control channel API.
 
 On the host, `Controller::open(path, timeout_ms)` waits for guest init to answer
