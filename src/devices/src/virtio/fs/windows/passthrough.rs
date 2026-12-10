@@ -516,6 +516,16 @@ fn get_lx_info_by_name(path: &Path) -> io::Result<Option<FILE_STAT_LX_INFORMATIO
     query_information_by_name(path, FileStatLxInformation)
 }
 
+/// As `get_file_info_by_handle`, with the WSL metadata extended attributes, which the
+/// handle needs FILE_READ_EA for.
+fn get_lx_info_by_handle(handle: HANDLE) -> io::Result<FILE_STAT_LX_INFORMATION> {
+    let mut lx: FILE_STAT_LX_INFORMATION = unsafe { mem::zeroed() };
+    match query_information(handle, &mut lx, FileStatLxInformation) {
+        status if status >= 0 => Ok(lx),
+        status => Err(nt_status_to_io_error(status)),
+    }
+}
+
 /// `path`'s attributes and the ownership and mode its WSL metadata extended attributes hold,
 /// queried by name. `None` when the file system cannot answer by name.
 fn query_by_name(path: &Path) -> io::Result<Option<(FileInfo, Option<OverrideStat>)>> {
@@ -815,16 +825,6 @@ fn lx_metadata(lx: &FILE_STAT_LX_INFORMATION) -> Option<OverrideStat> {
     })
 }
 
-/// The ownership and mode stored for the entry at `path` in its WSL metadata extended
-/// attributes.
-fn read_metadata(path: &Path) -> OverrideStat {
-    get_lx_info_by_name(path)
-        .ok()
-        .flatten()
-        .and_then(|lx| lx_metadata(&lx))
-        .unwrap_or((None, None, None))
-}
-
 /// The extended attributes holding the parts of `stat` that are set.
 fn lx_metadata_values((uid, gid, mode): OverrideStat) -> Vec<(&'static [u8], Vec<u8>)> {
     [
@@ -1049,11 +1049,6 @@ fn open_for_ea(path: &Path, desired_access: u32) -> io::Result<HandleGuard> {
 /// Set the extended attributes `eas` of the entry at `path`.
 fn write_eas(path: &Path, eas: &[(&[u8], &[u8])]) -> io::Result<()> {
     set_eas(open_for_ea(path, FILE_WRITE_EA)?.as_raw(), eas)
-}
-
-/// Delete `security.capability` from the entry at `path`.
-fn drop_capability(path: &Path) -> io::Result<()> {
-    write_eas(path, &[(KRUN_CAP_EA, &[] as &[u8])])
 }
 
 /// The xattrs packed in a `$KRUNXATTR` value, in the order they were written.
@@ -1629,6 +1624,48 @@ impl PassthroughFs {
         }
     }
 
+    /// Open the entry of `data` for extended attribute access, not the entry a symlink
+    /// there names: a symlink's xattrs are its own.
+    ///
+    /// Not by its path alone: once a rename replaced the file, or an unlink took its name,
+    /// while the guest holds it open, the path leads to another file or to none.
+    fn open_inode_for_ea(&self, data: &InodeData, desired_access: u32) -> io::Result<HandleGuard> {
+        let flags = OpenFlags {
+            desired_access,
+            create_disposition: FILE_OPEN,
+            create_options: FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+        };
+        self.open_inode(data, &flags).map(HandleGuard)
+    }
+
+    /// Set the extended attributes `eas` of the entry of `data`.
+    fn write_inode_eas(&self, data: &InodeData, eas: &[(&[u8], &[u8])]) -> io::Result<()> {
+        set_eas(self.open_inode_for_ea(data, FILE_WRITE_EA)?.as_raw(), eas)
+    }
+
+    /// Delete `security.capability` from the entry of `data`.
+    fn drop_capability(&self, data: &InodeData) -> io::Result<()> {
+        self.write_inode_eas(data, &[(KRUN_CAP_EA, &[] as &[u8])])
+    }
+
+    /// The ownership and mode stored for the entry of `data` in its WSL metadata extended
+    /// attributes. Queried by name, which costs a fraction of an open, when that name still
+    /// leads to the entry.
+    fn read_metadata(&self, data: &InodeData) -> OverrideStat {
+        let lx = match get_lx_info_by_name(&data.get_path()) {
+            Ok(Some(lx)) if lx.FileId as u64 == data.file_index => Some(lx),
+            // The file system cannot answer by name.
+            Ok(None) => None,
+            // The name leads to another file, or to none.
+            _ => self
+                .open_inode_for_ea(data, FILE_READ_ATTRIBUTES | FILE_READ_EA)
+                .and_then(|h| get_lx_info_by_handle(h.as_raw()))
+                .ok(),
+        };
+        lx.and_then(|lx| lx_metadata(&lx))
+            .unwrap_or((None, None, None))
+    }
+
     fn inode_path(&self, inode: Inode) -> io::Result<Arc<PathBuf>> {
         Ok(self.inode_data(inode)?.get_path())
     }
@@ -1667,9 +1704,7 @@ impl PassthroughFs {
         let override_stat = match self.cfg.semantics {
             PermissionSemantics::LinuxComplete => Some(match stored {
                 Stored::Known(stat) => stat,
-                Stored::Unknown => {
-                    data.override_stat(info.ChangeTime, || read_metadata(&data.get_path()))
-                }
+                Stored::Unknown => data.override_stat(info.ChangeTime, || self.read_metadata(data)),
             }),
             PermissionSemantics::LinuxSimplified
             | PermissionSemantics::LinuxSimplifiedFixedOwner => None,
@@ -1693,9 +1728,8 @@ impl PassthroughFs {
             return;
         }
 
-        let path = data.get_path();
         let mut values = vec![(KRUN_CAP_EA, Vec::new())];
-        if let (_, _, Some(mode)) = read_metadata(&path) {
+        if let (_, _, Some(mode)) = self.read_metadata(data) {
             let new_mode = clear_suid_sgid(mode);
             if new_mode != mode {
                 values.push((b"$LXMOD".as_slice(), new_mode.to_le_bytes().to_vec()));
@@ -1703,7 +1737,7 @@ impl PassthroughFs {
         }
         // A volume without extended attributes stores no privileges to drop; treating the
         // failure as success keeps every later write from retrying it.
-        if let Err(e) = write_eas(&path, &ea_pairs(&values))
+        if let Err(e) = self.write_inode_eas(data, &ea_pairs(&values))
             && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
         {
             error!("drop privileges for inode {}: {e}", data.inode);
@@ -2552,7 +2586,6 @@ impl FileSystem for PassthroughFs {
         valid: SetattrValid,
     ) -> io::Result<(stat64, Duration)> {
         let data = self.inode_data(inode)?;
-        let path = data.get_path();
 
         let mut mode_writable: Option<bool> = None;
         let mut known_override: Option<OverrideStat> = None;
@@ -2580,7 +2613,8 @@ impl FileSystem for PassthroughFs {
                     || needs_suid_clear
                 {
                     // Single read to inspect current state
-                    let (mut current_uid, mut current_gid, mut current_mode) = read_metadata(&path);
+                    let (mut current_uid, mut current_gid, mut current_mode) =
+                        self.read_metadata(&data);
 
                     let mut override_changed = false;
 
@@ -2618,10 +2652,11 @@ impl FileSystem for PassthroughFs {
                         if needs_suid_clear {
                             values.push((KRUN_CAP_EA, Vec::new()));
                         }
-                        write_eas(&path, &ea_pairs(&values)).map_err(win_err_to_linux)?;
+                        self.write_inode_eas(&data, &ea_pairs(&values))
+                            .map_err(win_err_to_linux)?;
                         data.privs_dropped.store(false, Ordering::Relaxed);
                     } else if needs_suid_clear
-                        && let Err(e) = drop_capability(&path)
+                        && let Err(e) = self.drop_capability(&data)
                         && e.raw_os_error() != Some(ERROR_EAS_NOT_SUPPORTED as i32)
                     {
                         return Err(win_err_to_linux(e));
@@ -3328,9 +3363,10 @@ impl FileSystem for PassthroughFs {
         }
 
         let data = self.inode_data(inode)?;
-        let path = data.get_path();
         let _guard = data.xattr_lock.lock().unwrap();
-        let h = open_for_ea(&path, FILE_READ_EA | FILE_WRITE_EA).map_err(win_err_to_linux)?;
+        let h = self
+            .open_inode_for_ea(&data, FILE_READ_EA | FILE_WRITE_EA)
+            .map_err(win_err_to_linux)?;
         let mut xattrs =
             parse_xattrs(&query_ea(h.as_raw(), KRUN_XATTR_EA).map_err(win_err_to_linux)?);
 
@@ -3368,8 +3404,9 @@ impl FileSystem for PassthroughFs {
         let name = name.to_bytes();
         check_xattr_name(name)?;
         let data = self.inode_data(inode)?;
-        let path = data.get_path();
-        let h = open_for_ea(&path, FILE_READ_EA).map_err(win_err_to_linux)?;
+        let h = self
+            .open_inode_for_ea(&data, FILE_READ_EA)
+            .map_err(win_err_to_linux)?;
 
         let value = if is_reserved_xattr(name) {
             let cap = query_ea(h.as_raw(), KRUN_CAP_EA).map_err(win_err_to_linux)?;
@@ -3401,8 +3438,9 @@ impl FileSystem for PassthroughFs {
         }
 
         let data = self.inode_data(inode)?;
-        let path = data.get_path();
-        let h = open_for_ea(&path, FILE_READ_EA).map_err(win_err_to_linux)?;
+        let h = self
+            .open_inode_for_ea(&data, FILE_READ_EA)
+            .map_err(win_err_to_linux)?;
         let eas = query_eas(h.as_raw(), &[KRUN_XATTR_EA, KRUN_CAP_EA]).map_err(win_err_to_linux)?;
         let find = |name: &[u8]| {
             eas.iter()
@@ -3443,9 +3481,10 @@ impl FileSystem for PassthroughFs {
         }
 
         let data = self.inode_data(inode)?;
-        let path = data.get_path();
         let _guard = data.xattr_lock.lock().unwrap();
-        let h = open_for_ea(&path, FILE_READ_EA | FILE_WRITE_EA).map_err(win_err_to_linux)?;
+        let h = self
+            .open_inode_for_ea(&data, FILE_READ_EA | FILE_WRITE_EA)
+            .map_err(win_err_to_linux)?;
         let mut xattrs =
             parse_xattrs(&query_ea(h.as_raw(), KRUN_XATTR_EA).map_err(win_err_to_linux)?);
         let before = xattrs.len();
@@ -4867,9 +4906,10 @@ mod tests {
     #[test]
     fn dropping_the_capability_of_an_entry_without_eas_succeeds() {
         let share = Share::new("cap-no-eas");
-        let path = share.root.join("sub").join("inside.txt");
+        let fs = share.served();
+        let file = inside(&fs);
 
-        drop_capability(&path).unwrap();
+        fs.drop_capability(&fs.inode_data(file).unwrap()).unwrap();
     }
 
     #[test]
