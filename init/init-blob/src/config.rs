@@ -291,6 +291,12 @@ impl Builder {
         self
     }
 
+    /// Set the guest hostname. Defaults to `localhost`.
+    pub fn hostname(mut self, hostname: &str) -> Self {
+        self.inner.hostname = Some(hostname.to_string());
+        self
+    }
+
     /// Add a mount specification.
     pub fn mount(mut self, destination: &str, fs_type: &str, source: &str) -> Self {
         self.inner.mounts.push(Mount {
@@ -469,10 +475,11 @@ mod tests {
 
     #[test]
     fn from_oci_json() {
-        let json = r#"{"process":{"args":["/bin/sh"],"cwd":"/"}}"#;
+        let json = r#"{"process":{"args":["/bin/sh"],"cwd":"/"},"hostname":"box"}"#;
         let cfg = Builder::from_oci_json(json).unwrap().build();
         let parsed = parse_config_json(&cfg);
         assert_eq!(parsed["process"]["args"], serde_json::json!(["/bin/sh"]));
+        assert_eq!(parsed["hostname"], "box");
     }
 
     #[test]

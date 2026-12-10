@@ -15,7 +15,6 @@ const ISO_MOUNT: &str = "/mnt";
 pub const ISO_CONFIG_PATH: &str = "/mnt/krun_config.json";
 
 const KENV_VARS: &[&str] = &[
-    "HOSTNAME",
     "KRUN_CONFIG",
     "KRUN_HOME",
     "KRUN_INIT",

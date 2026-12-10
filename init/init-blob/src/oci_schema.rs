@@ -45,6 +45,7 @@ pub(crate) struct OciMount {
 #[serde(default)]
 pub(crate) struct OciSchema {
     pub process: OciProcess,
+    pub hostname: Option<String>,
     pub mounts: Vec<OciMount>,
 }
 
@@ -56,6 +57,7 @@ impl From<OciSchema> for ConfigSchema {
                 env: oci.process.env,
                 cwd: oci.process.cwd,
             },
+            hostname: oci.hostname,
             mounts: oci
                 .mounts
                 .into_iter()
