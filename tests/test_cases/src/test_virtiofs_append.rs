@@ -1,7 +1,7 @@
 #![cfg(any(feature = "host", target_os = "linux"))]
 
-//! A shared mapping of an `O_APPEND` file must be written back at its offset,
-//! and appends must not overwrite data the host appended in the meantime.
+//! A shared mapping of an `O_APPEND` file and a write with `RWF_NOAPPEND` must
+//! honor their offsets. Appends must land after data the host already appended.
 
 use macros::{guest, host};
 
@@ -12,6 +12,7 @@ const TAG: &str = "shared";
 
 const MAPPED_LEN: usize = 65536;
 const MAPPED_DATA: &[u8] = b"mapped";
+const POSITIONED_FILE: &str = "positioned";
 
 #[host]
 mod host {
@@ -117,6 +118,14 @@ mod host {
                     String::from_utf8_lossy(&log)
                 ));
             }
+
+            let positioned = fs::read(shared.join(POSITIONED_FILE)).unwrap();
+            if positioned != b"XB" {
+                return TestOutcome::Fail(format!(
+                    "RWF_NOAPPEND wrote at the wrong offset, got {:?}",
+                    String::from_utf8_lossy(&positioned)
+                ));
+            }
             TestOutcome::Pass
         }
     }
@@ -216,11 +225,29 @@ mod guest {
         control.write_all(&[1]).unwrap();
     }
 
+    fn write_at_offset_on_append_file() {
+        let mut f = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(format!("/mnt/shared/{POSITIONED_FILE}"))
+            .unwrap();
+        f.write_all(b"AB").unwrap();
+
+        let data = b"X";
+        let iov = libc::iovec {
+            iov_base: data.as_ptr().cast_mut().cast(),
+            iov_len: data.len(),
+        };
+        let written = unsafe { libc::pwritev2(f.as_raw_fd(), &iov, 1, 0, libc::RWF_NOAPPEND) };
+        assert_eq!(written, 1, "pwritev2: {}", io::Error::last_os_error());
+    }
+
     impl Test for TestVirtiofsAppend {
         fn in_guest(self: Box<Self>) {
             mount_share();
             write_through_shared_mapping();
             append_around_host_append();
+            write_at_offset_on_append_file();
             println!("OK");
         }
     }
