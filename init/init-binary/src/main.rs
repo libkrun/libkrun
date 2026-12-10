@@ -61,9 +61,6 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "freebsd")]
     freebsd::open_console();
 
-    #[cfg(target_os = "freebsd")]
-    freebsd::populate_env_from_kenv();
-
     #[cfg(any(feature = "amd-sev", feature = "tdx"))]
     fs::mount_tee_block_device()?;
 
@@ -76,8 +73,6 @@ fn main() -> anyhow::Result<()> {
     // initial (virtiofs) root and is inaccessible after pivot_root.
     #[cfg(target_os = "linux")]
     let cfg = config::load()?;
-    #[cfg(target_os = "linux")]
-    config::apply_env(&cfg.process.env);
     #[cfg(target_os = "linux")]
     let tmpfs = config::tmpfs_destination(&cfg.mounts, fs::is_mount_point);
 
@@ -110,12 +105,10 @@ fn main() -> anyhow::Result<()> {
     }
 
     #[cfg(target_os = "freebsd")]
-    let iso_mounted = std::env::var("KRUN_CONFIG").is_err() && freebsd::mount_config_iso();
+    let iso_mounted = freebsd::mount_config_iso();
 
     #[cfg(not(target_os = "linux"))]
     let cfg = config::load()?;
-    #[cfg(not(target_os = "linux"))]
-    config::apply_env(&cfg.process.env);
 
     #[cfg(target_os = "freebsd")]
     if iso_mounted {
@@ -127,7 +120,6 @@ fn main() -> anyhow::Result<()> {
         fs::mount_tmpfs(path)?;
     }
 
-    env::apply_env();
     env::apply_hostname(cfg.hostname.as_deref());
     let rlimits = match env::resolve_rlimits(&cfg.rlimits) {
         Ok(rlimits) => rlimits,
@@ -137,42 +129,17 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    if let Some(workdir) = std::env::var("KRUN_WORKDIR").ok().or(cfg.process.cwd)
+    if let Some(workdir) = cfg.process.cwd
         && let Err(e) = nix::unistd::chdir(workdir.as_str())
     {
         eprintln!("chdir to {workdir} failed: {e}");
         std::process::exit(125);
     }
 
-    // The kernel places everything after `--` in the cmdline as this
-    // process's argv[1..].  The C init built exec_argv by replacing argv[0]
-    // with KRUN_INIT (or /bin/sh) and keeping argv[1..] in every branch.
-    let proc_args: Vec<String> = std::env::args().collect();
-
-    let argv: Vec<String> = if let Ok(init) = std::env::var("KRUN_INIT") {
-        // KRUN_INIT holds the binary; kernel cmdline args are the arguments.
-        let mut v = vec![init];
-        v.extend_from_slice(proc_args.get(1..).unwrap_or_default());
-        v
-    } else if !cfg.process.args.is_empty() {
-        cfg.process.args
-    } else if proc_args.len() > 1 {
-        // No KRUN_INIT and no config: treat proc_args[1..] as the command.
-        //
-        // Intentional divergence from the C init: the C init substituted
-        // argv[0] with "/bin/sh" and forwarded the remaining args as shell
-        // arguments ("/bin/sh arg1 arg2 ...").  That made sense when krun
-        // callers relied on the shell to interpret cmdline tokens, but it
-        // means proc_args[1] is treated as a script path rather than a binary.
-        //
-        // The Rust init treats proc_args[1] as the executable directly.  The
-        // typical krun caller that omits both KRUN_INIT and a config file
-        // intends the cmdline argument to be the command, not a shell script,
-        // so this behaviour is more useful and less surprising.
-        proc_args.into_iter().skip(1).collect()
-    } else {
-        vec!["/bin/sh".to_string()]
-    };
+    if cfg.process.args.is_empty() {
+        eprintln!("no workload command in the init configuration");
+        std::process::exit(125);
+    }
 
     #[cfg(feature = "timesync")]
     timesync::run();
@@ -189,7 +156,8 @@ fn main() -> anyhow::Result<()> {
     });
 
     exec::run_workload(
-        &argv,
+        &cfg.process.args,
+        &config::workload_env(&cfg.process.env),
         &rlimits,
         cfg.workload_as_pid1,
         #[cfg(target_os = "linux")]

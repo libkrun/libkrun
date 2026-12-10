@@ -1,4 +1,3 @@
-use std::env;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use std::mem;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -178,15 +177,6 @@ pub fn enable_dummy_interface() {
 
 pub fn apply_hostname(hostname: Option<&str>) {
     let _ = nix::unistd::sethostname(hostname.unwrap_or("localhost"));
-}
-
-pub fn apply_env() {
-    if let Ok(home) = env::var("KRUN_HOME") {
-        unsafe { env::set_var("HOME", home) };
-    }
-    if let Ok(term) = env::var("KRUN_TERM") {
-        unsafe { env::set_var("TERM", term) };
-    }
 }
 
 /// Resolve the configured rlimits for this OS, failing on unknown resources.

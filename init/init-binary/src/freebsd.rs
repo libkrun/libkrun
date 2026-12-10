@@ -9,48 +9,9 @@ unsafe extern "C" {
     fn revoke(path: *const libc::c_char) -> libc::c_int;
 }
 
-const KENV_MVALLEN: usize = 128;
 const ISO_DEV: &str = "/dev/iso9660/KRUN_CONFIG";
 const ISO_MOUNT: &str = "/mnt";
 pub const ISO_CONFIG_PATH: &str = "/mnt/krun_config.json";
-
-const KENV_VARS: &[&str] = &[
-    "KRUN_CONFIG",
-    "KRUN_HOME",
-    "KRUN_INIT",
-    "KRUN_TERM",
-    "KRUN_WORKDIR",
-];
-
-fn kenv_get(name: &str) -> Option<String> {
-    let c_name = CString::new(name).ok()?;
-    let mut buf = vec![0u8; KENV_MVALLEN + 1];
-    let ret = unsafe {
-        libc::kenv(
-            libc::KENV_GET,
-            c_name.as_ptr(),
-            buf.as_mut_ptr() as *mut libc::c_char,
-            (KENV_MVALLEN + 1) as i32,
-        )
-    };
-    if ret < 0 {
-        return None;
-    }
-    let s = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
-    Some(s.to_string_lossy().into_owned())
-}
-
-/// Populate the process environment from the FreeBSD kernel environment.
-///
-/// On FreeBSD, init runs before the process environment is set up, so
-/// variables like KRUN_INIT must be read from kenv(2) rather than getenv(3).
-pub fn populate_env_from_kenv() {
-    for &var in KENV_VARS {
-        if let Some(val) = kenv_get(var) {
-            unsafe { std::env::set_var(var, val) };
-        }
-    }
-}
 
 /// Open /dev/console and make it the controlling terminal.
 ///

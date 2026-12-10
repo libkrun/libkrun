@@ -20,9 +20,9 @@ At startup, `init-binary`:
 3. If root disk remount is requested (`Builder::set_root_disk_remount` or TEE block storage), mounts the block device and pivots root.
 4. Reads the configuration file (`/.krun_config.json`) exposed by the virtio-fs overlay.
 5. Sets up guest networking (DHCP or TSI dummy interface).
-6. Applies environment variables, hostname, resource limits (`rlimit`), and changes working directory.
+6. Applies the hostname and changes working directory.
 7. Rewires stdio to configured virtio-console ports (`krun-stdin`, `krun-stdout`, `krun-stderr`).
-8. Spawns and supervises the workload (capturing its exit code to notify the VMM via virtiofs ioctl and shutting down the VM), or directly execs as PID 1 if `Builder::workload_as_pid1` is set.
+8. Spawns and supervises the workload (capturing its exit code to notify the VMM via virtiofs ioctl and shutting down the VM), or directly execs as PID 1 if `Builder::workload_as_pid1` is set. The workload runs the configured argv, which is required, with the configured resource limits (`rlimit`) and exactly the configured environment plus defaults for `PATH`, `TERM` and `HOME`. Environment entries without `=` are dropped, and a later entry replaces an earlier one with the same name. A program name without `/` is searched in the workload's `PATH` only. Control-channel processes get the same resource limits.
 
 ### 2. `init/init-blob` (Host Configuration & Embedding)
 
