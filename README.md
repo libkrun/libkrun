@@ -26,6 +26,7 @@ It integrates a VMM (Virtual Machine Monitor, the userspace side of an Hyperviso
 * [crun](https://github.com/containers/crun/blob/main/krun.1.md): Adding virtualization-based isolation to container and confidential workloads (used by Podman via `--runtime=krun` or OCI annotations).
 * [krunkit](https://github.com/containers/krunkit): Running GPU-enabled (via [venus](https://docs.mesa3d.org/drivers/venus.html)) lightweight VMs on macOS.
 * [muvm](https://github.com/AsahiLinux/muvm): Launching a microVM with GPU acceleration (via [native context](https://www.youtube.com/watch?v=9sFP_yddLLQ)) for running games that require 4k pages.
+* [virtx](https://github.com/brekkylab/virtx): Running isolated microVM sandboxes for AI agents on Linux, macOS and Windows.
 
 For details on common workload models and boot strategies, see [Common Workload Models & Use Cases](docs/workloads.md).
 
