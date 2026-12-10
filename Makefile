@@ -199,7 +199,7 @@ endif
 
 ifeq ($(BUILD_BSD_INIT),1)
 INIT_BINARY_BSD = init/init-binary/init-freebsd
-$(INIT_BINARY_BSD): $(shell find init/init-binary/src -name '*.rs') init/init-binary/Cargo.toml $(SYSROOT_BSD_TARGET)
+$(INIT_BINARY_BSD): $(shell find init/init-binary/src init/common/src -name '*.rs') init/init-binary/Cargo.toml init/common/Cargo.toml $(SYSROOT_BSD_TARGET)
 	RUSTFLAGS="$(CARGO_BSD_RUSTFLAGS)" \
 	cargo $(CARGO_BSD_TOOLCHAIN) build --release \
 		$(CARGO_BSD_EXTRA_FLAGS) \

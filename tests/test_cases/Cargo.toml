@@ -3,7 +3,7 @@ name = "test_cases"
 edition = "2024"
 
 [features]
-host = ["libloading", "serde", "serde_json"]
+host = ["krun-init-common", "libloading", "serde", "serde_json"]
 static-linking = [
     "host",
     "krun",
@@ -34,6 +34,7 @@ krun = { path = "../../src/libkrun", package = "libkrun", optional = true }
 krun-cdylib = { path = "../../bindings/libkrun-via-libc", package = "libkrun-via-libc", optional = true }
 krun-init-blob = { path = "../../init/init-blob", package = "krun-init-blob", optional = true }
 krun-init-cdylib = { path = "../../bindings/init-blob-via-cdylib", package = "krun-init-blob-via-cdylib", optional = true }
+krun-init-common = { path = "../../init/common", default-features = false, optional = true }
 libloading = { version = "0.8", optional = true }
 macros = { path = "../macros" }
 anyhow = "1.0.95"

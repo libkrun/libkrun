@@ -8,14 +8,14 @@
 
 use std::borrow::Cow;
 
-#[cfg(unix)]
-use crate::init_schema::ControlServerConfig;
-use crate::init_schema::{ConfigSchema, Mount};
 use crate::oci_schema::OciSchema;
 #[cfg(feature = "ffi")]
 use crate::{FfiBorrow, FfiType};
 #[cfg(unix)]
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
+#[cfg(unix)]
+use krun_init_common::init_schema::ControlServerConfig;
+use krun_init_common::init_schema::{ConfigSchema, Mount};
 
 #[cfg(feature = "krun")]
 pub type VmmError = krun::VmmError;
@@ -316,7 +316,7 @@ impl Builder {
 
     /// Enable DHCP client in the guest.
     pub fn dhcp(mut self, enable: bool) -> Self {
-        self.inner.dhcp = enable.then_some(true);
+        self.inner.dhcp = enable;
         self
     }
 
@@ -324,7 +324,7 @@ impl Builder {
     /// configuring the interface once. Intended for guests on a physical
     /// network; requires the DHCP client to be enabled.
     pub fn dhcp_renew(mut self, enable: bool) -> Self {
-        self.inner.dhcp_renew = enable.then_some(true);
+        self.inner.dhcp_renew = enable;
         self
     }
 
@@ -467,7 +467,7 @@ mod tests {
     #[cfg(unix)]
     fn control_server_is_configured_only_with_a_socket() {
         let cfg = Config::builder().args(&["/bin/sh"]).build();
-        assert!(parse_config_json(&cfg).get("control_server").is_none());
+        assert!(parse_config_json(&cfg)["control_server"].is_null());
         assert!(cfg.control.is_none());
 
         let cfg = Config::builder()
@@ -515,9 +515,8 @@ mod tests {
         assert_eq!(json["dhcp"], serde_json::json!(true));
         assert_eq!(json["dhcp_renew"], serde_json::json!(true));
 
-        // Disabled flags are omitted entirely.
         let json = parse_config_json(&Config::builder().dhcp(false).build());
-        assert!(json.get("dhcp").is_none());
-        assert!(json.get("dhcp_renew").is_none());
+        assert_eq!(json["dhcp"], serde_json::json!(false));
+        assert_eq!(json["dhcp_renew"], serde_json::json!(false));
     }
 }

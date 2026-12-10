@@ -56,7 +56,6 @@ dependencies = [
  "krun-init-common",
  "libc",
  "nix",
- "serde",
  "serde_json",
 ]
 

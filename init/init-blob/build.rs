@@ -82,6 +82,15 @@ fn build_rust_init() -> PathBuf {
         workspace_root.join("init/init-binary/src").display()
     );
     println!("cargo:rerun-if-changed={}", init_manifest.display());
+    // The guest shares the config schema with this crate.
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("init/common/src").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        workspace_root.join("init/common/Cargo.toml").display()
+    );
     // Resolve which rustc (and paired cargo) to use for the init binary.
     let (rustc, cargo, use_musl) = match find_musl_rustc(&default_rustc) {
         Some(musl_rustc) => {

@@ -74,7 +74,11 @@ fn main() -> anyhow::Result<()> {
     // Load config before block root pivot — /.krun_config.json lives on the
     // initial (virtiofs) root and is inaccessible after pivot_root.
     #[cfg(target_os = "linux")]
-    let cfg = config::load(fs::is_mount_point);
+    let cfg = config::load()?;
+    #[cfg(target_os = "linux")]
+    config::apply_env(&cfg.process.env);
+    #[cfg(target_os = "linux")]
+    let tmpfs = config::tmpfs_destination(&cfg.mounts, fs::is_mount_point);
 
     #[cfg(target_os = "linux")]
     {
@@ -108,7 +112,9 @@ fn main() -> anyhow::Result<()> {
     let iso_mounted = std::env::var("KRUN_CONFIG").is_err() && freebsd::mount_config_iso();
 
     #[cfg(not(target_os = "linux"))]
-    let cfg = config::load();
+    let cfg = config::load()?;
+    #[cfg(not(target_os = "linux"))]
+    config::apply_env(&cfg.process.env);
 
     #[cfg(target_os = "freebsd")]
     if iso_mounted {
@@ -116,7 +122,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    if let Some(ref path) = cfg.tmpfs {
+    if let Some(path) = tmpfs {
         fs::mount_tmpfs(path)?;
     }
 
@@ -124,7 +130,7 @@ fn main() -> anyhow::Result<()> {
     env::apply_hostname();
     env::apply_rlimits();
 
-    if let Some(workdir) = std::env::var("KRUN_WORKDIR").ok().or(cfg.workdir)
+    if let Some(workdir) = std::env::var("KRUN_WORKDIR").ok().or(cfg.process.cwd)
         && let Err(e) = nix::unistd::chdir(workdir.as_str())
     {
         eprintln!("chdir to {workdir} failed: {e}");
@@ -141,8 +147,8 @@ fn main() -> anyhow::Result<()> {
         let mut v = vec![init];
         v.extend_from_slice(proc_args.get(1..).unwrap_or_default());
         v
-    } else if let Some(v) = cfg.argv {
-        v
+    } else if !cfg.process.args.is_empty() {
+        cfg.process.args
     } else if proc_args.len() > 1 {
         // No KRUN_INIT and no config: treat proc_args[1..] as the command.
         //
@@ -165,12 +171,12 @@ fn main() -> anyhow::Result<()> {
     timesync::run();
 
     #[cfg(target_os = "linux")]
-    let control_server = cfg.control_vsock_port.and_then(|port| {
+    let control_server = cfg.control_server.and_then(|control| {
         if exec::workload_is_pid1() {
             eprintln!("control server: not available when the workload runs as PID 1");
             return None;
         }
-        server::Server::bind(port)
+        server::Server::bind(control.vsock_port)
             .inspect_err(|e| eprintln!("control server: {e}"))
             .ok()
     });
