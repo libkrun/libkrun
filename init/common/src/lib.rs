@@ -6,7 +6,9 @@
 //! The contract between the two is private to libkrun: both sides ship
 //! together, so the wire format in [`control`] may change at any time.
 
+#[cfg(unix)]
 pub mod control;
+pub mod init_schema;
 
 #[cfg(all(feature = "client", unix))]
 pub mod client;

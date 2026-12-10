@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+//! The init configuration that the host writes to `/.krun_config.json` and
+//! the guest init reads back.
+//!
+//! Both sides ship together, so parsing is strict: unknown fields are
+//! rejected, and every field except an `Option` must be present.
+
+use serde::{Deserialize, Serialize};
+
+/// Process configuration.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessConfig {
+    pub args: Vec<String>,
+    pub env: Vec<String>,
+    pub cwd: Option<String>,
+}
+
+/// A mount specification.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mount {
+    pub destination: String,
+    #[serde(rename = "type")]
+    pub fs_type: String,
+    pub source: String,
+}
+
+/// Control server settings (exec and signal delivery for the host).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlServerConfig {
+    pub vsock_port: u32,
+}
+
+/// Config envelope.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigSchema {
+    pub process: ProcessConfig,
+    pub mounts: Vec<Mount>,
+    /// Configure the guest network interface with DHCP.
+    pub dhcp: bool,
+    /// Keep the guest's DHCP lease renewed, retrying lost requests, instead of
+    /// configuring the interface once. Intended for guests on a physical
+    /// network.
+    pub dhcp_renew: bool,
+    pub control_server: Option<ControlServerConfig>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn default_config() -> Value {
+        serde_json::to_value(ConfigSchema::default()).unwrap()
+    }
+
+    fn parse(value: Value) -> serde_json::Result<ConfigSchema> {
+        serde_json::from_value(value)
+    }
+
+    #[test]
+    fn config_round_trips() {
+        let config = ConfigSchema {
+            process: ProcessConfig {
+                args: vec!["/bin/sh".into()],
+                env: vec!["A=1".into()],
+                cwd: Some("/".into()),
+            },
+            mounts: vec![Mount {
+                destination: "/tmp".into(),
+                fs_type: "tmpfs".into(),
+                source: "tmpfs".into(),
+            }],
+            dhcp: true,
+            control_server: Some(ControlServerConfig { vsock_port: 7 }),
+            ..Default::default()
+        };
+        let json = serde_json::to_vec(&config).unwrap();
+        let parsed: ConfigSchema = serde_json::from_slice(&json).unwrap();
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap(),
+            serde_json::to_value(config).unwrap()
+        );
+    }
+
+    #[test]
+    fn unknown_top_level_field_is_rejected() {
+        let mut config = default_config();
+        config["Cmd"] = json!(["/bin/sh"]);
+        assert!(parse(config).is_err());
+    }
+
+    #[test]
+    fn unknown_nested_field_is_rejected() {
+        let mut config = default_config();
+        config["process"]["Cmd"] = json!(["/bin/sh"]);
+        assert!(parse(config).is_err());
+
+        let mut config = default_config();
+        config["mounts"] = json!([{
+            "destination": "/tmp", "type": "tmpfs", "source": "tmpfs", "options": "ro",
+        }]);
+        assert!(parse(config).is_err());
+
+        let mut config = default_config();
+        config["control_server"] = json!({"vsock_port": 1, "backlog": 2});
+        assert!(parse(config).is_err());
+    }
+
+    #[test]
+    fn every_required_field_must_be_present() {
+        let config = default_config();
+        for (key, value) in config.as_object().unwrap() {
+            if value.is_null() {
+                continue;
+            }
+            let mut config = config.clone();
+            config.as_object_mut().unwrap().remove(key);
+            assert!(parse(config).is_err(), "missing {key} was accepted");
+        }
+        let mut config = default_config();
+        config["process"].as_object_mut().unwrap().remove("args");
+        assert!(parse(config).is_err());
+    }
+}

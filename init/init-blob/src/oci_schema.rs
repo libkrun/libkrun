@@ -5,11 +5,11 @@
 //! These are used by [`Builder::from_oci_json`](super::Builder::from_oci_json)
 //! to accept external OCI configs. Unknown fields are silently ignored.
 //! krun-specific extensions will go here rather than polluting
-//! [`ConfigSchema`](super::init_schema::ConfigSchema).
+//! [`ConfigSchema`](krun_init_common::init_schema::ConfigSchema).
 
 use serde::Deserialize;
 
-use crate::init_schema::{ConfigSchema, Mount, ProcessConfig};
+use krun_init_common::init_schema::{ConfigSchema, Mount, ProcessConfig};
 
 /// OCI runtime-spec "process" object.
 #[derive(Clone, Debug, Default, Deserialize)]

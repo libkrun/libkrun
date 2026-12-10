@@ -12,12 +12,11 @@ compile_error!("enable `ffi` or `krun` to choose how this crate reaches libkrun"
 pub mod config;
 #[cfg(unix)]
 pub mod control;
-pub(crate) mod init_schema;
 pub(crate) mod oci_schema;
 pub use config::{ApplyError, Builder, Config, ConfigError, INIT_PATH, KERNEL_INIT_ARG};
 #[cfg(unix)]
 pub use control::{ControlError, Controller, ExecRequest, Process};
-pub use init_schema::Mount;
+pub use krun_init_common::init_schema::Mount;
 
 #[cfg(all(feature = "ffi", unix))]
 ffier::library_definition!("krun_init",

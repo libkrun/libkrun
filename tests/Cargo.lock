@@ -1184,6 +1184,7 @@ dependencies = [
  "anyhow",
  "krun-init-blob",
  "krun-init-blob-via-cdylib",
+ "krun-init-common",
  "libkrun",
  "libkrun-via-libc",
  "libloading",

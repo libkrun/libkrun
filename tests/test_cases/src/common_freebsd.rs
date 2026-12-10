@@ -3,6 +3,7 @@
 use anyhow::Context;
 #[cfg(feature = "dynamic-linking")]
 use krun::DeviceManager;
+use krun_init_common::init_schema::{ConfigSchema, ProcessConfig};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,7 +41,14 @@ fn create_config_iso(test_case: &str, tmp_dir: &Path) -> anyhow::Result<PathBuf>
     let staging = tmp_dir.join("krun_config");
     std::fs::create_dir(&staging).context("create krun_config staging dir")?;
 
-    let json = format!(r#"{{"Cmd":["/guest-agent","{test_case}"]}}"#);
+    let config = ConfigSchema {
+        process: ProcessConfig {
+            args: vec!["/guest-agent".into(), test_case.into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let json = serde_json::to_vec(&config).context("serialize init config")?;
     std::fs::write(staging.join("krun_config.json"), json).context("write krun_config.json")?;
 
     let iso_path = tmp_dir.join("krun_config.iso");
