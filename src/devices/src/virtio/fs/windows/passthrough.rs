@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io;
 use std::mem::{self, ManuallyDrop};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::FileExt;
 use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -1200,12 +1201,6 @@ fn parse_linux_open_flags(linux_flags: i32, writeback: bool) -> OpenFlags {
     if writeback && (flags & 0b11) == 1 {
         flags = (flags & !0b11) | 2;
     }
-    // If writeback is on and O_APPEND is set, we need to clear it.
-    // Otherwise Windows will just append the contents at the end of the file when it should be written at a specific offset
-    if writeback && (flags & LINUX_O_APPEND) != 0 {
-        flags &= !LINUX_O_APPEND;
-    }
-
     match flags & 0b11 {
         0 => access |= GENERIC_READ,
         1 => access |= GENERIC_WRITE | FILE_READ_ATTRIBUTES,
@@ -1227,9 +1222,6 @@ fn parse_linux_open_flags(linux_flags: i32, writeback: bool) -> OpenFlags {
         access |= GENERIC_WRITE;
     }
 
-    if flags & LINUX_O_APPEND != 0 {
-        access |= FILE_APPEND_DATA;
-    }
     if flags & LINUX_O_NOFOLLOW != 0 {
         options |= FILE_OPEN_REPARSE_POINT;
     }
@@ -3176,9 +3168,9 @@ impl FileSystem for PassthroughFs {
         size: u32,
         offset: u64,
         _lock_owner: Option<u64>,
-        _delayed_write: bool,
+        delayed_write: bool,
         kill_priv: bool,
-        _flags: u32,
+        flags: u32,
     ) -> io::Result<usize> {
         // POSIX Compliance: Writing to a Read-Only FD should return EBADF
         let raw_h = match as_file_handle(handle) {
@@ -3188,7 +3180,18 @@ impl FileSystem for PassthroughFs {
 
         // Borrowed, not owned: release() closes the guest handle.
         let file = ManuallyDrop::new(unsafe { File::from_raw_handle(raw_h as _) });
-        let result = r.read_to(&file, size as usize, offset);
+        let result = if flags & LINUX_O_APPEND as u32 != 0
+            && !delayed_write
+            && !self.writeback.load(Ordering::Relaxed)
+        {
+            // One host write keeps appends spanning multiple guest buffers together.
+            let mut data = vec![0; size as usize];
+            r.read_exact(&mut data).map_err(win_err_to_linux)?;
+            // Windows reserves the all-ones byte offset to select EOF during the write.
+            file.seek_write(&data, u64::MAX).map_err(win_err_to_linux)
+        } else {
+            r.read_to(&file, size as usize, offset)
+        };
 
         if result.is_ok() && kill_priv {
             let data = self.inode_data(inode)?;
@@ -3639,6 +3642,7 @@ impl FileSystem for PassthroughFs {
 mod tests {
     use std::env;
     use std::ffi::CString;
+    use std::io::{Read, Write};
     use std::os::windows::fs::FileExt;
     use std::os::windows::fs::symlink_file;
     use std::process;
@@ -3702,6 +3706,76 @@ mod tests {
     fn inside(fs: &PassthroughFs) -> Inode {
         let dir = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
         fs.lookup(CTX, dir, c"inside.txt").unwrap().inode
+    }
+
+    struct WriteData<'a>(&'a [u8]);
+
+    impl Read for WriteData<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl ZeroCopyReader for WriteData<'_> {
+        fn read_to(&mut self, file: &File, count: usize, off: u64) -> io::Result<usize> {
+            let written = file.seek_write(&self.0[..count.min(self.0.len())], off)?;
+            self.0 = &self.0[written..];
+            Ok(written)
+        }
+    }
+
+    #[test]
+    fn append_follows_host_writes_and_delayed_write_keeps_offset() {
+        let share = Share::new("append");
+        let fs = share.served();
+        let inode = inside(&fs);
+        let (handle, _) = fs.open(CTX, inode, false, libc::O_WRONLY as u32).unwrap();
+        let handle = handle.unwrap();
+        let path = share.root.join("sub").join("inside.txt");
+        let guest_offset = fs::metadata(&path).unwrap().len();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"host")
+            .unwrap();
+
+        let flags = (libc::O_WRONLY | LINUX_O_APPEND) as u32;
+        let written = fs
+            .write(
+                CTX,
+                inode,
+                handle,
+                WriteData(b"guest"),
+                5,
+                guest_offset,
+                None,
+                false,
+                false,
+                flags,
+            )
+            .unwrap();
+        assert_eq!(written, 5);
+        assert_eq!(fs::read(&path).unwrap(), b"sharedhostguest");
+
+        let written = fs
+            .write(
+                CTX,
+                inode,
+                handle,
+                WriteData(b"S"),
+                1,
+                0,
+                None,
+                true,
+                false,
+                flags,
+            )
+            .unwrap();
+        assert_eq!(written, 1);
+        assert_eq!(fs::read(&path).unwrap(), b"Sharedhostguest");
+        fs.release(CTX, inode, flags, handle, false, false, None)
+            .unwrap();
     }
 
     fn eacces() -> io::Error {
