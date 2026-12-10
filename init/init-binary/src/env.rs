@@ -176,9 +176,8 @@ pub fn enable_dummy_interface() {
     }
 }
 
-pub fn apply_hostname() {
-    let hostname = env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into());
-    let _ = nix::unistd::sethostname(&hostname);
+pub fn apply_hostname(hostname: Option<&str>) {
+    let _ = nix::unistd::sethostname(hostname.unwrap_or("localhost"));
 }
 
 pub fn apply_env() {

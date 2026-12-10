@@ -58,6 +58,7 @@ pub struct ControlServerConfig {
 #[serde(deny_unknown_fields)]
 pub struct ConfigSchema {
     pub process: ProcessConfig,
+    pub hostname: Option<String>,
     pub mounts: Vec<Mount>,
     pub rlimits: Vec<Rlimit>,
     pub root_disk: Option<RootDisk>,

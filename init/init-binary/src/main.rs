@@ -128,7 +128,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     env::apply_env();
-    env::apply_hostname();
+    env::apply_hostname(cfg.hostname.as_deref());
     let rlimits = match env::resolve_rlimits(&cfg.rlimits) {
         Ok(rlimits) => rlimits,
         Err(e) => {

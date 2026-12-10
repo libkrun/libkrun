@@ -202,6 +202,9 @@ typedef void (*krun_init_builder_env_fn)(KrunInitBuilder* handle, const KrunStr*
 /** Set the guest working directory. */
 void krun_init_builder_workdir(KrunInitBuilder* handle, KrunStr dir);
 typedef void (*krun_init_builder_workdir_fn)(KrunInitBuilder* handle, KrunStr dir);
+/** Set the guest hostname. Defaults to `localhost`. */
+void krun_init_builder_hostname(KrunInitBuilder* handle, KrunStr hostname);
+typedef void (*krun_init_builder_hostname_fn)(KrunInitBuilder* handle, KrunStr hostname);
 /** Add a mount specification. */
 void krun_init_builder_mount(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
 typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
