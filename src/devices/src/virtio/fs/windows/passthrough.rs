@@ -26,14 +26,14 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DISPOSITION_DELETE, FILE_DISPOSITION_INFORMATION, FILE_DISPOSITION_INFORMATION_EX,
     FILE_DISPOSITION_POSIX_SEMANTICS, FILE_FULL_EA_INFORMATION, FILE_ID_BOTH_DIR_INFORMATION,
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_BY_FILE_ID, FILE_OPEN_IF,
-    FILE_OPEN_REPARSE_POINT, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
-    FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation, FileAllInformation,
-    FileAttributeTagInformation, FileDispositionInformation, FileDispositionInformationEx,
-    FileIdBothDirectoryInformation, FileStatInformation, FileStatLxInformation,
-    IO_REPARSE_TAG_LX_SYMLINK, LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE,
-    LX_FILE_METADATA_HAS_UID, NtCreateFile, NtQueryDirectoryFile, NtQueryEaFile,
-    NtQueryInformationByName, NtQueryInformationFile, NtSetEaFile, NtSetInformationFile,
-    RtlNtStatusToDosErrorNoTeb,
+    FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_STAT_INFORMATION,
+    FILE_STAT_LX_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FileAccessInformation,
+    FileAllInformation, FileAttributeTagInformation, FileDispositionInformation,
+    FileDispositionInformationEx, FileIdBothDirectoryInformation, FileRenameInformation,
+    FileStatInformation, FileStatLxInformation, IO_REPARSE_TAG_LX_SYMLINK,
+    LX_FILE_METADATA_HAS_GID, LX_FILE_METADATA_HAS_MODE, LX_FILE_METADATA_HAS_UID, NtCreateFile,
+    NtQueryDirectoryFile, NtQueryEaFile, NtQueryInformationByName, NtQueryInformationFile,
+    NtSetEaFile, NtSetInformationFile, RtlNtStatusToDosErrorNoTeb,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_EAS_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND,
@@ -1415,6 +1415,41 @@ fn duplicate_handle(handle: HANDLE) -> io::Result<HANDLE> {
     }
 }
 
+/// Give the entry `handle` names the name `path`, which must not exist.
+fn rename_by_handle(handle: HANDLE, path: &Path) -> io::Result<()> {
+    let name = path_to_nt_wide(path);
+    let name = &name[..name.len() - 1];
+    let offset = mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
+    let len = offset + mem::size_of_val(name);
+    // Words of u64 keep the buffer aligned for the structure.
+    let mut buf = vec![0u64; len.div_ceil(mem::size_of::<u64>())];
+    let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFORMATION;
+    // Zeroed, the buffer already asks not to replace and holds no root directory.
+    unsafe {
+        (*info).FileNameLength = mem::size_of_val(name) as u32;
+        ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            ptr::addr_of_mut!((*info).FileName) as *mut u16,
+            name.len(),
+        );
+    }
+    let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
+    let status = unsafe {
+        NtSetInformationFile(
+            handle,
+            &mut iosb,
+            buf.as_ptr() as *const c_void,
+            len as u32,
+            FileRenameInformation,
+        )
+    };
+    if status >= 0 {
+        Ok(())
+    } else {
+        Err(nt_status_to_io_error(status))
+    }
+}
+
 /// Mark an open handle for deletion, with POSIX semantics where the volume
 /// has them: the name goes at once, even while other handles hold the file
 /// open, as an unlink does on Linux. Without them the name stays until the
@@ -1690,6 +1725,99 @@ impl PassthroughFs {
         };
         lx.and_then(|lx| lx_metadata(&lx))
             .unwrap_or((None, None, None))
+    }
+
+    /// Rename `old_path` over `new_path`, an entry of `newdir`, after `fs::rename` was
+    /// refused. Returns `Ok(false)`, having changed nothing, unless `new_path` names a file
+    /// the guest holds open.
+    ///
+    /// The guest's files are opened by their file ID, and NTFS refuses to replace a file
+    /// while a handle opened by its file ID is open, even with a POSIX rename. It still lets
+    /// that file be renamed and deleted. So move the file aside to a name of its own, rename
+    /// the source onto the name, then delete the file with POSIX semantics, as replacing it
+    /// would have. Unlike a rename, this is not atomic: between the first two steps no entry
+    /// has the name. Both files are opened before, so that only the renames fall in between.
+    fn replace_open_file(
+        &self,
+        newdir: &InodeData,
+        old_path: &Path,
+        new_path: &Path,
+    ) -> io::Result<bool> {
+        // Neither may be a directory, which a file cannot replace, nor be replaced by one.
+        let open_file = |path: &Path| {
+            open_handle(
+                path,
+                &OpenFlags {
+                    desired_access: DELETE | FILE_READ_ATTRIBUTES,
+                    create_disposition: FILE_OPEN,
+                    create_options: FILE_SYNCHRONOUS_IO_NONALERT
+                        | FILE_OPEN_REPARSE_POINT
+                        | FILE_NON_DIRECTORY_FILE,
+                },
+            )
+            .map(HandleGuard)
+        };
+        let Ok(target) = open_file(new_path) else {
+            return Ok(false);
+        };
+        let Ok(info) = get_file_info_by_handle(target.as_raw()) else {
+            return Ok(false);
+        };
+        // A replace refuses a READONLY file, and so does this.
+        if info.FileAttributes & FILE_ATTRIBUTE_READONLY != 0
+            || !self.guest_holds_open(newdir, target.as_raw(), &info)
+        {
+            return Ok(false);
+        }
+        let Ok(source) = open_file(old_path) else {
+            return Ok(false);
+        };
+
+        let aside = new_path.with_file_name(format!(".krun-replaced-{:016x}", info.FileId as u64));
+        if rename_by_handle(target.as_raw(), &aside).is_err() {
+            return Ok(false);
+        }
+        if let Err(e) = rename_by_handle(source.as_raw(), new_path) {
+            if let Err(e) = rename_by_handle(target.as_raw(), new_path) {
+                error!("rename: restore {}: {e}", new_path.display());
+            }
+            return Err(e);
+        }
+        if let Err(e) = set_delete_disposition(target.as_raw()) {
+            error!("rename: delete {}: {e}", aside.display());
+        }
+        Ok(true)
+    }
+
+    /// Whether the guest holds open the file of `dir` that `handle`, described by `info`,
+    /// names.
+    fn guest_holds_open(&self, dir: &InodeData, handle: HANDLE, info: &FileInfo) -> bool {
+        let volume_serial = if dir.is_mount_point {
+            match get_volume_serial_by_handle(handle) {
+                Ok(serial) => serial,
+                Err(_) => return false,
+            }
+        } else {
+            dir.volume_serial
+        };
+        let key = InodeAltKey {
+            file_index: info.FileId as u64,
+            volume_serial,
+        };
+        let Some(inode) = self
+            .inodes
+            .read()
+            .unwrap()
+            .get_alt(&key)
+            .map(|data| data.inode)
+        else {
+            return false;
+        };
+        self.open_files
+            .lock()
+            .unwrap()
+            .get(&inode)
+            .is_some_and(|handles| !handles.is_empty())
     }
 
     fn inode_path(&self, inode: Inode) -> io::Result<Arc<PathBuf>> {
@@ -3051,7 +3179,19 @@ impl FileSystem for PassthroughFs {
             return Ok(());
         }
 
-        fs::rename(&old_path, &new_path).map_err(win_err_to_linux)?;
+        if let Err(e) = fs::rename(&old_path, &new_path) {
+            // A file the guest holds open is refused as the target.
+            if e.raw_os_error() != Some(ERROR_ACCESS_DENIED as i32) {
+                return Err(win_err_to_linux(e));
+            }
+            let newdir_data = self.inode_data(newdir)?;
+            if !self
+                .replace_open_file(&newdir_data, &old_path, &new_path)
+                .map_err(win_err_to_linux)?
+            {
+                return Err(win_err_to_linux(e));
+            }
+        }
         self.update_paths_after_rename(&[(&old_path, &new_path)]);
         Ok(())
     }
@@ -4256,6 +4396,151 @@ mod tests {
         let mut attr: stat64 = unsafe { mem::zeroed() };
         attr.st_mode = mode;
         fs.setattr(CTX, inode, attr, handle, SetattrValid::MODE)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_rename_replaces_a_file_held_open() {
+        let share = Share::new("rename-over-open");
+        fs::write(share.root.join("new.txt"), b"replaced").unwrap();
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
+        let handle = fs.open(CTX, file, false, 0).unwrap().0.unwrap();
+
+        fs.rename(CTX, fuse::ROOT_ID, c"new.txt", sub, c"inside.txt", 0)
+            .unwrap();
+
+        assert_eq!(
+            fs::read(share.root.join("sub").join("inside.txt")).unwrap(),
+            b"replaced"
+        );
+        // As on Linux, the open file is still the one that was replaced, and no other
+        // entry is left behind.
+        let (st, _) = fs.getattr(CTX, file, Some(handle)).unwrap();
+        assert_eq!(st.st_size, b"shared".len() as _);
+        assert_eq!(host_names(&share.root.join("sub")), ["inside.txt"]);
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_file_replaced_while_open_keeps_its_own_metadata() {
+        let share = Share::new("rename-over-open-metadata");
+        fs::write(share.root.join("new.txt"), b"replaced").unwrap();
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
+        let new = fs.lookup(CTX, fuse::ROOT_ID, c"new.txt").unwrap().inode;
+        set_mode(&fs, file, 0o600, None);
+        set_mode(&fs, new, 0o640, None);
+        fs.setxattr(CTX, new, c"user.k", b"new", 0).unwrap();
+        let handle = fs.open(CTX, file, false, 0).unwrap().0.unwrap();
+
+        fs.rename(CTX, fuse::ROOT_ID, c"new.txt", sub, c"inside.txt", 0)
+            .unwrap();
+
+        // The name the open file had now leads to the file that replaced it.
+        assert_eq!(permissions(&fs, file), 0o600);
+        assert_eq!(xattr(&fs, file, c"user.k"), None);
+        set_mode(&fs, file, 0o604, Some(handle));
+        fs.setxattr(CTX, file, c"user.k", b"old", 0).unwrap();
+        assert_eq!(permissions(&fs, file), 0o604);
+        assert_eq!(permissions(&fs, new), 0o640);
+        assert_eq!(xattr(&fs, new, c"user.k"), Some(b"new".to_vec()));
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_read_only_file_held_open_is_not_replaced() {
+        let share = Share::new("rename-over-open-read-only");
+        fs::write(share.root.join("new.txt"), b"replaced").unwrap();
+        let host = share.root.join("sub").join("inside.txt");
+        let mut perms = fs::metadata(&host).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&host, perms).unwrap();
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
+        let handle = fs.open(CTX, file, false, 0).unwrap().0.unwrap();
+
+        refused(
+            fs.rename(CTX, fuse::ROOT_ID, c"new.txt", sub, c"inside.txt", 0),
+            eacces(),
+            "a READONLY file was replaced",
+        );
+        assert_eq!(fs::read(&host).unwrap(), b"shared");
+        assert_eq!(host_names(&share.root.join("sub")), ["inside.txt"]);
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+        let mut perms = fs::metadata(&host).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&host, perms).unwrap();
+    }
+
+    #[test]
+    fn a_file_only_the_host_holds_open_is_not_replaced() {
+        let share = Share::new("rename-over-host-open");
+        fs::write(share.root.join("new.txt"), b"replaced").unwrap();
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
+        // A host program's handle, opened by file ID as the guest's are.
+        let root_h = *fs.root_handle.read().unwrap();
+        let flags = parse_linux_open_flags(0, false);
+        let host_handle = HandleGuard(
+            open_by_id(root_h, fs.inode_data(file).unwrap().file_index, &flags).unwrap(),
+        );
+
+        refused(
+            fs.rename(CTX, fuse::ROOT_ID, c"new.txt", sub, c"inside.txt", 0),
+            eacces(),
+            "a file only the host holds open was replaced",
+        );
+        assert_eq!(
+            fs::read(share.root.join("sub").join("inside.txt")).unwrap(),
+            b"shared"
+        );
+        drop(host_handle);
+    }
+
+    #[test]
+    fn a_directory_does_not_replace_a_file_held_open() {
+        let share = Share::new("rename-dir-over-open");
+        fs::create_dir(share.root.join("dir")).unwrap();
+        let fs = share.served();
+        let sub = fs.lookup(CTX, fuse::ROOT_ID, c"sub").unwrap().inode;
+        let file = fs.lookup(CTX, sub, c"inside.txt").unwrap().inode;
+        let handle = fs.open(CTX, file, false, 0).unwrap().0.unwrap();
+
+        assert!(
+            fs.rename(CTX, fuse::ROOT_ID, c"dir", sub, c"inside.txt", 0)
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(share.root.join("sub").join("inside.txt")).unwrap(),
+            b"shared"
+        );
+        assert!(share.root.join("dir").is_dir());
+        fs.release(CTX, file, 0, handle, false, false, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_directory_holding_an_open_file_can_be_renamed() {
+        let share = Share::new("rename-dir-with-open-file");
+        let fs = share.served();
+        let file = inside(&fs);
+        let handle = fs.open(CTX, file, false, 0).unwrap().0.unwrap();
+
+        // A file opened by its path would keep its directory from being renamed.
+        fs.rename(CTX, fuse::ROOT_ID, c"sub", fuse::ROOT_ID, c"moved", 0)
+            .unwrap();
+
+        assert!(share.root.join("moved").join("inside.txt").exists());
+        fs.release(CTX, file, 0, handle, false, false, None)
             .unwrap();
     }
 
