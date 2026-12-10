@@ -491,6 +491,16 @@ mod tests {
     }
 
     #[test]
+    fn oci_rlimits_are_converted() {
+        let json = r#"{"process":{"rlimits":[{"type":"RLIMIT_NOFILE","soft":1024,"hard":4096}]}}"#;
+        let cfg = Builder::from_oci_json(json).unwrap().build();
+        assert_eq!(
+            parse_config_json(&cfg)["rlimits"],
+            serde_json::json!([{"resource": "RLIMIT_NOFILE", "soft": 1024, "hard": 4096}])
+        );
+    }
+
+    #[test]
     fn files_contain_init_and_config() {
         let cfg = Config::builder().args(&["/bin/sh"]).build();
         assert_eq!(cfg.files.len(), 2);

@@ -9,7 +9,7 @@
 
 use serde::Deserialize;
 
-use krun_init_common::init_schema::{ConfigSchema, Mount, ProcessConfig};
+use krun_init_common::init_schema::{ConfigSchema, Mount, ProcessConfig, Rlimit};
 
 /// OCI runtime-spec "process" object.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -18,6 +18,16 @@ pub(crate) struct OciProcess {
     pub args: Vec<String>,
     pub env: Vec<String>,
     pub cwd: Option<String>,
+    pub rlimits: Vec<OciRlimit>,
+}
+
+/// OCI runtime-spec "rlimit" object.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct OciRlimit {
+    #[serde(rename = "type")]
+    pub resource: String,
+    pub soft: u64,
+    pub hard: u64,
 }
 
 /// OCI runtime-spec "mount" object.
@@ -55,6 +65,16 @@ impl From<OciSchema> for ConfigSchema {
                         fs_type: m.fs_type?,
                         source: m.source.unwrap_or_default(),
                     })
+                })
+                .collect(),
+            rlimits: oci
+                .process
+                .rlimits
+                .into_iter()
+                .map(|r| Rlimit {
+                    resource: r.resource,
+                    soft: r.soft,
+                    hard: r.hard,
                 })
                 .collect(),
             ..Default::default()
