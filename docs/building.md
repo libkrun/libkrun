@@ -17,30 +17,31 @@ TSI version from an arbitrary kernel image.
 
 ---
 
-## Linux
-
-### Prerequisites
-
-- [libkrunfw](https://github.com/containers/libkrunfw)
-- A working [Rust](https://www.rust-lang.org/) toolchain with the musl cross-target for the guest init binary:
-  ```bash
-  rustup target add x86_64-unknown-linux-musl   # on x86_64
-  rustup target add aarch64-unknown-linux-musl  # on aarch64
-  ```
-
-### Optional Build Features
+## Optional Build Features
 
 - `BLK=1`: Enables virtio-block support (`BlockDevice`).
 - `NET=1`: Enables virtio-net support (`NetDevice`).
-- `GPU=1` enables virtio-gpu with Rutabaga2D and CrossDomain.
-- `VIRGLRENDERER=1` enables virtio-gpu with virglrenderer. Requires virglrenderer development libraries.
-- `GFXSTREAM=1` enables virtio-gpu with gfxstream. Combine with `VIRGLRENDERER=1` to include both renderers.
+- `GPU=1`: Enables virtio-gpu with Rutabaga2D and CrossDomain.
+- `VIRGLRENDERER=1`: Enables virtio-gpu with virglrenderer. Requires virglrenderer development libraries.
+- `GFXSTREAM=1`: Enables virtio-gpu with gfxstream. Combine with `VIRGLRENDERER=1` to include both renderers.
 - `INPUT=1`: Enables virtio-input support (`InputDevice`).
 - `VHOST_USER=1`: Enables vhost-user device bridge support (`VhostUserDevice`).
 - `TIMESYNC=1`: Enables PTP time synchronization device support.
 
 Cargo uses `gpu` for the base device, `gpu-virglrenderer` for virglrenderer, and
 `gpu-gfxstream` for gfxstream. Each renderer feature enables `gpu`.
+
+## Linux
+
+### Prerequisites
+
+- Installation of [libkrunfw](https://github.com/libkrun/libkrunfw)
+- A working [Rust](https://www.rust-lang.org/) toolchain with the musl cross-target for the guest init binary:
+  ```bash
+  rustup target add x86_64-unknown-linux-musl   # on x86_64
+  rustup target add aarch64-unknown-linux-musl  # on aarch64
+  ```
+ - Beyond the rust toolchain install packages such as lld, llvm-config, clang-libs, clang-devel, virglrenderer-devel and glibc-static.
 
 ### Compiling
 
@@ -70,6 +71,45 @@ sudo make BLK=1 NET=1 install
 `make install` does not build the libraries. Build with the same feature options before installing.
 
 ---
+
+### Build the chroot_vm example
+
+```bash
+cd examples
+make chroot_vm
+```
+
+Optionally you may build using the locally installed libkrun via the user-owned prefix:
+
+```bash
+cd examples
+make PREFIX="$HOME/.local" chroot_vm
+```
+
+This instructs the compiler and linker to use the user-owned local installation instead of the system-wide installation.
+
+### Prepare a rootfs
+
+Requires [podman](https://podman.io) installation.
+
+```bash
+make rootfs  # extracts a Fedora root filesystem to a local rootfs_fedora directory
+```
+
+### Run the chroot_vm isolated process example
+
+Running the VM also requires [libkrunfw](https://github.com/containers/libkrunfw) to be installed and discoverable by the dynamic linker. If you have installed libkrun and libkrunfw to the default system-wide install use the following:
+
+```bash
+./chroot_vm ./rootfs_fedora /bin/sh
+```
+
+If libkrun and libkrunfw are installed to your local prefix, use its `lib64` directory for the `LD_LIBRARY_PATH`.
+
+```bash
+LD_LIBRARY_PATH="$HOME/.local/lib64" ./chroot_vm ./rootfs_fedora /bin/sh
+```
+
 
 ## Linux (AMD SEV & Intel TDX Variants)
 
@@ -103,24 +143,86 @@ sudo make TDX=1 install
 ### Prerequisites
 
 - macOS 14 (Sonoma) or newer.
-- Working Rust toolchain (`aarch64-apple-darwin`).
+- Working Rust toolchain (`aarch64-apple-darwin`) with the musl cross-target for the guest init binary:
+  ```bash
+  rustup target add aarch64-unknown-linux-musl
+  ```
 - Linux guest init target: `rustup target add aarch64-unknown-linux-musl`.
 - `libkrunfw` for running guests (see [the macOS test setup](../tests/README.md#running-on-macos)).
 - Homebrew packages:
   ```bash
-  brew install lld xz
+  brew install llvm lld xz
   ```
 
-### Compiling & Installing
+### Compiling
 
 ```bash
-# Build libkrun on macOS (the Linux guest init is cross-compiled automatically via clang+lld)
+# Minimal build (no optional devices)
 make BLK=1 NET=1
 
-make BLK=1 NET=1 PREFIX="$HOME/.local" install
+# Debug build
+make debug
 ```
 
+### Installing
+
+```bash
+# Install to a user-owned prefix
+make BLK=1 NET=1
+make BLK=1 NET=1 PREFIX="$HOME/.local" install
+
+# System-wide install
+make BLK=1 NET=1
+sudo make BLK=1 NET=1 install
+```
+
+`make install` does not build the libraries. Build with the same feature options before installing.
+
 ---
+
+### Build the chroot_vm example
+
+```bash
+cd examples
+make chroot_vm
+```
+
+Optionally you may build using the locally installed libkrun via the user-owned prefix:
+
+```bash
+cd examples
+make PREFIX="$HOME/.local" chroot_vm
+```
+
+This instructs the compiler and linker to use the user-owned local installation instead of the system-wide installation.
+
+### Prepare a rootfs
+
+Requires [podman](https://podman.io) installation.
+
+```bash
+make rootfs  # extracts a Fedora root filesystem to a local rootfs_fedora directory
+```
+
+### Run the chroot_vm isolated process example
+
+Running the VM also requires [libkrunfw](https://github.com/containers/libkrunfw) to be installed and discoverable by the dynamic linker. If you have installed libkrun and libkrunfw to the default system-wide install use the following:
+
+```bash
+./chroot_vm ./rootfs_fedora /bin/sh
+```
+
+If you have installed into a user-owned prefix location, then using the PREFIX install option should find both libkrun and libkrunfw. It may be necessary to use the `DYLD_LIBRARY_PATH` to find the `lib` directory:
+
+```bash
+DYLD_LIBRARY_PATH="$HOME/.local/lib" ./chroot_vm ./rootfs_fedora /bin/sh
+```
+
+or
+
+```bash
+DYLD_LIBRARY_PATH="/opt/homebrew/opt/libkrunfw/lib" ./chroot_vm ./rootfs_fedora /bin/sh
+```
 
 ## Cross-Compiling FreeBSD Init
 

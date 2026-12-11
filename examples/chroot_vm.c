@@ -366,6 +366,7 @@ int start_passt()
             perror("execlp");
             return -1;
         }
+        return 0;
 
     } else { // parent
         if (close(socket_fds[CHILD]) < 0) {
@@ -393,6 +394,7 @@ int main(int argc, char *const argv[])
     KrunError krun_err;
     struct cmdline cmdline;
     struct rlimit rlim;
+    bool use_vhost_user;
 
     if (!parse_cmdline(argc, argv, &cmdline)) {
         putchar('\n');
@@ -405,13 +407,15 @@ int main(int argc, char *const argv[])
         return 0;
     }
 
-    if (cmdline.transport_mode == TRANSPORT_MODE_PCI && any_vhost_user_socket(&cmdline)) {
+    use_vhost_user = any_vhost_user_socket(&cmdline);
+
+    if (cmdline.transport_mode == TRANSPORT_MODE_PCI && use_vhost_user) {
         fprintf(stderr, "PCI transport does not currently support vhost-user devices\n");
         return -1;
     }
 
 #if !defined(__linux__)
-    if (any_vhost_user_socket(&cmdline)) {
+    if (use_vhost_user) {
         fprintf(stderr, "vhost-user devices are only supported on Linux\n");
         return -1;
     }
@@ -550,7 +554,11 @@ int main(int argc, char *const argv[])
 
     // Add built-in vsock with TSI when not using vhost-user-vsock
     if (cmdline.vhost_user_vsock_socket == NULL) {
-        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX, &krun_err));
+        int tsi_flags = KRUN_TSI_FLAGS_HIJACK_INET;
+#if defined(__linux__)
+        tsi_flag |= KRUN_TSI_FLAGS_HIJACK_UNIX;
+#endif
+        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, tsi_flags, &krun_err));
 
         // Map port 18000 in the host to 8000 in the guest (if networking uses TSI)
         if (cmdline.net_mode == NET_MODE_TSI) {
