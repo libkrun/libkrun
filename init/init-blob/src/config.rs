@@ -81,7 +81,8 @@ pub(crate) struct ControlEndpoint {
 /// Holds the init binary and the serialized configuration as guest files.
 /// The caller **must keep this value alive for the entire lifetime of the VM**.
 pub struct Config {
-    files: Vec<GuestFile>,
+    init: GuestFile,
+    config: GuestFile,
     #[cfg(unix)]
     control: Option<ControlEndpoint>,
 }
@@ -92,6 +93,16 @@ impl Config {
     /// Start building a new init configuration.
     pub fn builder() -> Builder {
         Builder::default()
+    }
+
+    /// The serialized configuration, for a guest that does not receive it
+    /// through `apply`, such as a FreeBSD guest reading it from a config disk.
+    /// Its format is private to libkrun and the bundled init.
+    ///
+    /// The bytes are not NUL-terminated and stay valid until the `Config` is
+    /// dropped.
+    pub fn config_bytes(&self) -> &[u8] {
+        &self.config.data
     }
 
     /// Apply this init configuration to a VM's filesystem overlay and payload.
@@ -154,7 +165,7 @@ impl Config {
         ])
         .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
 
-        for file in &self.files {
+        for file in [&self.init, &self.config] {
             overlay
                 .add_file(file.path, &file.data, file.mode, file.one_shot)
                 .map_err(ApplyError::OverlayError)?;
@@ -169,6 +180,16 @@ impl Config {
     /// Start building a new init configuration.
     pub fn builder() -> Builder {
         Builder::default()
+    }
+
+    /// The serialized configuration, for a guest that does not receive it
+    /// through `apply`, such as a FreeBSD guest reading it from a config disk.
+    /// Its format is private to libkrun and the bundled init.
+    ///
+    /// The bytes are not NUL-terminated and stay valid until the `Config` is
+    /// dropped.
+    pub fn config_bytes(&self) -> &[u8] {
+        &self.config.data
     }
 
     /// Apply this init configuration using statically-linked libkrun types.
@@ -206,7 +227,7 @@ impl Config {
         overlay: &mut krun::FsOverlay<'a>,
         payload: &mut krun::Payload,
     ) -> Result<(), ApplyError> {
-        for file in &self.files {
+        for file in [&self.init, &self.config] {
             overlay
                 .add_file(file.path, &file.data, file.mode, file.one_shot)
                 .map_err(ApplyError::OverlayError)?;
@@ -392,25 +413,23 @@ impl Builder {
             });
         }
 
-        let config_json =
+        let config =
             serde_json::to_vec(&self.inner).expect("ConfigSchema serialization cannot fail");
         Config {
             #[cfg(unix)]
             control,
-            files: vec![
-                GuestFile {
-                    path: INIT_PATH,
-                    data: Cow::Borrowed(super::INIT_BINARY),
-                    mode: 0o755,
-                    one_shot: true,
-                },
-                GuestFile {
-                    path: "/.krun_config",
-                    data: Cow::Owned(config_json),
-                    mode: 0o644,
-                    one_shot: true,
-                },
-            ],
+            init: GuestFile {
+                path: INIT_PATH,
+                data: Cow::Borrowed(super::INIT_BINARY),
+                mode: 0o755,
+                one_shot: true,
+            },
+            config: GuestFile {
+                path: "/.krun_config",
+                data: Cow::Owned(config),
+                mode: 0o644,
+                one_shot: true,
+            },
         }
     }
 }
@@ -420,8 +439,7 @@ mod tests {
     use super::*;
 
     fn parse_config_json(cfg: &Config) -> serde_json::Value {
-        let config_file = &cfg.files[1];
-        serde_json::from_slice(&config_file.data).unwrap()
+        serde_json::from_slice(cfg.config_bytes()).unwrap()
     }
 
     #[test]
@@ -502,10 +520,9 @@ mod tests {
     #[test]
     fn files_contain_init_and_config() {
         let cfg = Config::builder().args(&["/bin/sh"]).build();
-        assert_eq!(cfg.files.len(), 2);
-        assert_eq!(cfg.files[0].path, INIT_PATH);
-        assert!(!cfg.files[0].data.is_empty());
-        assert_eq!(cfg.files[1].path, "/.krun_config");
+        assert_eq!(cfg.init.path, INIT_PATH);
+        assert!(!cfg.init.data.is_empty());
+        assert_eq!(cfg.config.path, "/.krun_config");
     }
 
     #[test]
