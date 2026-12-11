@@ -78,7 +78,7 @@ pub(crate) struct ControlEndpoint {
 
 /// Built init configuration. Immutable after construction.
 ///
-/// Holds the init binary and serialized config JSON as guest files.
+/// Holds the init binary and the serialized configuration as guest files.
 /// The caller **must keep this value alive for the entire lifetime of the VM**.
 pub struct Config {
     files: Vec<GuestFile>,
@@ -405,7 +405,7 @@ impl Builder {
                     one_shot: true,
                 },
                 GuestFile {
-                    path: "/.krun_config.json",
+                    path: "/.krun_config",
                     data: Cow::Owned(config_json),
                     mode: 0o644,
                     one_shot: true,
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(cfg.files.len(), 2);
         assert_eq!(cfg.files[0].path, INIT_PATH);
         assert!(!cfg.files[0].data.is_empty());
-        assert_eq!(cfg.files[1].path, "/.krun_config.json");
+        assert_eq!(cfg.files[1].path, "/.krun_config");
     }
 
     #[test]

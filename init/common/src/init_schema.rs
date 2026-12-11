@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-//! The init configuration that the host writes to `/.krun_config.json` and
+//! The init configuration that the host writes to `/.krun_config` and
 //! the guest init reads back.
 //!
 //! Both sides ship together, so parsing is strict: unknown fields are

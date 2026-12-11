@@ -11,7 +11,7 @@ unsafe extern "C" {
 
 const ISO_DEV: &str = "/dev/iso9660/KRUN_CONFIG";
 const ISO_MOUNT: &str = "/mnt";
-pub const ISO_CONFIG_PATH: &str = "/mnt/krun_config.json";
+pub const ISO_CONFIG_PATH: &str = "/mnt/krun_config";
 
 /// Open /dev/console and make it the controlling terminal.
 ///

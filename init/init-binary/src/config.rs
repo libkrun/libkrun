@@ -9,7 +9,7 @@ use krun_init_common::init_schema::ConfigSchema;
 #[cfg(target_os = "linux")]
 use krun_init_common::init_schema::Mount;
 
-const CONFIG_FILE_PATH: &str = "/.krun_config.json";
+const CONFIG_FILE_PATH: &str = "/.krun_config";
 
 pub fn load() -> Result<ConfigSchema> {
     #[cfg(target_os = "freebsd")]

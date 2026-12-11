@@ -49,7 +49,7 @@ fn create_config_iso(test_case: &str, tmp_dir: &Path) -> anyhow::Result<PathBuf>
         ..Default::default()
     };
     let json = serde_json::to_vec(&config).context("serialize init config")?;
-    std::fs::write(staging.join("krun_config.json"), json).context("write krun_config.json")?;
+    std::fs::write(staging.join("krun_config"), json).context("write krun_config")?;
 
     let iso_path = tmp_dir.join("krun_config.iso");
     let status = Command::new("bsdtar")
@@ -63,7 +63,7 @@ fn create_config_iso(test_case: &str, tmp_dir: &Path) -> anyhow::Result<PathBuf>
             staging
                 .to_str()
                 .context("config staging dir is not UTF-8")?,
-            "krun_config.json",
+            "krun_config",
         ])
         .status()
         .context(

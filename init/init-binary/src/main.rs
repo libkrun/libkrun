@@ -69,7 +69,7 @@ fn main() -> anyhow::Result<()> {
         fs::mount_filesystems()?;
     }
 
-    // Load config before block root pivot — /.krun_config.json lives on the
+    // Load config before block root pivot — /.krun_config lives on the
     // initial (virtiofs) root and is inaccessible after pivot_root.
     #[cfg(target_os = "linux")]
     let cfg = config::load()?;
