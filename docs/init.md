@@ -18,7 +18,7 @@ At startup, `init-binary`:
 1. Ensures standard I/O descriptors (stdin, stdout, stderr) are open.
 2. Mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
 3. If root disk remount is requested (`Builder::set_root_disk_remount` or TEE block storage), mounts the block device and pivots root.
-4. Reads the configuration file (`/.krun_config`) exposed by the virtio-fs overlay.
+4. Reads the configuration file (`/.krun_config`) exposed by the virtio-fs overlay. On FreeBSD, the `KRUN_CONFIG_MOUNTFROM=<fstype>:<device>` kernel argument names a disk that init mounts at `/mnt`, and the file is `/mnt/krun_config`; without the argument it reads `/.krun_config` from the root filesystem.
 5. Sets up guest networking (DHCP or TSI dummy interface).
 6. Applies the hostname and changes working directory.
 7. Rewires stdio to configured virtio-console ports (`krun-stdin`, `krun-stdout`, `krun-stderr`).

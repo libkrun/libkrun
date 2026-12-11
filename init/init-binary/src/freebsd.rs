@@ -1,6 +1,8 @@
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
+use std::io;
 use std::os::fd::AsRawFd;
 
+use anyhow::Context;
 use nix::fcntl::{self, FcntlArg, OFlag};
 use nix::sys::stat::Mode;
 use nix::unistd;
@@ -9,9 +11,9 @@ unsafe extern "C" {
     fn revoke(path: *const libc::c_char) -> libc::c_int;
 }
 
-const ISO_DEV: &str = "/dev/iso9660/KRUN_CONFIG";
-const ISO_MOUNT: &str = "/mnt";
-pub const ISO_CONFIG_PATH: &str = "/mnt/krun_config";
+const KENV_MVALLEN: usize = 128;
+const CONFIG_MOUNT: &str = "/mnt";
+pub const CONFIG_DISK_PATH: &str = "/mnt/krun_config";
 
 /// Open /dev/console and make it the controlling terminal.
 ///
@@ -74,17 +76,48 @@ fn fallback_console() {
     unsafe { libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO) };
 }
 
-/// Mount the KRUN_CONFIG ISO image at /mnt via nmount(2).
-/// Returns true on success.
-pub fn mount_config_iso() -> bool {
-    let _ = std::fs::create_dir_all(ISO_MOUNT);
+/// Read a kernel environment variable, where FreeBSD puts the kernel
+/// command line arguments. `None` when it is not set.
+fn kenv_get(name: &CStr) -> anyhow::Result<Option<String>> {
+    let mut buf = vec![0u8; KENV_MVALLEN + 1];
+    let ret = unsafe {
+        libc::kenv(
+            libc::KENV_GET,
+            name.as_ptr(),
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len() as i32,
+        )
+    };
+    if ret < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(None);
+        }
+        return Err(error).with_context(|| format!("kenv {}", name.to_string_lossy()));
+    }
+    let value = CStr::from_bytes_until_nul(&buf).context("kenv value is not terminated")?;
+    Ok(Some(value.to_string_lossy().into_owned()))
+}
+
+/// Mount the filesystem named by the `KRUN_CONFIG_MOUNTFROM` kernel argument
+/// (`<fstype>:<device>`, as in `vfs.root.mountfrom`) at /mnt. Returns false
+/// without the argument.
+pub fn mount_config_disk() -> anyhow::Result<bool> {
+    let Some(mountfrom) = kenv_get(c"KRUN_CONFIG_MOUNTFROM")? else {
+        return Ok(false);
+    };
+    let (fstype, device) = mountfrom
+        .split_once(':')
+        .with_context(|| format!("KRUN_CONFIG_MOUNTFROM={mountfrom} is not <fstype>:<device>"))?;
+
+    let _ = std::fs::create_dir_all(CONFIG_MOUNT);
 
     let fstype_key = c"fstype";
-    let fstype_val = c"cd9660";
+    let fstype_val = CString::new(fstype).unwrap();
     let fspath_key = c"fspath";
-    let fspath_cstr = CString::new(ISO_MOUNT).unwrap();
+    let fspath_cstr = CString::new(CONFIG_MOUNT).unwrap();
+    let from_cstr = CString::new(device).unwrap();
     let from_key = c"from";
-    let from_cstr = CString::new(ISO_DEV).unwrap();
 
     let mut iov = [
         libc::iovec {
@@ -93,7 +126,7 @@ pub fn mount_config_iso() -> bool {
         },
         libc::iovec {
             iov_base: fstype_val.as_ptr() as *mut _,
-            iov_len: fstype_val.to_bytes_with_nul().len(),
+            iov_len: fstype_val.as_bytes_with_nul().len(),
         },
         libc::iovec {
             iov_base: fspath_key.as_ptr() as *mut _,
@@ -113,10 +146,13 @@ pub fn mount_config_iso() -> bool {
         },
     ];
 
-    unsafe { libc::nmount(iov.as_mut_ptr(), iov.len() as u32, libc::MNT_RDONLY) == 0 }
+    if unsafe { libc::nmount(iov.as_mut_ptr(), iov.len() as u32, libc::MNT_RDONLY) } < 0 {
+        return Err(io::Error::last_os_error()).with_context(|| format!("mount {mountfrom}"));
+    }
+    Ok(true)
 }
 
-pub fn unmount_config_iso() {
-    let mount_cstr = CString::new(ISO_MOUNT).unwrap();
+pub fn unmount_config_disk() {
+    let mount_cstr = CString::new(CONFIG_MOUNT).unwrap();
     unsafe { libc::unmount(mount_cstr.as_ptr(), 0) };
 }

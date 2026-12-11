@@ -1,8 +1,4 @@
-#[cfg(target_os = "freebsd")]
-use crate::freebsd::ISO_CONFIG_PATH;
 use std::fs;
-#[cfg(target_os = "freebsd")]
-use std::path::Path;
 
 use anyhow::{Context, Result};
 use krun_init_common::init_schema::ConfigSchema;
@@ -11,16 +7,9 @@ use krun_init_common::init_schema::Mount;
 
 const CONFIG_FILE_PATH: &str = "/.krun_config";
 
-pub fn load() -> Result<ConfigSchema> {
-    #[cfg(target_os = "freebsd")]
-    let path = if Path::new(ISO_CONFIG_PATH).exists() {
-        ISO_CONFIG_PATH
-    } else {
-        CONFIG_FILE_PATH
-    };
-    #[cfg(not(target_os = "freebsd"))]
-    let path = CONFIG_FILE_PATH;
-
+/// Read the configuration from `path`, by default from the root filesystem.
+pub fn load(path: Option<&str>) -> Result<ConfigSchema> {
+    let path = path.unwrap_or(CONFIG_FILE_PATH);
     let data = fs::read(path).with_context(|| format!("read {path}"))?;
     serde_json::from_slice(&data).with_context(|| format!("parse {path}"))
 }
