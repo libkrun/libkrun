@@ -88,7 +88,7 @@ pub fn workload_is_pid1() -> bool {
 
 pub fn run_workload(
     argv: &[String],
-    #[cfg(target_os = "linux")] control_server: Option<krun_init_common::server::Server>,
+    #[cfg(target_os = "linux")] control_server: Option<crate::server::Server>,
 ) -> ! {
     if workload_is_pid1() {
         exec_workload(argv);
