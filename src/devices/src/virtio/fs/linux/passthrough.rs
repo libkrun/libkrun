@@ -28,8 +28,6 @@ use super::super::inode_alloc::InodeAllocator;
 use super::super::multikey::MultikeyBTreeMap;
 pub use super::super::{CachePolicy, PermissionSemantics};
 
-const CURRENT_DIR_CSTR: &[u8] = b".\0";
-const PARENT_DIR_CSTR: &[u8] = b"..\0";
 const EMPTY_CSTR: &[u8] = b"\0";
 const PROC_CSTR: &[u8] = b"/proc/self/fd\0";
 
@@ -578,6 +576,7 @@ impl PassthroughFs {
         }
 
         let mut rem = &buf[..];
+        let mut added = false;
         while !rem.is_empty() {
             // We only use debug asserts here because these values are coming from the kernel and we
             // trust them implicitly.
@@ -600,7 +599,7 @@ impl PassthroughFs {
                 .position(|&a| a == 0)
                 .expect("LinuxDirent64 name not NUL-terminated");
             let name = &name[..term];
-            let res = if name.starts_with(CURRENT_DIR_CSTR) || name.starts_with(PARENT_DIR_CSTR) {
+            let res = if name == b"." || name == b".." {
                 // We don't want to report the "." and ".." entries. However, returning `Ok(0)` will
                 // break the loop so return `Ok` with a non-zero value instead.
                 Ok(1)
@@ -611,6 +610,7 @@ impl PassthroughFs {
                     type_: u32::from(dirent64.d_ty),
                     name,
                 })
+                .inspect(|&n| added |= n > 0)
             };
 
             debug_assert!(
@@ -621,6 +621,9 @@ impl PassthroughFs {
             match res {
                 Ok(0) => break,
                 Ok(_) => rem = &rem[dirent64.d_reclen as usize..],
+                // Failing the reply would drop the entries already in it, and the kernel
+                // would never forget them: send those instead, as the macOS backend does.
+                Err(_) if added => break,
                 Err(e) => return Err(e),
             }
         }
@@ -1096,9 +1099,19 @@ impl FileSystem for PassthroughFs {
             // interior '\0' bytes. We trust the kernel to provide us with properly formatted data
             // so we'll just skip the checks here.
             let name = unsafe { CStr::from_bytes_with_nul_unchecked(dir_entry.name) };
-            let entry = self.lookup(ctx, inode, name)?;
-
-            add_entry(dir_entry, entry)
+            let entry = match self.lookup(ctx, inode, name) {
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                    return add_entry(dir_entry, Entry::without_attributes());
+                }
+                entry => entry?,
+            };
+            let looked_up = entry.inode;
+            let added = add_entry(dir_entry, entry);
+            // The kernel never sees an entry that is not added, so it never forgets it.
+            if !matches!(added, Ok(n) if n > 0) {
+                forget_one(&mut self.inodes.write().unwrap(), looked_up, 1);
+            }
+            added
         })
     }
 
