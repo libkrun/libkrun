@@ -1086,7 +1086,9 @@ pub fn build_microvm(
         };
 
         let output: Option<Box<dyn io::Write + Send>> = if s.output_fd >= 0 {
-            Some(Box::new(unsafe { File::from_raw_fd(s.output_fd) }))
+            Some(Box::new(BlockingOutput(unsafe {
+                File::from_raw_fd(s.output_fd)
+            })))
         } else {
             None
         };
@@ -2432,6 +2434,35 @@ pub fn setup_serial_device(
     Ok(serial)
 }
 
+/// Waits instead of dropping serial output when the descriptor is full: the virtio console sets
+/// O_NONBLOCK on the open file description it may share with the serial port.
+#[cfg(unix)]
+struct BlockingOutput(File);
+
+#[cfg(unix)]
+impl io::Write for BlockingOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            match io::Write::write(&mut self.0, buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let mut pollfd = libc::pollfd {
+                        fd: self.0.as_raw_fd(),
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    };
+                    // SAFETY: one valid pollfd; if poll fails, the next write reports the error.
+                    unsafe { libc::poll(&mut pollfd, 1, -1) };
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::Write::flush(&mut self.0)
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn attach_legacy_devices(
     vm: &Vm,
@@ -3110,6 +3141,45 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!(vcpu_vec.len(), vcpu_count as usize);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_serial_output_waits_for_a_full_nonblocking_descriptor() {
+        use std::io::{Read, Write};
+        use std::thread;
+        use std::time::Duration;
+
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let (mut reader, writer) =
+            unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+        let flags = unsafe { libc::fcntl(fds[1], libc::F_GETFL) };
+        assert_eq!(
+            unsafe { libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK) },
+            0
+        );
+
+        let mut output = BlockingOutput(writer);
+        let mut filled = 0;
+        loop {
+            match output.0.write(&[0; 4096]) {
+                Ok(n) => filled += n,
+                Err(e) => {
+                    assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                    break;
+                }
+            }
+        }
+        let drain = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            let mut buf = vec![0; filled + 1];
+            reader.read_exact(&mut buf).unwrap();
+            buf[filled]
+        });
+
+        output.write_all(&[7]).unwrap();
+        assert_eq!(drain.join().unwrap(), 7);
     }
 
     #[test]
