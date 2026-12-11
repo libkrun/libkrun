@@ -43,7 +43,24 @@ typedef struct {
     size_t len;
 } KrunStr;
 
+typedef struct {
+    const uint8_t* data;
+    size_t len;
+} KrunBytes;
+
 #define KRUN_STR(s) ((KrunStr){ .data = (s), .len = (s) ? strlen(s) : 0 })
+#if defined(__GNUC__)
+#define KRUN_BYTES(arr) ({ \
+    _Static_assert( \
+        !__builtin_types_compatible_p(typeof(arr), typeof(&(arr)[0])), \
+        "KRUN_BYTES() requires an array, not a pointer"); \
+    ((KrunBytes){ .data = (const uint8_t*)(arr), .len = sizeof(arr) }); \
+})
+#else
+#define KRUN_BYTES(arr) \
+    ((KrunBytes){ .data = (const uint8_t*)(arr), .len = sizeof(arr) })
+#endif
+
 /* Count virtual method slots in the caller's vtable type, including gaps, excluding drop. */
 #define KRUN_VTABLE_LEN(T) \
     ((uint16_t)((sizeof(T) - offsetof(T, drop) - sizeof(((T*)0)->drop)) / sizeof(((T*)0)->drop)))
@@ -151,6 +168,16 @@ typedef void (*krun_init_free_object_array_fn)(KrunObjectArray a);
 /** Start building a new init configuration. */
 KrunInitBuilder krun_init_config_builder();
 typedef KrunInitBuilder (*krun_init_config_builder_fn)();
+/**
+ * The serialized configuration, for a guest that does not receive it
+ * through `apply`, such as a FreeBSD guest reading it from a config disk.
+ * Its format is private to libkrun and the bundled init.
+ *
+ * The bytes are not NUL-terminated and stay valid until the `Config` is
+ * dropped.
+ */
+KrunBytes krun_init_config_config_bytes(KrunInitConfig handle);
+typedef KrunBytes (*krun_init_config_config_bytes_fn)(KrunInitConfig handle);
 /**
  * Apply this init configuration to a VM's filesystem overlay and payload.
  *

@@ -175,6 +175,14 @@
         }
       }
     },
+    "[u8]": {
+      "kind": {
+        "bytes": {
+          "c_name": "KrunBytes"
+        }
+      },
+      "bless": "bytes"
+    },
     "bool": {
       "kind": {
         "primitive": {
@@ -237,6 +245,25 @@
             "type": "Builder"
           },
           "ffi_name": "krun_init_config_builder"
+        },
+        {
+          "name": "config_bytes",
+          "doc": [
+            " The serialized configuration, for a guest that does not receive it",
+            " through `apply`, such as a FreeBSD guest reading it from a config disk.",
+            " Its format is private to libkrun and the bundled init.",
+            "",
+            " The bytes are not NUL-terminated and stay valid until the `Config` is",
+            " dropped."
+          ],
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "[u8]",
+            "ref_kind": "shared"
+          },
+          "ffi_name": "krun_init_config_config_bytes"
         },
         {
           "name": "apply",
