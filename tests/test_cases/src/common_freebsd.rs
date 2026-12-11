@@ -34,8 +34,8 @@ pub fn freebsd_assets() -> Option<FreeBsdAssets> {
 
 /// Create a `KRUN_CONFIG`-labelled ISO inside the test's tmp directory and return its path.
 ///
-/// `init-freebsd` identifies the config disk by its ISO volume label (`/dev/iso9660/KRUN_CONFIG`),
-/// not by vtbd index, so the label is mandatory.
+/// The kernel command line names the config disk for `init-freebsd` by this ISO volume label
+/// (`KRUN_CONFIG_MOUNTFROM=cd9660:/dev/iso9660/KRUN_CONFIG`), not by vtbd index.
 fn create_config_iso(test_case: &str, tmp_dir: &Path) -> anyhow::Result<PathBuf> {
     let staging = tmp_dir.join("krun_config");
     std::fs::create_dir(&staging).context("create krun_config staging dir")?;
@@ -198,12 +198,12 @@ fn do_setup_and_enter(
     #[cfg(target_arch = "x86_64")]
     let (kernel_format, cmdline) = (
         krun::KernelFormat::Elf,
-        "vfs.root.mountfrom=cd9660:/dev/vtbd0 boot_mute=YES init_path=/init-freebsd".to_string(),
+        "vfs.root.mountfrom=cd9660:/dev/vtbd0 boot_mute=YES init_path=/init-freebsd KRUN_CONFIG_MOUNTFROM=cd9660:/dev/iso9660/KRUN_CONFIG".to_string(),
     );
     #[cfg(not(target_arch = "x86_64"))]
     let (kernel_format, cmdline) = (
         krun::KernelFormat::Raw,
-        "FreeBSD:vfs.root.mountfrom=cd9660:/dev/vtbd0 -mq init_path=/init-freebsd".to_string(),
+        "FreeBSD:vfs.root.mountfrom=cd9660:/dev/vtbd0 -mq init_path=/init-freebsd KRUN_CONFIG_MOUNTFROM=cd9660:/dev/iso9660/KRUN_CONFIG".to_string(),
     );
 
     let payload = krun::Payload::load_external(
@@ -233,7 +233,7 @@ fn do_setup_and_enter(
     .map_err(|e| anyhow::anyhow!("BlockDevice vtbd0: {e:?}"))?;
     rootfs_block.set_read_only(true);
 
-    // vtbd1: config ISO (init-freebsd finds it by KRUN_CONFIG volume label)
+    // vtbd1: config ISO (named by KRUN_CONFIG_MOUNTFROM on the kernel command line)
     let mut config_block = krun::BlockDevice::new(
         "vtbd1",
         config_iso.to_str().context("config iso path not UTF-8")?,
