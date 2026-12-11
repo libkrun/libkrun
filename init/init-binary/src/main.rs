@@ -7,6 +7,8 @@ mod exec;
 mod freebsd;
 #[cfg(target_os = "linux")]
 mod fs;
+#[cfg(target_os = "linux")]
+mod server;
 #[cfg(feature = "timesync")]
 mod timesync;
 
@@ -168,7 +170,7 @@ fn main() -> anyhow::Result<()> {
             eprintln!("control server: not available when the workload runs as PID 1");
             return None;
         }
-        krun_init_common::server::Server::bind(port)
+        server::Server::bind(port)
             .inspect_err(|e| eprintln!("control server: {e}"))
             .ok()
     });

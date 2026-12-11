@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::control::{
+use krun_init_common::control::{
     self, ExecSpec, ExitStatus, Failure, IO_CHUNK_LEN, PROTOCOL_VERSION, Request, Response,
     STDIN_WINDOW, WindowSize,
 };
@@ -982,8 +982,8 @@ fn host_to_guest(sock: &OwnedFd, mut input: Input, pidfd: &OwnedFd, writer: &Mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{Connection, Session, SessionIo};
-    use crate::control::STDIN_WINDOW;
+    use krun_init_common::client::{Connection, Session, SessionIo};
+    use krun_init_common::control::STDIN_WINDOW;
     use std::fs::File;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::os::unix::process::ExitStatusExt;
@@ -1272,7 +1272,7 @@ mod tests {
                 ..sh("id -u")
             };
             match connect(None).exec(&spec) {
-                Err(crate::client::ClientError::SpawnFailed(f)) => {
+                Err(krun_init_common::client::ClientError::SpawnFailed(f)) => {
                     assert_eq!(f.errno, libc::EINVAL)
                 }
                 other => panic!("unexpected result: {other:?}"),
@@ -1413,7 +1413,7 @@ mod tests {
             ..ExecSpec::default()
         };
         match connect(None).exec(&spec) {
-            Err(crate::client::ClientError::ExecutableNotFound(f)) => {
+            Err(krun_init_common::client::ClientError::ExecutableNotFound(f)) => {
                 assert_eq!(f.errno, libc::ENOENT)
             }
             other => panic!("unexpected result: {other:?}"),
@@ -1538,7 +1538,9 @@ mod tests {
             .unwrap()
             .signal_entrypoint(libc::SIGTERM)
         {
-            Err(crate::client::ClientError::Rejected(f)) => assert_eq!(f.errno, libc::ESRCH),
+            Err(krun_init_common::client::ClientError::Rejected(f)) => {
+                assert_eq!(f.errno, libc::ESRCH)
+            }
             other => panic!("unexpected result: {other:?}"),
         }
     }
@@ -1554,7 +1556,9 @@ mod tests {
     #[test]
     fn signal_entrypoint_without_workload_is_rejected() {
         match connect(None).signal_entrypoint(libc::SIGTERM) {
-            Err(crate::client::ClientError::Rejected(f)) => assert_eq!(f.errno, libc::ESRCH),
+            Err(krun_init_common::client::ClientError::Rejected(f)) => {
+                assert_eq!(f.errno, libc::ESRCH)
+            }
             other => panic!("unexpected result: {other:?}"),
         }
     }

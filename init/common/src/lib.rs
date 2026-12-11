@@ -10,6 +10,3 @@ pub mod control;
 
 #[cfg(all(feature = "client", unix))]
 pub mod client;
-
-#[cfg(all(feature = "server", target_os = "linux"))]
-pub mod server;
