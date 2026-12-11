@@ -2,7 +2,7 @@
 //
 // Boots a VM with NO host filesystem — the root virtiofs is backed entirely
 // by virtual inodes: init.krun (one-shot), the guest-agent binary (one-shot),
-// a .krun_config.json (one-shot), persistent test files, and virtual
+// a .krun_config (one-shot), persistent test files, and virtual
 // directories as mount points for /dev, /proc, /sys.
 
 use macros::{guest, host};
@@ -91,8 +91,8 @@ mod guest {
         fn in_guest(self: Box<Self>) {
             // --- One-shot files should be gone ---
             assert!(
-                !Path::new("/.krun_config.json").exists(),
-                ".krun_config.json should be gone (one-shot)"
+                !Path::new("/.krun_config").exists(),
+                ".krun_config should be gone (one-shot)"
             );
             assert!(
                 !Path::new("/init.krun").exists(),
