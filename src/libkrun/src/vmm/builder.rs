@@ -168,6 +168,8 @@ pub enum StartMicrovmError {
     ImageZstdLoadKernel(linux_loader::loader::Error),
     /// Cannot open the file containing the kernel code.
     ImageZstdOpenKernel(io::Error),
+    /// The initrd would overlap the kernel, which ends at the given address.
+    InitrdDoesNotFit(u64, usize),
     /// Cannot load initrd due to an invalid memory configuration.
     InitrdLoad,
     /// Cannot load initrd due to an invalid image.
@@ -366,6 +368,11 @@ impl Display for StartMicrovmError {
             ImageZstdOpenKernel(ref err) => {
                 write!(f, "Cannot open the file containing the kernel code. {err}")
             }
+            InitrdDoesNotFit(kernel_end, size) => write!(
+                f,
+                "The initrd doesn't fit in the microVM memory above the kernel \
+                 (kernel_end={kernel_end:#x}, size={size})"
+            ),
             InitrdLoad => write!(
                 f,
                 "Cannot load initrd due to an invalid memory configuration."
@@ -1649,7 +1656,7 @@ fn load_external_kernel(
 > {
     #[allow(unused_mut)]
     let mut pvh = false;
-    let entry_addr = match external_kernel.format {
+    let (entry_addr, kernel_end) = match external_kernel.format {
         // Raw images are treated as bundled kernels on x86_64
         #[cfg(target_arch = "x86_64")]
         KernelFormat::Raw => unreachable!(),
@@ -1658,7 +1665,7 @@ fn load_external_kernel(
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::RawOpenKernel)?;
             guest_mem.write(&data, GuestAddress(0x8000_0000)).unwrap();
-            GuestAddress(0x8000_0000)
+            (GuestAddress(0x8000_0000), 0x8000_0000 + data.len() as u64)
         }
         #[cfg(target_arch = "x86_64")]
         KernelFormat::Elf => {
@@ -1669,13 +1676,14 @@ fn load_external_kernel(
                 .map_err(StartMicrovmError::ElfOpenKernel)?;
             let load_result = loader::Elf::load(guest_mem, None, &mut file, None)
                 .map_err(StartMicrovmError::ElfLoadKernel)?;
-            match load_result.pvh_boot_cap {
+            let entry_addr = match load_result.pvh_boot_cap {
                 loader::PvhBootCapability::PvhEntryPresent(guest_address) => {
                     pvh = true;
                     guest_address
                 }
                 _ => load_result.kernel_load,
-            }
+            };
+            (entry_addr, load_result.kernel_end)
         }
         #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
         KernelFormat::PeGz => {
@@ -1694,7 +1702,10 @@ fn load_external_kernel(
                 guest_mem
                     .write(&kernel_data, GuestAddress(0x8000_0000))
                     .unwrap();
-                GuestAddress(0x8000_0000)
+                (
+                    GuestAddress(0x8000_0000),
+                    0x8000_0000 + kernel_data.len() as u64,
+                )
             } else {
                 return Err(StartMicrovmError::PeGzInvalid);
             }
@@ -1717,7 +1728,7 @@ fn load_external_kernel(
                     None,
                 )
                 .map_err(StartMicrovmError::ImageBz2LoadKernel)?;
-                load_result.kernel_load
+                (load_result.kernel_load, load_result.kernel_end)
             } else {
                 return Err(StartMicrovmError::ImageBz2Invalid);
             }
@@ -1743,7 +1754,7 @@ fn load_external_kernel(
                     None,
                 )
                 .map_err(StartMicrovmError::ImageGzLoadKernel)?;
-                load_result.kernel_load
+                (load_result.kernel_load, load_result.kernel_end)
             } else {
                 return Err(StartMicrovmError::ImageGzInvalid);
             }
@@ -1767,7 +1778,7 @@ fn load_external_kernel(
                     None,
                 )
                 .map_err(StartMicrovmError::ImageZstdLoadKernel)?;
-                load_result.kernel_load
+                (load_result.kernel_load, load_result.kernel_end)
             } else {
                 return Err(StartMicrovmError::ImageZstdInvalid);
             }
@@ -1779,9 +1790,12 @@ fn load_external_kernel(
 
     let initrd_config = if let Some(initramfs_path) = &external_kernel.initramfs_path {
         let data = std::fs::read(initramfs_path).map_err(StartMicrovmError::InitrdRead)?;
+        if arch_mem_info.initrd_addr < kernel_end {
+            return Err(StartMicrovmError::InitrdDoesNotFit(kernel_end, data.len()));
+        }
         guest_mem
-            .write(&data, GuestAddress(arch_mem_info.initrd_addr))
-            .unwrap();
+            .write_slice(&data, GuestAddress(arch_mem_info.initrd_addr))
+            .map_err(|_| StartMicrovmError::InitrdLoad)?;
         Some(InitrdConfig {
             address: GuestAddress(arch_mem_info.initrd_addr),
             size: data.len(),
@@ -2847,6 +2861,9 @@ pub fn setup_terminal_raw_mode(
 #[cfg(not(target_os = "windows"))]
 #[cfg(test)]
 pub mod tests {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use std::{env, fs, process};
+
     use super::*;
     use crate::vmm::vmm_config::kernel_bundle::KernelBundle;
 
@@ -3173,5 +3190,76 @@ pub mod tests {
     fn test_kernel_cmdline_err_to_startuvm_err() {
         let err = StartMicrovmError::from(kernel::cmdline::Error::HasSpace);
         let _ = format!("{err}{err:?}");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn elf_with_one_segment(load_addr: u64, segment: &[u8]) -> Vec<u8> {
+        const EHDR_SIZE: usize = 64;
+        const PHDR_SIZE: usize = 56;
+        const E_ENTRY: usize = 24;
+        const E_PHOFF: usize = 32;
+        const E_PHENTSIZE: usize = 54;
+        const E_PHNUM: usize = 56;
+        const P_OFFSET: usize = EHDR_SIZE + 8;
+        const P_PADDR: usize = EHDR_SIZE + 24;
+        const P_FILESZ: usize = EHDR_SIZE + 32;
+        const P_MEMSZ: usize = EHDR_SIZE + 40;
+        const PT_LOAD: u32 = 1;
+
+        let size = segment.len() as u64;
+        let mut elf = vec![0; EHDR_SIZE + PHDR_SIZE];
+        let mut put = |offset: usize, bytes: &[u8]| {
+            elf[offset..offset + bytes.len()].copy_from_slice(bytes);
+        };
+        put(0, b"\x7fELF\x02\x01\x01");
+        put(E_ENTRY, &load_addr.to_le_bytes());
+        put(E_PHOFF, &(EHDR_SIZE as u64).to_le_bytes());
+        put(E_PHENTSIZE, &(PHDR_SIZE as u16).to_le_bytes());
+        put(E_PHNUM, &1u16.to_le_bytes());
+        put(EHDR_SIZE, &PT_LOAD.to_le_bytes());
+        put(P_OFFSET, &((EHDR_SIZE + PHDR_SIZE) as u64).to_le_bytes());
+        put(P_PADDR, &load_addr.to_le_bytes());
+        put(P_FILESZ, &size.to_le_bytes());
+        put(P_MEMSZ, &size.to_le_bytes());
+        elf.extend_from_slice(segment);
+        elf
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn test_external_initramfs_must_not_overlap_the_kernel() {
+        let id = process::id();
+        let kernel_path = env::temp_dir().join(format!("krun-test-kernel-{id}.elf"));
+        let initramfs_path = env::temp_dir().join(format!("krun-test-initramfs-{id}"));
+        fs::write(&kernel_path, elf_with_one_segment(0x1000, &[0; 4])).unwrap();
+        fs::write(&initramfs_path, [0; 16]).unwrap();
+        let external_kernel = ExternalKernel {
+            path: kernel_path.clone(),
+            format: KernelFormat::Elf,
+            initramfs_path: Some(initramfs_path.clone()),
+            initramfs_size: 16,
+            cmdline: None,
+        };
+        let guest_mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x20_000)]).unwrap();
+
+        let below_kernel_end = ArchMemoryInfo {
+            initrd_addr: 0x1000,
+            ..Default::default()
+        };
+        assert!(matches!(
+            load_external_kernel(&guest_mem, &below_kernel_end, &external_kernel),
+            Err(StartMicrovmError::InitrdDoesNotFit(0x1004, 16))
+        ));
+
+        let above_kernel_end = ArchMemoryInfo {
+            initrd_addr: 0x10_000,
+            ..Default::default()
+        };
+        let (_, initrd, _, _) =
+            load_external_kernel(&guest_mem, &above_kernel_end, &external_kernel).unwrap();
+        assert_eq!(initrd.unwrap().address, GuestAddress(0x10_000));
+
+        fs::remove_file(kernel_path).unwrap();
+        fs::remove_file(initramfs_path).unwrap();
     }
 }
