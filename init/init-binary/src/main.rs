@@ -72,7 +72,7 @@ fn main() -> anyhow::Result<()> {
     // Load config before block root pivot — /.krun_config lives on the
     // initial (virtiofs) root and is inaccessible after pivot_root.
     #[cfg(target_os = "linux")]
-    let cfg = config::load()?;
+    let cfg = config::load(None)?;
     #[cfg(target_os = "linux")]
     let tmpfs = config::tmpfs_destination(&cfg.mounts, fs::is_mount_point);
 
@@ -105,14 +105,17 @@ fn main() -> anyhow::Result<()> {
     }
 
     #[cfg(target_os = "freebsd")]
-    let iso_mounted = freebsd::mount_config_iso();
-
-    #[cfg(not(target_os = "linux"))]
-    let cfg = config::load()?;
+    let config_mounted = freebsd::mount_config_disk()?;
 
     #[cfg(target_os = "freebsd")]
-    if iso_mounted {
-        freebsd::unmount_config_iso();
+    let cfg = config::load(config_mounted.then_some(freebsd::CONFIG_DISK_PATH))?;
+
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let cfg = config::load(None)?;
+
+    #[cfg(target_os = "freebsd")]
+    if config_mounted {
+        freebsd::unmount_config_disk();
     }
 
     #[cfg(target_os = "linux")]
