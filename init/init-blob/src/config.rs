@@ -8,14 +8,14 @@
 
 use std::borrow::Cow;
 
-#[cfg(unix)]
-use crate::init_schema::ControlServerConfig;
-use crate::init_schema::{ConfigSchema, Mount};
 use crate::oci_schema::OciSchema;
 #[cfg(feature = "ffi")]
 use crate::{FfiBorrow, FfiType};
 #[cfg(unix)]
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
+#[cfg(unix)]
+use krun_init_common::init_schema::ControlServerConfig;
+use krun_init_common::init_schema::{ConfigSchema, Mount, Rlimit, RootDisk};
 
 #[cfg(feature = "krun")]
 pub type VmmError = krun::VmmError;
@@ -78,10 +78,11 @@ pub(crate) struct ControlEndpoint {
 
 /// Built init configuration. Immutable after construction.
 ///
-/// Holds the init binary and serialized config JSON as guest files.
+/// Holds the init binary and the serialized configuration as guest files.
 /// The caller **must keep this value alive for the entire lifetime of the VM**.
 pub struct Config {
-    files: Vec<GuestFile>,
+    init: GuestFile,
+    config: GuestFile,
     #[cfg(unix)]
     control: Option<ControlEndpoint>,
 }
@@ -92,6 +93,16 @@ impl Config {
     /// Start building a new init configuration.
     pub fn builder() -> Builder {
         Builder::default()
+    }
+
+    /// The serialized configuration, for a guest that does not receive it
+    /// through `apply`, such as a FreeBSD guest reading it from a config disk.
+    /// Its format is private to libkrun and the bundled init.
+    ///
+    /// The bytes are not NUL-terminated and stay valid until the `Config` is
+    /// dropped.
+    pub fn config_bytes(&self) -> &[u8] {
+        &self.config.data
     }
 
     /// Apply this init configuration to a VM's filesystem overlay and payload.
@@ -154,7 +165,7 @@ impl Config {
         ])
         .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
 
-        for file in &self.files {
+        for file in [&self.init, &self.config] {
             overlay
                 .add_file(file.path, &file.data, file.mode, file.one_shot)
                 .map_err(ApplyError::OverlayError)?;
@@ -169,6 +180,16 @@ impl Config {
     /// Start building a new init configuration.
     pub fn builder() -> Builder {
         Builder::default()
+    }
+
+    /// The serialized configuration, for a guest that does not receive it
+    /// through `apply`, such as a FreeBSD guest reading it from a config disk.
+    /// Its format is private to libkrun and the bundled init.
+    ///
+    /// The bytes are not NUL-terminated and stay valid until the `Config` is
+    /// dropped.
+    pub fn config_bytes(&self) -> &[u8] {
+        &self.config.data
     }
 
     /// Apply this init configuration using statically-linked libkrun types.
@@ -206,7 +227,7 @@ impl Config {
         overlay: &mut krun::FsOverlay<'a>,
         payload: &mut krun::Payload,
     ) -> Result<(), ApplyError> {
-        for file in &self.files {
+        for file in [&self.init, &self.config] {
             overlay
                 .add_file(file.path, &file.data, file.mode, file.one_shot)
                 .map_err(ApplyError::OverlayError)?;
@@ -221,7 +242,6 @@ impl Config {
 #[cfg_attr(not(unix), derive(Default))]
 pub struct Builder {
     inner: ConfigSchema,
-    rlimits: Vec<String>,
     #[cfg(unix)]
     control_socket: Option<String>,
     #[cfg(unix)]
@@ -233,7 +253,6 @@ impl Default for Builder {
     fn default() -> Self {
         Self {
             inner: ConfigSchema::default(),
-            rlimits: Vec::new(),
             control_socket: None,
             control_vsock_port: DEFAULT_VSOCK_PORT,
         }
@@ -247,6 +266,7 @@ impl Builder {
     /// Unknown fields are silently ignored. The caller can further
     /// modify the builder (e.g. add rlimits, mounts) before calling
     /// [`build()`](Self::build).
+    #[cfg_attr(not(unix), allow(clippy::needless_update))]
     pub fn from_oci_json(json: &str) -> Result<Self, ConfigError> {
         let oci: OciSchema = serde_json::from_str(json)
             .map_err(|e| ConfigError::InvalidJson(e.to_string().into()))?;
@@ -292,6 +312,12 @@ impl Builder {
         self
     }
 
+    /// Set the guest hostname. Defaults to `localhost`.
+    pub fn hostname(mut self, hostname: &str) -> Self {
+        self.inner.hostname = Some(hostname.to_string());
+        self
+    }
+
     /// Add a mount specification.
     pub fn mount(mut self, destination: &str, fs_type: &str, source: &str) -> Self {
         self.inner.mounts.push(Mount {
@@ -302,21 +328,20 @@ impl Builder {
         self
     }
 
-    /// Append a single resource limit (`"id=cur:max"`, e.g. `"7=0:0"`).
-    pub fn rlimit(mut self, limit: &str) -> Self {
-        self.rlimits.push(limit.to_string());
-        self
-    }
-
-    /// Append multiple resource limits.
-    pub fn rlimits(mut self, limits: &[&str]) -> Self {
-        self.rlimits.extend(limits.iter().map(|s| s.to_string()));
+    /// Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.
+    /// The guest init fails to start when its OS has no such resource.
+    pub fn rlimit(mut self, resource: &str, soft: u64, hard: u64) -> Self {
+        self.inner.rlimits.push(Rlimit {
+            resource: resource.to_string(),
+            soft,
+            hard,
+        });
         self
     }
 
     /// Enable DHCP client in the guest.
     pub fn dhcp(mut self, enable: bool) -> Self {
-        self.inner.dhcp = enable.then_some(true);
+        self.inner.dhcp = enable;
         self
     }
 
@@ -324,7 +349,14 @@ impl Builder {
     /// configuring the interface once. Intended for guests on a physical
     /// network; requires the DHCP client to be enabled.
     pub fn dhcp_renew(mut self, enable: bool) -> Self {
-        self.inner.dhcp_renew = enable.then_some(true);
+        self.inner.dhcp_renew = enable;
+        self
+    }
+
+    /// Exec the workload as PID 1, replacing the guest init, instead of
+    /// running it as a supervised child.
+    pub fn workload_as_pid1(mut self, enable: bool) -> Self {
+        self.inner.workload_as_pid1 = enable;
         self
     }
 
@@ -357,43 +389,18 @@ impl Builder {
         fstype: Option<&str>,
         options: Option<&str>,
     ) -> Self {
-        self.inner
-            .process
-            .env
-            .retain(|e| !e.starts_with("KRUN_BLOCK_ROOT_"));
-        self.inner
-            .process
-            .env
-            .push(format!("KRUN_BLOCK_ROOT_DEVICE={device}"));
-        if let Some(fs) = fstype {
-            self.inner
-                .process
-                .env
-                .push(format!("KRUN_BLOCK_ROOT_FSTYPE={fs}"));
-        }
-        if let Some(opts) = options {
-            self.inner
-                .process
-                .env
-                .push(format!("KRUN_BLOCK_ROOT_OPTIONS={opts}"));
-        }
+        self.inner.root_disk = Some(RootDisk {
+            device: device.to_string(),
+            fstype: fstype.map(str::to_string),
+            options: options.map(str::to_string),
+        });
         self
     }
 
     /// Consume the builder, serialize the config, and return the
     /// finished [`Config`].
+    #[cfg_attr(not(unix), allow(unused_mut))]
     pub fn build(mut self) -> Config {
-        // FIXME: do not mixup user env vars with libkrun internal config.
-        // Inject rlimits as KRUN_RLIMITS env var.
-        if !self.rlimits.is_empty() {
-            let value = self.rlimits.join(",");
-            self.inner
-                .process
-                .env
-                .retain(|e| !e.starts_with("KRUN_RLIMITS="));
-            self.inner.process.env.push(format!("KRUN_RLIMITS={value}"));
-        }
-
         #[cfg(unix)]
         let control = self.control_socket.map(|socket_path| ControlEndpoint {
             socket_path,
@@ -406,25 +413,23 @@ impl Builder {
             });
         }
 
-        let config_json =
+        let config =
             serde_json::to_vec(&self.inner).expect("ConfigSchema serialization cannot fail");
         Config {
             #[cfg(unix)]
             control,
-            files: vec![
-                GuestFile {
-                    path: INIT_PATH,
-                    data: Cow::Borrowed(super::INIT_BINARY),
-                    mode: 0o755,
-                    one_shot: true,
-                },
-                GuestFile {
-                    path: "/.krun_config.json",
-                    data: Cow::Owned(config_json),
-                    mode: 0o644,
-                    one_shot: true,
-                },
-            ],
+            init: GuestFile {
+                path: INIT_PATH,
+                data: Cow::Borrowed(super::INIT_BINARY),
+                mode: 0o755,
+                one_shot: true,
+            },
+            config: GuestFile {
+                path: "/.krun_config",
+                data: Cow::Owned(config),
+                mode: 0o644,
+                one_shot: true,
+            },
         }
     }
 }
@@ -434,8 +439,7 @@ mod tests {
     use super::*;
 
     fn parse_config_json(cfg: &Config) -> serde_json::Value {
-        let config_file = &cfg.files[1];
-        serde_json::from_slice(&config_file.data).unwrap()
+        serde_json::from_slice(cfg.config_bytes()).unwrap()
     }
 
     #[test]
@@ -445,7 +449,7 @@ mod tests {
             .env(&["HOME=/root", "TERM=xterm-256color"])
             .workdir("/home/user")
             .mount("/tmp", "tmpfs", "tmpfs")
-            .rlimits(&["7=0:0"])
+            .rlimit("RLIMIT_NOFILE", 0, 0)
             .build();
 
         let json = parse_config_json(&cfg);
@@ -455,11 +459,13 @@ mod tests {
         );
         assert_eq!(json["process"]["cwd"], "/home/user");
         assert_eq!(json["mounts"][0]["type"], "tmpfs");
-
-        // NOTE: rlimits are currently injected as env var - see FIXME in build()
         assert_eq!(
             json["process"]["env"],
-            serde_json::json!(["HOME=/root", "TERM=xterm-256color", "KRUN_RLIMITS=7=0:0"])
+            serde_json::json!(["HOME=/root", "TERM=xterm-256color"])
+        );
+        assert_eq!(
+            json["rlimits"],
+            serde_json::json!([{"resource": "RLIMIT_NOFILE", "soft": 0, "hard": 0}])
         );
     }
 
@@ -467,7 +473,7 @@ mod tests {
     #[cfg(unix)]
     fn control_server_is_configured_only_with_a_socket() {
         let cfg = Config::builder().args(&["/bin/sh"]).build();
-        assert!(parse_config_json(&cfg).get("control_server").is_none());
+        assert!(parse_config_json(&cfg)["control_server"].is_null());
         assert!(cfg.control.is_none());
 
         let cfg = Config::builder()
@@ -494,19 +500,51 @@ mod tests {
 
     #[test]
     fn from_oci_json() {
-        let json = r#"{"process":{"args":["/bin/sh"],"cwd":"/"}}"#;
+        let json = r#"{"process":{"args":["/bin/sh"],"cwd":"/"},"hostname":"box"}"#;
         let cfg = Builder::from_oci_json(json).unwrap().build();
         let parsed = parse_config_json(&cfg);
         assert_eq!(parsed["process"]["args"], serde_json::json!(["/bin/sh"]));
+        assert_eq!(parsed["hostname"], "box");
+    }
+
+    #[test]
+    fn oci_rlimits_are_converted() {
+        let json = r#"{"process":{"rlimits":[{"type":"RLIMIT_NOFILE","soft":1024,"hard":4096}]}}"#;
+        let cfg = Builder::from_oci_json(json).unwrap().build();
+        assert_eq!(
+            parse_config_json(&cfg)["rlimits"],
+            serde_json::json!([{"resource": "RLIMIT_NOFILE", "soft": 1024, "hard": 4096}])
+        );
     }
 
     #[test]
     fn files_contain_init_and_config() {
         let cfg = Config::builder().args(&["/bin/sh"]).build();
-        assert_eq!(cfg.files.len(), 2);
-        assert_eq!(cfg.files[0].path, INIT_PATH);
-        assert!(!cfg.files[0].data.is_empty());
-        assert_eq!(cfg.files[1].path, "/.krun_config.json");
+        assert_eq!(cfg.init.path, INIT_PATH);
+        assert!(!cfg.init.data.is_empty());
+        assert_eq!(cfg.config.path, "/.krun_config");
+    }
+
+    #[test]
+    fn root_disk_is_serialized() {
+        let cfg = Config::builder()
+            .env_var("FOO=bar")
+            .set_root_disk_remount("/dev/vda", Some("ext4"), None)
+            .build();
+        let json = parse_config_json(&cfg);
+        assert_eq!(
+            json["root_disk"],
+            serde_json::json!({"device": "/dev/vda", "fstype": "ext4", "options": null})
+        );
+        assert_eq!(json["process"]["env"], serde_json::json!(["FOO=bar"]));
+    }
+
+    #[test]
+    fn workload_as_pid1_is_serialized() {
+        let json = parse_config_json(&Config::builder().workload_as_pid1(true).build());
+        assert_eq!(json["workload_as_pid1"], serde_json::json!(true));
+        let json = parse_config_json(&Config::builder().workload_as_pid1(false).build());
+        assert_eq!(json["workload_as_pid1"], serde_json::json!(false));
     }
 
     #[test]
@@ -515,9 +553,8 @@ mod tests {
         assert_eq!(json["dhcp"], serde_json::json!(true));
         assert_eq!(json["dhcp_renew"], serde_json::json!(true));
 
-        // Disabled flags are omitted entirely.
         let json = parse_config_json(&Config::builder().dhcp(false).build());
-        assert!(json.get("dhcp").is_none());
-        assert!(json.get("dhcp_renew").is_none());
+        assert_eq!(json["dhcp"], serde_json::json!(false));
+        assert_eq!(json["dhcp_renew"], serde_json::json!(false));
     }
 }

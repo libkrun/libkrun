@@ -43,7 +43,24 @@ typedef struct {
     size_t len;
 } KrunStr;
 
+typedef struct {
+    const uint8_t* data;
+    size_t len;
+} KrunBytes;
+
 #define KRUN_STR(s) ((KrunStr){ .data = (s), .len = (s) ? strlen(s) : 0 })
+#if defined(__GNUC__)
+#define KRUN_BYTES(arr) ({ \
+    _Static_assert( \
+        !__builtin_types_compatible_p(typeof(arr), typeof(&(arr)[0])), \
+        "KRUN_BYTES() requires an array, not a pointer"); \
+    ((KrunBytes){ .data = (const uint8_t*)(arr), .len = sizeof(arr) }); \
+})
+#else
+#define KRUN_BYTES(arr) \
+    ((KrunBytes){ .data = (const uint8_t*)(arr), .len = sizeof(arr) })
+#endif
+
 /* Count virtual method slots in the caller's vtable type, including gaps, excluding drop. */
 #define KRUN_VTABLE_LEN(T) \
     ((uint16_t)((sizeof(T) - offsetof(T, drop) - sizeof(((T*)0)->drop)) / sizeof(((T*)0)->drop)))
@@ -152,6 +169,16 @@ typedef void (*krun_init_free_object_array_fn)(KrunObjectArray a);
 KrunInitBuilder krun_init_config_builder();
 typedef KrunInitBuilder (*krun_init_config_builder_fn)();
 /**
+ * The serialized configuration, for a guest that does not receive it
+ * through `apply`, such as a FreeBSD guest reading it from a config disk.
+ * Its format is private to libkrun and the bundled init.
+ *
+ * The bytes are not NUL-terminated and stay valid until the `Config` is
+ * dropped.
+ */
+KrunBytes krun_init_config_config_bytes(KrunInitConfig handle);
+typedef KrunBytes (*krun_init_config_config_bytes_fn)(KrunInitConfig handle);
+/**
  * Apply this init configuration to a VM's filesystem overlay and payload.
  *
  * Adds the init binary and associated configuration file(s) as overlay
@@ -202,15 +229,18 @@ typedef void (*krun_init_builder_env_fn)(KrunInitBuilder* handle, const KrunStr*
 /** Set the guest working directory. */
 void krun_init_builder_workdir(KrunInitBuilder* handle, KrunStr dir);
 typedef void (*krun_init_builder_workdir_fn)(KrunInitBuilder* handle, KrunStr dir);
+/** Set the guest hostname. Defaults to `localhost`. */
+void krun_init_builder_hostname(KrunInitBuilder* handle, KrunStr hostname);
+typedef void (*krun_init_builder_hostname_fn)(KrunInitBuilder* handle, KrunStr hostname);
 /** Add a mount specification. */
 void krun_init_builder_mount(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
 typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
-/** Append a single resource limit (`"id=cur:max"`, e.g. `"7=0:0"`). */
-void krun_init_builder_rlimit(KrunInitBuilder* handle, KrunStr limit);
-typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder* handle, KrunStr limit);
-/** Append multiple resource limits. */
-void krun_init_builder_rlimits(KrunInitBuilder* handle, const KrunStr* limits, size_t limits_len);
-typedef void (*krun_init_builder_rlimits_fn)(KrunInitBuilder* handle, const KrunStr* limits, size_t limits_len);
+/**
+ * Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.
+ * The guest init fails to start when its OS has no such resource.
+ */
+void krun_init_builder_rlimit(KrunInitBuilder* handle, KrunStr resource, uint64_t soft, uint64_t hard);
+typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder* handle, KrunStr resource, uint64_t soft, uint64_t hard);
 /** Enable DHCP client in the guest. */
 void krun_init_builder_dhcp(KrunInitBuilder* handle, bool enable);
 typedef void (*krun_init_builder_dhcp_fn)(KrunInitBuilder* handle, bool enable);
@@ -221,6 +251,12 @@ typedef void (*krun_init_builder_dhcp_fn)(KrunInitBuilder* handle, bool enable);
  */
 void krun_init_builder_dhcp_renew(KrunInitBuilder* handle, bool enable);
 typedef void (*krun_init_builder_dhcp_renew_fn)(KrunInitBuilder* handle, bool enable);
+/**
+ * Exec the workload as PID 1, replacing the guest init, instead of
+ * running it as a supervised child.
+ */
+void krun_init_builder_workload_as_pid1(KrunInitBuilder* handle, bool enable);
+typedef void (*krun_init_builder_workload_as_pid1_fn)(KrunInitBuilder* handle, bool enable);
 #if (defined(__unix__) || defined(__APPLE__))
 /**
  * Run a control server in the guest and expose it to the host as the

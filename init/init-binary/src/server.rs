@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::control::{
+use crate::rlimit::ResourceLimit;
+use krun_init_common::control::{
     self, ExecSpec, ExitStatus, Failure, IO_CHUNK_LEN, PROTOCOL_VERSION, Request, Response,
     STDIN_WINDOW, WindowSize,
 };
@@ -39,12 +40,14 @@ impl Server {
     }
 
     /// Start accepting after the workload fork so init forks while
-    /// single-threaded. Only the host CID is accepted.
-    pub fn start(self, workload: i32) -> io::Result<()> {
+    /// single-threaded. Only the host CID is accepted. Started processes get
+    /// the workload's `rlimits`.
+    pub fn start(self, workload: i32, rlimits: Vec<ResourceLimit>) -> io::Result<()> {
         let workload = Arc::new(pidfd_open(workload)?);
+        let rlimits = Arc::from(rlimits);
         thread::Builder::new()
             .name("krun-control".into())
-            .spawn(move || accept_loop(self.listener, workload))?;
+            .spawn(move || accept_loop(self.listener, workload, rlimits))?;
         Ok(())
     }
 }
@@ -87,7 +90,7 @@ fn vsock_listen(port: u32) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-fn accept_loop(listener: OwnedFd, workload: Arc<OwnedFd>) {
+fn accept_loop(listener: OwnedFd, workload: Arc<OwnedFd>, rlimits: Arc<[ResourceLimit]>) {
     loop {
         let fd = unsafe {
             libc::accept4(
@@ -124,8 +127,9 @@ fn accept_loop(listener: OwnedFd, workload: Arc<OwnedFd>) {
             continue;
         }
         let workload = workload.clone();
+        let rlimits = rlimits.clone();
         thread::spawn(move || {
-            if let Err(e) = handle_connection(fd, Some(workload)) {
+            if let Err(e) = handle_connection(fd, Some(workload), &rlimits) {
                 eprintln!("krun-init: control server: {e}");
             }
         });
@@ -197,7 +201,11 @@ fn failure(errno: i32, what: &str) -> Failure {
 }
 
 /// Serve one connection until its request is complete.
-pub fn handle_connection(sock: OwnedFd, workload: Option<Arc<OwnedFd>>) -> io::Result<()> {
+pub fn handle_connection(
+    sock: OwnedFd,
+    workload: Option<Arc<OwnedFd>>,
+    rlimits: &[ResourceLimit],
+) -> io::Result<()> {
     let sock = Arc::new(sock);
     let mut io = FdIo(sock.as_fd());
 
@@ -233,7 +241,7 @@ pub fn handle_connection(sock: OwnedFd, workload: Option<Arc<OwnedFd>>) -> io::R
             };
             control::write(&mut io, &response)
         }
-        Request::Exec(spec) => match spawn(&spec) {
+        Request::Exec(spec) => match spawn(&spec, rlimits) {
             Ok(child) => start_relay(sock, child),
             Err(f) => control::write(&mut io, &Response::Failed(f)),
         },
@@ -310,6 +318,7 @@ impl Credentials {
 const STEP_CHDIR: u8 = 1;
 const STEP_CREDENTIALS: u8 = 2;
 const STEP_EXEC: u8 = 3;
+const STEP_RLIMIT: u8 = 4;
 
 fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
@@ -383,7 +392,7 @@ fn io_failure(e: io::Error, what: &str) -> Failure {
     failure(e.raw_os_error().unwrap_or(libc::EIO), what)
 }
 
-fn spawn(spec: &ExecSpec) -> Result<Child, Failure> {
+fn spawn(spec: &ExecSpec, rlimits: &[ResourceLimit]) -> Result<Child, Failure> {
     if spec.uid == Some(u32::MAX) || spec.gid == Some(u32::MAX) {
         return Err(failure(libc::EINVAL, "uid or gid"));
     }
@@ -469,6 +478,7 @@ fn spawn(spec: &ExecSpec) -> Result<Child, Failure> {
             &child_fds,
             cwd.as_deref(),
             &credentials,
+            rlimits,
             &program,
             argv.as_ptr(),
             envp.as_ptr(),
@@ -486,6 +496,7 @@ fn spawn(spec: &ExecSpec) -> Result<Child, Failure> {
         let what = match report[0] {
             STEP_CHDIR => "chdir",
             STEP_CREDENTIALS => "set credentials",
+            STEP_RLIMIT => "setrlimit",
             _ => "execve",
         };
         return Err(failure(errno, what));
@@ -513,6 +524,7 @@ fn helper_main(
     fds: &ChildFds,
     cwd: Option<&CStr>,
     credentials: &Credentials,
+    rlimits: &[ResourceLimit],
     program: &CStr,
     argv: *const *const libc::c_char,
     envp: *const *const libc::c_char,
@@ -523,7 +535,16 @@ fn helper_main(
             libc::_exit(127);
         }
         if pid == 0 {
-            child_main(fds, cwd, credentials, program, argv, envp, exec_err_tx);
+            child_main(
+                fds,
+                cwd,
+                credentials,
+                rlimits,
+                program,
+                argv,
+                envp,
+                exec_err_tx,
+            );
         }
 
         // Nobody but this helper can reap the child yet, so the pid cannot be
@@ -563,10 +584,12 @@ fn helper_main(
 }
 
 /// Runs in the grandchild between fork and exec: only async-signal-safe calls.
+#[allow(clippy::too_many_arguments)]
 unsafe fn child_main(
     fds: &ChildFds,
     cwd: Option<&CStr>,
     credentials: &Credentials,
+    rlimits: &[ResourceLimit],
     program: &CStr,
     argv: *const *const libc::c_char,
     envp: *const *const libc::c_char,
@@ -593,6 +616,10 @@ unsafe fn child_main(
         }
         if let Some(mask) = credentials.umask {
             libc::umask(mask);
+        }
+        // Before dropping privileges, which may forbid raising a hard limit.
+        if rlimits.iter().any(|limit| limit.apply().is_err()) {
+            child_fail(exec_err_tx, STEP_RLIMIT);
         }
         // Switching identity needs CAP_SETGID/CAP_SETUID; a request without
         // credentials keeps the server's and must work unprivileged too.
@@ -982,8 +1009,9 @@ fn host_to_guest(sock: &OwnedFd, mut input: Input, pidfd: &OwnedFd, writer: &Mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{Connection, Session, SessionIo};
-    use crate::control::STDIN_WINDOW;
+    use krun_init_common::client::{Connection, Session, SessionIo};
+    use krun_init_common::control::STDIN_WINDOW;
+    use krun_init_common::init_schema::Rlimit;
     use std::fs::File;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::os::unix::process::ExitStatusExt;
@@ -994,7 +1022,7 @@ mod tests {
     fn connect(workload: Option<i32>) -> Connection {
         let (host, guest) = UnixStream::pair().unwrap();
         let workload = workload.map(|pid| Arc::new(pidfd_open(pid).unwrap()));
-        thread::spawn(move || handle_connection(OwnedFd::from(guest), workload));
+        thread::spawn(move || handle_connection(OwnedFd::from(guest), workload, &[]));
         Connection::from_stream(host).unwrap()
     }
 
@@ -1043,7 +1071,7 @@ mod tests {
         let (_unused, workload) = pipe_pair();
         // Detached on purpose: a loop that keeps its listener never returns.
         let accepting = thread::spawn(move || {
-            accept_loop(OwnedFd::from(listener), Arc::new(workload));
+            accept_loop(OwnedFd::from(listener), Arc::new(workload), Arc::new([]));
         });
         thread::sleep(3 * ACCEPT_RETRY_DELAY);
         let alive = !accepting.is_finished();
@@ -1057,7 +1085,7 @@ mod tests {
         let (not_a_socket, workload) = pipe_pair();
         let (done, stopped) = mpsc::channel();
         thread::spawn(move || {
-            accept_loop(not_a_socket, Arc::new(workload));
+            accept_loop(not_a_socket, Arc::new(workload), Arc::new([]));
             let _ = done.send(());
         });
         assert!(stopped.recv_timeout(Duration::from_secs(3)).is_ok());
@@ -1073,6 +1101,25 @@ mod tests {
         assert_eq!(status, ExitStatus::Exited(7));
         assert_eq!(out, b"/tmp\nbar\n");
         assert_eq!(err, b"err\n");
+    }
+
+    #[test]
+    fn exec_applies_the_workload_rlimits() {
+        let (host, guest) = UnixStream::pair().unwrap();
+        let rlimit = Rlimit {
+            resource: "RLIMIT_NOFILE".into(),
+            soft: 64,
+            hard: 128,
+        };
+        let limit = ResourceLimit::resolve(&rlimit).unwrap();
+        thread::spawn(move || handle_connection(OwnedFd::from(guest), None, &[limit]));
+        let session = Connection::from_stream(host)
+            .unwrap()
+            .exec(&sh("ulimit -Sn; ulimit -Hn"))
+            .unwrap();
+        let (status, out, _) = run_piped(session, None);
+        assert_eq!(status, ExitStatus::Exited(0));
+        assert_eq!(out, b"64\n128\n");
     }
 
     #[test]
@@ -1146,7 +1193,7 @@ mod tests {
     #[test]
     fn tty_stdin_eof_hangs_up_child() {
         let (mut host, guest) = UnixStream::pair().unwrap();
-        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None));
+        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None, &[]));
 
         control::write(
             &mut host,
@@ -1272,7 +1319,7 @@ mod tests {
                 ..sh("id -u")
             };
             match connect(None).exec(&spec) {
-                Err(crate::client::ClientError::SpawnFailed(f)) => {
+                Err(krun_init_common::client::ClientError::SpawnFailed(f)) => {
                     assert_eq!(f.errno, libc::EINVAL)
                 }
                 other => panic!("unexpected result: {other:?}"),
@@ -1283,7 +1330,7 @@ mod tests {
     #[test]
     fn exec_rejects_stdin_beyond_credit_window() {
         let (mut host, guest) = UnixStream::pair().unwrap();
-        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None));
+        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None, &[]));
         control::write(
             &mut host,
             &Request::Hello {
@@ -1317,7 +1364,7 @@ mod tests {
 
     #[test]
     fn failed_started_response_hangs_up_process() {
-        let child = spawn(&sh("exec sleep 30")).unwrap();
+        let child = spawn(&sh("exec sleep 30"), &[]).unwrap();
         let status = child.status.try_clone().unwrap();
         let (host, guest) = socketpair().unwrap();
         drop(host);
@@ -1367,7 +1414,7 @@ mod tests {
     #[test]
     fn exec_flushes_queued_stdin_before_eof() {
         let (mut host, guest) = UnixStream::pair().unwrap();
-        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None));
+        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None, &[]));
         control::write(
             &mut host,
             &Request::Hello {
@@ -1413,7 +1460,7 @@ mod tests {
             ..ExecSpec::default()
         };
         match connect(None).exec(&spec) {
-            Err(crate::client::ClientError::ExecutableNotFound(f)) => {
+            Err(krun_init_common::client::ClientError::ExecutableNotFound(f)) => {
                 assert_eq!(f.errno, libc::ENOENT)
             }
             other => panic!("unexpected result: {other:?}"),
@@ -1533,12 +1580,14 @@ mod tests {
         let pidfd = Arc::new(pidfd_open(workload.id() as i32).unwrap());
         assert!(workload.wait().unwrap().success());
         let (host, guest) = UnixStream::pair().unwrap();
-        thread::spawn(move || handle_connection(OwnedFd::from(guest), Some(pidfd)));
+        thread::spawn(move || handle_connection(OwnedFd::from(guest), Some(pidfd), &[]));
         match Connection::from_stream(host)
             .unwrap()
             .signal_entrypoint(libc::SIGTERM)
         {
-            Err(crate::client::ClientError::Rejected(f)) => assert_eq!(f.errno, libc::ESRCH),
+            Err(krun_init_common::client::ClientError::Rejected(f)) => {
+                assert_eq!(f.errno, libc::ESRCH)
+            }
             other => panic!("unexpected result: {other:?}"),
         }
     }
@@ -1546,7 +1595,7 @@ mod tests {
     #[test]
     fn hanging_up_after_hello_is_not_an_error() {
         let (host, guest) = UnixStream::pair().unwrap();
-        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None));
+        let server = thread::spawn(move || handle_connection(OwnedFd::from(guest), None, &[]));
         drop(Connection::from_stream(host).unwrap());
         server.join().unwrap().unwrap();
     }
@@ -1554,7 +1603,9 @@ mod tests {
     #[test]
     fn signal_entrypoint_without_workload_is_rejected() {
         match connect(None).signal_entrypoint(libc::SIGTERM) {
-            Err(crate::client::ClientError::Rejected(f)) => assert_eq!(f.errno, libc::ESRCH),
+            Err(krun_init_common::client::ClientError::Rejected(f)) => {
+                assert_eq!(f.errno, libc::ESRCH)
+            }
             other => panic!("unexpected result: {other:?}"),
         }
     }

@@ -384,12 +384,6 @@ int main(int argc, char *const argv[])
         "TEST=works",
         0
     };
-    const char *const rlimits[] =
-    {
-        // RLIMIT_NPROC = 6
-        "6=4096:8192",
-        0
-    };
     KrunError krun_err;
     struct cmdline cmdline;
     struct rlimit rlim;
@@ -439,8 +433,7 @@ int main(int argc, char *const argv[])
             krun_init_builder_arg(&builder, KRUN_STR(cmdline.guest_argv[i]));
         for (int i = 0; envp[i]; i++)
             krun_init_builder_env_var(&builder, KRUN_STR(envp[i]));
-        for (int i = 0; rlimits[i]; i++)
-            krun_init_builder_rlimit(&builder, KRUN_STR(rlimits[i]));
+        krun_init_builder_rlimit(&builder, KRUN_STR("RLIMIT_NPROC"), 4096, 8192);
         krun_init_builder_workdir(&builder, KRUN_STR("/"));
 
         KrunInitConfig config = krun_init_builder_build(&builder);

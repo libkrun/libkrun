@@ -30,7 +30,7 @@ When running container or process-isolation workloads:
 2. Build a `krun_init_blob::Config` using `krun_init_blob::Builder` (or `Builder::from_oci_json()`). The C API represents it with a `KrunInitConfig` handle.
 3. Call `config.apply(&mut overlay, &mut payload)` (C API: `krun_init_config_apply()`).
    - Injects the compiled `init.krun` binary into `/init.krun`.
-   - Injects `.krun_config.json` containing argv, env, rlimits, mounts, etc.
+   - Injects `.krun_config` containing argv, env, rlimits, mounts, etc.
    - Appends `init=/init.krun` to the kernel command line in `Payload`.
 4. Attach `FsOverlay` to the root `FsDevice` (C API: `krun_fs_device_set_overlay()`).
 

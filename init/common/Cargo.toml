@@ -10,10 +10,11 @@ repository = "https://github.com/containers/libkrun"
 default = ["client"]
 # Host side: connect to the control server of a running guest init.
 client = []
-# Guest side: serve exec and signal requests (Linux only).
-server = []
 
 [dependencies]
 bincode = { version = "2", default-features = false, features = ["std", "serde"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

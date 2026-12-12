@@ -175,6 +175,14 @@
         }
       }
     },
+    "[u8]": {
+      "kind": {
+        "bytes": {
+          "c_name": "KrunBytes"
+        }
+      },
+      "bless": "bytes"
+    },
     "bool": {
       "kind": {
         "primitive": {
@@ -237,6 +245,25 @@
             "type": "Builder"
           },
           "ffi_name": "krun_init_config_builder"
+        },
+        {
+          "name": "config_bytes",
+          "doc": [
+            " The serialized configuration, for a guest that does not receive it",
+            " through `apply`, such as a FreeBSD guest reading it from a config disk.",
+            " Its format is private to libkrun and the bundled init.",
+            "",
+            " The bytes are not NUL-terminated and stay valid until the `Config` is",
+            " dropped."
+          ],
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "[u8]",
+            "ref_kind": "shared"
+          },
+          "ffi_name": "krun_init_config_config_bytes"
         },
         {
           "name": "apply",
@@ -487,6 +514,26 @@
           "ffi_name": "krun_init_builder_workdir"
         },
         {
+          "name": "hostname",
+          "doc": [
+            " Set the guest hostname. Defaults to `localhost`."
+          ],
+          "receiver": "value",
+          "params": [
+            {
+              "name": "hostname",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "value",
+            "type": "Self"
+          },
+          "ffi_name": "krun_init_builder_hostname"
+        },
+        {
           "name": "mount",
           "doc": [
             " Add a mount specification."
@@ -521,15 +568,26 @@
         {
           "name": "rlimit",
           "doc": [
-            " Append a single resource limit (`\"id=cur:max\"`, e.g. `\"7=0:0\"`)."
+            " Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.",
+            " The guest init fails to start when its OS has no such resource."
           ],
           "receiver": "value",
           "params": [
             {
-              "name": "limit",
+              "name": "resource",
               "param_kind": "regular",
               "type": "str",
               "ref_kind": "shared"
+            },
+            {
+              "name": "soft",
+              "param_kind": "regular",
+              "type": "u64"
+            },
+            {
+              "name": "hard",
+              "param_kind": "regular",
+              "type": "u64"
             }
           ],
           "ret": {
@@ -537,38 +595,6 @@
             "type": "Self"
           },
           "ffi_name": "krun_init_builder_rlimit"
-        },
-        {
-          "name": "rlimits",
-          "doc": [
-            " Append multiple resource limits."
-          ],
-          "receiver": "value",
-          "params": [
-            {
-              "name": "limits",
-              "param_kind": "slice",
-              "element": {
-                "type": "str",
-                "ref_kind": "shared"
-              },
-              "c_params": [
-                {
-                  "name": "limits",
-                  "c_type": "const KrunStr*"
-                },
-                {
-                  "name": "limits_len",
-                  "c_type": "size_t"
-                }
-              ]
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_init_builder_rlimits"
         },
         {
           "name": "dhcp",
@@ -609,6 +635,26 @@
             "type": "Self"
           },
           "ffi_name": "krun_init_builder_dhcp_renew"
+        },
+        {
+          "name": "workload_as_pid1",
+          "doc": [
+            " Exec the workload as PID 1, replacing the guest init, instead of",
+            " running it as a supervised child."
+          ],
+          "receiver": "value",
+          "params": [
+            {
+              "name": "enable",
+              "param_kind": "regular",
+              "type": "bool"
+            }
+          ],
+          "ret": {
+            "return_kind": "value",
+            "type": "Self"
+          },
+          "ffi_name": "krun_init_builder_workload_as_pid1"
         },
         {
           "name": "control_socket",

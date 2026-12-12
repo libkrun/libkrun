@@ -17,19 +17,19 @@ libkrun provides guest initialization through the `init/` subsystem. In a standa
 At startup, `init-binary`:
 1. Ensures standard I/O descriptors (stdin, stdout, stderr) are open.
 2. Mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
-3. If root disk remount is requested (`KRUN_BLOCK_ROOT_DEVICE` or TEE block storage), mounts the block device and pivots root.
-4. Reads the configuration file (`/.krun_config.json`) exposed by the virtio-fs overlay.
+3. If root disk remount is requested (`Builder::set_root_disk_remount` or TEE block storage), mounts the block device and pivots root.
+4. Reads the configuration file (`/.krun_config`) exposed by the virtio-fs overlay. On FreeBSD, the `KRUN_CONFIG_MOUNTFROM=<fstype>:<device>` kernel argument names a disk that init mounts at `/mnt`, and the file is `/mnt/krun_config`; without the argument it reads `/.krun_config` from the root filesystem.
 5. Sets up guest networking (DHCP or TSI dummy interface).
-6. Applies environment variables, hostname, resource limits (`rlimit`), and changes working directory.
+6. Applies the hostname and changes working directory.
 7. Rewires stdio to configured virtio-console ports (`krun-stdin`, `krun-stdout`, `krun-stderr`).
-8. Spawns and supervises the workload (capturing its exit code to notify the VMM via virtiofs ioctl and shutting down the VM), or directly execs as PID 1 if `KRUN_INIT_PID1=1`.
+8. Spawns and supervises the workload (capturing its exit code to notify the VMM via virtiofs ioctl and shutting down the VM), or directly execs as PID 1 if `Builder::workload_as_pid1` is set. The workload runs the configured argv, which is required, with the configured resource limits (`rlimit`) and exactly the configured environment plus defaults for `PATH`, `TERM` and `HOME`. Environment entries without `=` are dropped, and a later entry replaces an earlier one with the same name. A program name without `/` is searched in the workload's `PATH` only. Control-channel processes get the same resource limits.
 
 ### 2. `init/init-blob` (Host Configuration & Embedding)
 
 `init-blob` is the host-side manager and configuration builder:
 
 - **Host Payload Ownership**: The host `init-blob` crate owns the embedded guest binary data and the serialized configuration buffer (`Config`).
-- **Filesystem Overlay Injection (`Config::apply`)**: When `config.apply(&mut overlay, &mut payload)` is invoked, it writes the embedded init binary (at `/init.krun`) and the configuration file (`/.krun_config.json`) as in-memory files into `FsOverlay` (the virtio-fs overlay), and appends `init=/init.krun` to the kernel command line in `Payload`.
+- **Filesystem Overlay Injection (`Config::apply`)**: When `config.apply(&mut overlay, &mut payload)` is invoked, it writes the embedded init binary (at `/init.krun`) and the configuration file (`/.krun_config`) as in-memory files into `FsOverlay` (the virtio-fs overlay), and appends `init=/init.krun` to the kernel command line in `Payload`.
 - **Lifetime Requirement**: Because `apply` passes borrowed memory pointers into `FsOverlay` that are read when the guest boots and executes `/init.krun`, the Rust `Config` (or C `KrunInitConfig` handle) **must remain allocated for the entire lifetime of the VM**.
 - **OCI Spec Ingestion**: Provides `Builder::from_oci_json()` to convert standard container `config.json` specifications into guest initialization structures.
 - **FFI Bridge**: Exports the `libkrun_init` C ABI using ffier (`ffier::library_definition!("krun_init", ...)`).
@@ -43,7 +43,7 @@ vsock)` with the VM's `VsockDevice`. The call maps the configured host Unix
 socket to the guest init's vsock port. `Config::apply` returns an error when a
 control socket was configured without a vsock device. Keep the `Config` alive
 for the VM's lifetime, as with other overlay files. The channel is unavailable
-when `KRUN_INIT_PID1=1`, because that mode replaces init with the workload.
+when `Builder::workload_as_pid1` is set, because that mode replaces init with the workload.
 Windows builds do not expose the control channel API.
 
 On the host, `Controller::open(path, timeout_ms)` waits for guest init to answer

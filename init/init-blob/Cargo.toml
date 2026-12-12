@@ -22,17 +22,12 @@ ffi = ["dep:libkrun-via-libc"]
 
 [dependencies]
 ffier = { workspace = true }
+krun-init-common = { path = "../common" }
 krun = { path = "../../src/libkrun", package = "libkrun", optional = true }
 libkrun-via-libc = { path = "../../bindings/libkrun-via-libc", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-
-[target.'cfg(unix)'.dependencies]
-krun-init-common = { path = "../common" }
-
-[target.'cfg(unix)'.dev-dependencies]
-krun-init-common = { path = "../common", features = ["server"] }
 
 [lib]
 name = "krun_init"
