@@ -201,7 +201,9 @@ pub fn arch_memory_regions(
         // To be filled later using GuestMemory.
         guest_last_addr: 0,
         page_size,
-        initrd_addr: ram_last_addr.min(MMIO_MEM_START) - initrd_size,
+        initrd_addr: ram_last_addr
+            .min(MMIO_MEM_START)
+            .saturating_sub(initrd_size),
         firmware_addr,
     };
     (info, regions)
@@ -630,6 +632,13 @@ mod tests {
 
         assert_initrd_in_low_ram(3330usize << 20, INITRD_SIZE);
         assert_initrd_in_low_ram(4096usize << 20, INITRD_SIZE);
+    }
+
+    #[cfg(not(feature = "tee"))]
+    #[test]
+    fn initrd_larger_than_ram_does_not_overflow() {
+        let (info, _) = arch_memory_regions(128 << 20, None, 0, 1 << 30, None);
+        assert_eq!(info.initrd_addr, 0);
     }
 
     #[test]
