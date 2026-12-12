@@ -386,6 +386,54 @@ mod guest {
         }
     }
 
+    /// Test that a listing reports the type of a special file, as stat does. On macOS the host
+    /// stores a special file the guest made as an empty regular file, so the listing must read the
+    /// real type from the override attribute.
+    fn test_readdir_special_file_types() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = "/test_readdir_special_file_types";
+        fs::create_dir(dir).expect("mkdir");
+        let fifo = CString::new(format!("{dir}/fifo")).unwrap();
+        let chr = CString::new(format!("{dir}/chr")).unwrap();
+        let whiteout = CString::new(format!("{dir}/whiteout")).unwrap();
+        unsafe {
+            assert_eq!(libc::mkfifo(fifo.as_ptr(), 0o644), 0, "mkfifo");
+            assert_eq!(
+                libc::mknod(chr.as_ptr(), libc::S_IFCHR | 0o600, libc::makedev(1, 3)),
+                0,
+                "mknod chr"
+            );
+            // A whiteout, as overlayfs makes one: a character device numbered 0.
+            assert_eq!(
+                libc::mknod(whiteout.as_ptr(), libc::S_IFCHR, 0),
+                0,
+                "mknod whiteout"
+            );
+        }
+        fs::write(format!("{dir}/empty"), b"").expect("empty file");
+        fs::write(format!("{dir}/data"), b"x").expect("file");
+
+        // `DirEntry::file_type` is the type the listing reports (`d_type`), without a stat.
+        for entry in fs::read_dir(dir).expect("read_dir") {
+            let entry = entry.expect("entry");
+            let kind = entry.file_type().expect("file_type");
+            let name = entry.file_name();
+            match name.to_str().unwrap() {
+                "fifo" => assert!(kind.is_fifo(), "fifo listed as {kind:?}"),
+                "chr" | "whiteout" => {
+                    assert!(kind.is_char_device(), "{name:?} listed as {kind:?}")
+                }
+                "empty" | "data" => assert!(kind.is_file(), "{name:?} listed as {kind:?}"),
+                other => panic!("unexpected entry {other}"),
+            }
+        }
+
+        // A folder that holds only special files is removed by a recursive removal.
+        fs::remove_dir_all(dir).expect("remove_dir_all");
+        assert!(!std::path::Path::new(dir).exists());
+    }
+
     /// Test that hard link creation is reflected in readdir after rewinddir.
     fn test_dirstream_link() {
         let dir = "/test_dirstream_link";
@@ -924,6 +972,7 @@ mod guest {
                     "uid_gid_mapping_preexisting",
                     test_uid_gid_mapping_preexisting_files,
                 ),
+                ("readdir_special_file_types", test_readdir_special_file_types),
                 ("uid_gid_mapping_chown", test_uid_gid_mapping_chown),
                 ("non_utf8_file_names", test_non_utf8_file_names),
                 (
