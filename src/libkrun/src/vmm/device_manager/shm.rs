@@ -9,7 +9,7 @@ use vm_memory::{GuestAddress, GuestMemoryMmap, GuestRegionMmap};
 #[allow(unused)]
 #[derive(Debug)]
 pub enum Error {
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     DuplicatedGpuRegion,
     OutOfSpace,
     Mapping(FromRangesError),
@@ -59,7 +59,7 @@ impl ShmManager {
         self.fs_regions.get(&index)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub fn gpu_region(&self) -> Option<&Arc<GuestRegionMmap>> {
         self.gpu_region.as_ref()
     }
@@ -79,7 +79,7 @@ impl ShmManager {
         Ok(Arc::new(region))
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
     pub fn create_gpu_region(&mut self, size: usize) -> Result<(), Error> {
         if self.gpu_region.is_some() {
             Err(Error::DuplicatedGpuRegion)
@@ -94,18 +94,6 @@ impl ShmManager {
         let region = self.create_region(size)?;
         self.fs_regions.insert(index, region);
         Ok(())
-    }
-
-    #[cfg(feature = "vhost-user")]
-    pub fn create_vhost_user_region(&mut self, index: usize, size: usize) -> Result<(), Error> {
-        let region = self.create_region(size)?;
-        self.vhost_user_regions.insert(index, region);
-        Ok(())
-    }
-
-    #[cfg(feature = "vhost-user")]
-    pub fn vhost_user_region(&self, index: usize) -> Option<&Arc<GuestRegionMmap>> {
-        self.vhost_user_regions.get(&index)
     }
 }
 

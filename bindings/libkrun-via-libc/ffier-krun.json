@@ -3143,6 +3143,21 @@
             "return_kind": "void"
           },
           "ffi_name": "krun_vhost_user_device_set_display_backend"
+        },
+        {
+          "name": "set_shm_size",
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "size",
+              "param_kind": "regular",
+              "type": "usize"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_vhost_user_device_set_shm_size"
         }
       ],
       "cfg": {

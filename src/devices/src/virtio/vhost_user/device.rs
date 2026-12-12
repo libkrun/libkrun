@@ -222,7 +222,7 @@ pub struct VhostUserDevice {
     frontend: Arc<Mutex<Frontend>>,
 
     /// Device type (e.g., VIRTIO_ID_RNG = 4)
-    device_type: u32,
+    pub device_type: u32,
 
     /// Device name for logging
     device_name: String,
@@ -421,6 +421,36 @@ impl VhostUserDevice {
 
     pub fn set_shm_region(&mut self, region: VirtioShmRegion) {
         self.shm_region = Some(region);
+    }
+
+    pub fn set_gpu_display_info(&mut self, displays: Vec<DisplayInfo>) {
+        self.gpu_display_info = displays;
+    }
+
+    pub fn set_display_backend(&mut self, backend: DisplayBackend<'static>) {
+        self.display_backend = Some(backend);
+    }
+
+    pub fn query_shmem_size(&self) -> Option<usize> {
+        if !self
+            .negotiated_protocol_features
+            .contains(VhostUserProtocolFeatures::SHMEM)
+        {
+            return None;
+        }
+
+        let config = self.frontend.lock().unwrap().get_shmem_config().ok()?;
+
+        let total: u64 = config.memory_sizes.iter().sum();
+        if total > 0 {
+            debug!(
+                "{}: backend advertises {} bytes of SHM",
+                self.device_name, total
+            );
+            Some(total as usize)
+        } else {
+            None
+        }
     }
 
     /// Activate the vhost-user device by setting up memory and vrings.
