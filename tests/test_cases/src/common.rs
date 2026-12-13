@@ -183,10 +183,20 @@ pub fn setup_and_run_with_env(
     test_setup: TestSetup,
     guest_env: &[&str],
 ) -> anyhow::Result<()> {
+    let init_config = init_config_builder(&test_setup, guest_env).build();
+    setup_and_run_with_config(num_cpus, ram_mib, test_setup, init_config)
+}
+
+#[cfg(any(unix, all(windows, feature = "static-linking")))]
+pub fn setup_and_run_with_config(
+    num_cpus: u8,
+    ram_mib: u32,
+    test_setup: TestSetup,
+    init_config: krun_init::Config,
+) -> anyhow::Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
-    let init_config = init_config_builder(&test_setup, guest_env).build();
     let (devices, payload) =
         setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
 

@@ -14,15 +14,17 @@ libkrun provides guest initialization through the `init/` subsystem. In a standa
 
 `init-binary` is the binary executed by the guest kernel at boot. It is statically compiled for the guest target (e.g. `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, or `x86_64-unknown-freebsd`).
 
-At startup, `init-binary`:
+The guest init follows these steps at startup.
 1. Ensures standard I/O descriptors (stdin, stdout, stderr) are open.
-2. Mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
-3. If root disk remount is requested (`Builder::set_root_disk_remount` or TEE block storage), mounts the block device and pivots root.
-4. Reads the configuration file (`/.krun_config`) exposed by the virtio-fs overlay. On FreeBSD, the `KRUN_CONFIG_MOUNTFROM=<fstype>:<device>` kernel argument names a disk that init mounts at `/mnt`, and the file is `/mnt/krun_config`; without the argument it reads `/.krun_config` from the root filesystem.
+2. On Linux, mounts the TEE root disk when applicable, then mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
+3. Reads `/.krun_config` from the initial root filesystem. On FreeBSD, the `KRUN_CONFIG_MOUNTFROM=<fstype>:<device>` kernel argument names a disk that init mounts at `/mnt`, and the file is `/mnt/krun_config`. Without the argument it reads `/.krun_config` from the root filesystem.
+4. Checks that a workload command is present and resolves resource limits for the guest OS. On Linux, mounts the block device and pivots root if requested through `Builder::set_root_disk_remount`.
 5. Sets up guest networking (DHCP or TSI dummy interface).
 6. Applies the hostname and changes working directory.
 7. Rewires stdio to configured virtio-console ports (`krun-stdin`, `krun-stdout`, `krun-stderr`).
 8. Spawns and supervises the workload (capturing its exit code to notify the VMM via virtiofs ioctl and shutting down the VM), or directly execs as PID 1 if `Builder::workload_as_pid1` is set. The workload runs the configured argv, which is required, with the configured resource limits (`rlimit`) and exactly the configured environment plus defaults for `PATH`, `TERM` and `HOME`. Environment entries without `=` are dropped, and a later entry replaces an earlier one with the same name. A program name without `/` is searched in the workload's `PATH` only. Control-channel processes get the same resource limits.
+
+While the virtio-fs root is available, init reports exit code 127 if the command is missing, empty or cannot be found, and 126 if the command cannot be invoked. Other setup failures, such as a resource unsupported by the guest OS, return 125.
 
 ### 2. `init/init-blob` (Host Configuration & Embedding)
 

@@ -216,6 +216,7 @@ fn run_single_test(
 
     let test_name = test_case.name.to_string();
     let test_dir_clone = test_dir.clone();
+    let expected = test_case.test.expected_exit_code();
     let outcome = match catch_unwind(|| {
         let test = get_test(&test_name).unwrap();
         let test_setup = TestSetup {
@@ -224,8 +225,8 @@ fn run_single_test(
         };
         test.check(stdout, test_setup)
     }) {
-        Ok(TestOutcome::Pass | TestOutcome::Report(_)) if !status.success() => {
-            TestOutcome::Fail("output matched, but the test subprocess failed".to_string())
+        Ok(TestOutcome::Pass | TestOutcome::Report(_)) if status.code() != Some(expected) => {
+            TestOutcome::Fail(format!("expected exit code {expected}, got {status}"))
         }
         Ok(outcome) => outcome,
         Err(_) => TestOutcome::Fail("test.check() panicked".to_string()),
