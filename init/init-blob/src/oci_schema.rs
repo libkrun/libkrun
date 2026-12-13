@@ -9,7 +9,7 @@
 
 use serde::Deserialize;
 
-use krun_init_common::init_schema::{ConfigSchema, Mount, ProcessConfig, Rlimit};
+use krun_init_common::init_schema::{ConfigSchema, Mount, ProcessConfig, Resource, Rlimit};
 
 /// OCI runtime-spec "process" object.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -25,7 +25,7 @@ pub(crate) struct OciProcess {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct OciRlimit {
     #[serde(rename = "type")]
-    pub resource: String,
+    pub resource: Resource,
     pub soft: u64,
     pub hard: u64,
 }

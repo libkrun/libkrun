@@ -159,7 +159,7 @@ fn exec_workload(argv: &[String], env: &[String], rlimits: &[ResourceLimit]) -> 
 
     for limit in rlimits {
         if let Err(e) = limit.apply() {
-            eprintln!("setrlimit {}: {e}", limit.name());
+            eprintln!("setrlimit {:?}: {e}", limit.name());
             process::exit(125);
         }
     }

@@ -18,7 +18,7 @@ default = ["krun"]
 #
 # `ffi` replaces those types with the generated client. The linking mode of
 # that client is the final binary's choice, so nothing is selected here.
-ffi = ["dep:libkrun-via-libc"]
+ffi = ["dep:libkrun-via-libc", "krun-init-common/ffi"]
 
 [dependencies]
 ffier = { workspace = true }

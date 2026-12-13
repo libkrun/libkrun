@@ -142,6 +142,31 @@ void krun_init_free_object_array(KrunObjectArray a);
 typedef void (*krun_init_free_object_array_fn)(KrunObjectArray a);
 
 
+/* Resource ---------------------------------------------------------- */
+
+#define KRUN_INIT_RESOURCE_AS 0
+#define KRUN_INIT_RESOURCE_CORE 1
+#define KRUN_INIT_RESOURCE_CPU 2
+#define KRUN_INIT_RESOURCE_DATA 3
+#define KRUN_INIT_RESOURCE_FSIZE 4
+#define KRUN_INIT_RESOURCE_MEMLOCK 5
+#define KRUN_INIT_RESOURCE_NOFILE 6
+#define KRUN_INIT_RESOURCE_NPROC 7
+#define KRUN_INIT_RESOURCE_RSS 8
+#define KRUN_INIT_RESOURCE_STACK 9
+#define KRUN_INIT_RESOURCE_LOCKS 10
+#define KRUN_INIT_RESOURCE_MSGQUEUE 11
+#define KRUN_INIT_RESOURCE_NICE 12
+#define KRUN_INIT_RESOURCE_RTPRIO 13
+#define KRUN_INIT_RESOURCE_RTTIME 14
+#define KRUN_INIT_RESOURCE_SIGPENDING 15
+#define KRUN_INIT_RESOURCE_KQUEUES 16
+#define KRUN_INIT_RESOURCE_NPTS 17
+#define KRUN_INIT_RESOURCE_SBSIZE 18
+#define KRUN_INIT_RESOURCE_SWAP 19
+#define KRUN_INIT_RESOURCE_UMTXP 20
+#define KRUN_INIT_RESOURCE_VMEM 21
+
 /* ConfigError ------------------------------------------------------- */
 
 #define KRUN_INIT_ERROR_CONFIG_INVALID_JSON ((uint64_t)33554435 << 32 | 1)
@@ -236,11 +261,11 @@ typedef void (*krun_init_builder_hostname_fn)(KrunInitBuilder* handle, KrunStr h
 void krun_init_builder_mount(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
 typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder* handle, KrunStr destination, KrunStr fs_type, KrunStr source);
 /**
- * Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.
+ * Append a resource limit. Use `u64::MAX` for an unlimited value.
  * The guest init fails to start when its OS has no such resource.
  */
-void krun_init_builder_rlimit(KrunInitBuilder* handle, KrunStr resource, uint64_t soft, uint64_t hard);
-typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder* handle, KrunStr resource, uint64_t soft, uint64_t hard);
+void krun_init_builder_rlimit(KrunInitBuilder* handle, uint32_t resource, uint64_t soft, uint64_t hard);
+typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder* handle, uint32_t resource, uint64_t soft, uint64_t hard);
 /** Enable DHCP client in the guest. */
 void krun_init_builder_dhcp(KrunInitBuilder* handle, bool enable);
 typedef void (*krun_init_builder_dhcp_fn)(KrunInitBuilder* handle, bool enable);
