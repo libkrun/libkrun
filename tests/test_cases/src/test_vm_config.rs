@@ -1,5 +1,13 @@
 use macros::{guest, host};
 
+#[cfg(all(unix, feature = "host"))]
+pub enum TestInitFailure {
+    MissingCommand,
+    EmptyCommand,
+    UnknownCommand,
+    UnsupportedResource,
+}
+
 pub struct TestVmConfig {
     pub(crate) num_cpus: u8,
     pub(crate) ram_mib: u32,
@@ -11,6 +19,43 @@ mod host {
 
     use crate::common::setup_and_run;
     use crate::{Test, TestSetup};
+    #[cfg(unix)]
+    use crate::{TestOutcome, common::setup_and_run_with_config};
+
+    #[cfg(unix)]
+    impl Test for TestInitFailure {
+        fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
+            let builder = krun_init::Config::builder();
+            let config = match *self {
+                Self::MissingCommand => builder,
+                Self::EmptyCommand => builder.arg(""),
+                Self::UnknownCommand => builder.arg("no-such-program"),
+                Self::UnsupportedResource => {
+                    builder
+                        .arg("/guest-agent")
+                        .rlimit(krun_init::Resource::Kqueues, 1, 2)
+                }
+            }
+            .build();
+            println!("Starting VM");
+            setup_and_run_with_config(1, 256, test_setup, config)
+        }
+
+        fn expected_exit_code(&self) -> i32 {
+            match self {
+                Self::MissingCommand | Self::EmptyCommand | Self::UnknownCommand => 127,
+                Self::UnsupportedResource => 125,
+            }
+        }
+
+        fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {
+            if stdout.starts_with(b"Starting VM") {
+                TestOutcome::Pass
+            } else {
+                TestOutcome::Fail("VM launcher did not start".into())
+            }
+        }
+    }
 
     impl Test for TestVmConfig {
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {

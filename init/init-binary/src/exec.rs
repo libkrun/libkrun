@@ -1,13 +1,13 @@
 use std::ffi::CString;
 #[cfg(target_os = "linux")]
-use std::fs;
-#[cfg(target_os = "linux")]
 use std::mem;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process;
+#[cfg(target_os = "linux")]
+use std::{fs, io};
 
 use crate::rlimit::ResourceLimit;
 use nix::errno::Errno;
@@ -30,11 +30,8 @@ const KRUN_EXIT_CODE_IOCTL: libc::c_ulong = 0x7602;
 const VIRTIOFS_MAGIC: libc::c_long = 0x6573_5546;
 
 #[cfg(target_os = "linux")]
-pub fn setup_redirects() {
-    let Ok(ports_dir) = fs::read_dir("/sys/class/virtio-ports") else {
-        eprintln!("Unable to open virtio-ports directory");
-        process::exit(125);
-    };
+fn setup_redirects() -> io::Result<()> {
+    let ports_dir = fs::read_dir("/sys/class/virtio-ports")?;
     for entry in ports_dir.flatten() {
         let name_path = entry.path().join("name");
         let Ok(port_name) = fs::read_to_string(&name_path) else {
@@ -62,10 +59,11 @@ pub fn setup_redirects() {
             _ => unistd::dup2_stderr(&new_fd),
         };
     }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
-pub fn set_exit_code(code: i32) {
+fn set_exit_code(code: i32) {
     let Ok(fs) = statfs::statfs(Path::new("/")) else {
         return;
     };
@@ -78,7 +76,15 @@ pub fn set_exit_code(code: i32) {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn set_exit_code(_code: i32) {}
+fn set_exit_code(_code: i32) {}
+
+pub fn shutdown(code: i32) -> ! {
+    set_exit_code(code);
+    unistd::sync();
+    #[cfg(target_os = "linux")]
+    let _ = reboot::reboot(RebootMode::RB_AUTOBOOT);
+    process::exit(code)
+}
 
 pub fn run_workload(
     argv: &[String],
@@ -88,15 +94,15 @@ pub fn run_workload(
     #[cfg(target_os = "linux")] control_server: Option<crate::server::Server>,
 ) -> ! {
     if as_pid1 {
-        exec_workload(argv, env, rlimits);
+        shutdown(exec_workload(argv, env, rlimits));
     }
 
     match unsafe { unistd::fork() } {
-        Err(_) => {
-            set_exit_code(125);
-            process::exit(125);
+        Err(e) => {
+            eprintln!("fork: {e}");
+            shutdown(125);
         }
-        Ok(ForkResult::Child) => exec_workload(argv, env, rlimits),
+        Ok(ForkResult::Child) => process::exit(exec_workload(argv, env, rlimits)),
         Ok(ForkResult::Parent { child }) => {
             #[cfg(target_os = "linux")]
             if let Some(server) = control_server
@@ -114,11 +120,7 @@ pub fn run_workload(
                     _ => continue,
                 }
             };
-            set_exit_code(code);
-            unistd::sync();
-            #[cfg(target_os = "linux")]
-            let _ = reboot::reboot(RebootMode::RB_AUTOBOOT);
-            process::exit(code)
+            shutdown(code)
         }
     }
 }
@@ -151,16 +153,19 @@ fn execve_path(path: &Path, argv: &[CString], c_env: &[CString]) -> Errno {
     errno
 }
 
-fn exec_workload(argv: &[String], env: &[String], rlimits: &[ResourceLimit]) -> ! {
+fn exec_workload(argv: &[String], env: &[String], rlimits: &[ResourceLimit]) -> i32 {
     #[cfg(target_os = "linux")]
-    setup_redirects();
+    if let Err(e) = setup_redirects() {
+        eprintln!("read virtio-ports directory: {e}");
+        return 125;
+    }
     #[cfg(target_os = "freebsd")]
     crate::freebsd::open_console();
 
     for limit in rlimits {
         if let Err(e) = limit.apply() {
             eprintln!("setrlimit {:?}: {e}", limit.name());
-            process::exit(125);
+            return 125;
         }
     }
 
@@ -177,5 +182,5 @@ fn exec_workload(argv: &[String], env: &[String], rlimits: &[ResourceLimit]) -> 
     let e = exec_program(&argv[0], &c_argv, env, &c_env);
     let code = if e == Errno::ENOENT { 127 } else { 126 };
     eprintln!("Couldn't execute '{}': {e}", argv[0]);
-    process::exit(code);
+    code
 }

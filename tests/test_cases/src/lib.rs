@@ -10,6 +10,8 @@ extern crate krun_init_cdylib as krun_init;
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_vm_config;
+#[cfg(all(unix, feature = "host"))]
+use test_vm_config::TestInitFailure;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use test_vm_config::TestVmConfig;
 
@@ -398,6 +400,26 @@ fn unix_test_cases() -> Vec<TestCase> {
         ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("init-control", Box::new(TestInitControl)),
+        #[cfg(feature = "host")]
+        TestCase::new(
+            "init-missing-command",
+            Box::new(TestInitFailure::MissingCommand),
+        ),
+        #[cfg(feature = "host")]
+        TestCase::new(
+            "init-empty-command",
+            Box::new(TestInitFailure::EmptyCommand),
+        ),
+        #[cfg(feature = "host")]
+        TestCase::new(
+            "init-unknown-command",
+            Box::new(TestInitFailure::UnknownCommand),
+        ),
+        #[cfg(feature = "host")]
+        TestCase::new(
+            "init-unsupported-resource",
+            Box::new(TestInitFailure::UnsupportedResource),
+        ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new(
             "tsi-control-wire",
@@ -820,6 +842,10 @@ impl TestSetup {
 pub trait Test {
     /// Start the VM
     fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()>;
+
+    fn expected_exit_code(&self) -> i32 {
+        0
+    }
 
     /// Checks the output of the (host) process which started the VM
     fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {

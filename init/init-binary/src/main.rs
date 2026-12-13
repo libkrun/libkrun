@@ -1,3 +1,6 @@
+use anyhow::{Context, Result};
+use nix::unistd;
+
 mod config;
 #[cfg(target_os = "linux")]
 mod dhcp;
@@ -24,7 +27,6 @@ extern "C" fn ensure_stdio() {
     use nix::fcntl::{self, OFlag};
     use nix::mount::{self, MsFlags};
     use nix::sys::stat::Mode;
-    use nix::unistd;
     use std::os::fd::AsRawFd;
 
     if unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFD) } >= 0 {
@@ -57,7 +59,14 @@ extern "C" fn ensure_stdio() {
 #[unsafe(link_section = ".init_array")]
 static ENSURE_STDIO_CTOR: extern "C" fn() = ensure_stdio;
 
-fn main() -> anyhow::Result<()> {
+fn main() {
+    if let Err(e) = start() {
+        eprintln!("{e:#}");
+        exec::shutdown(125);
+    }
+}
+
+fn start() -> Result<()> {
     #[cfg(target_os = "freebsd")]
     freebsd::open_console();
 
@@ -69,10 +78,25 @@ fn main() -> anyhow::Result<()> {
         fs::mount_filesystems()?;
     }
 
-    // Load config before block root pivot — /.krun_config lives on the
-    // initial (virtiofs) root and is inaccessible after pivot_root.
-    #[cfg(target_os = "linux")]
+    #[cfg(target_os = "freebsd")]
+    let cfg = {
+        let mounted = freebsd::mount_config_disk()?;
+        let config = config::load(mounted.then_some(freebsd::CONFIG_DISK_PATH));
+        if mounted {
+            freebsd::unmount_config_disk();
+        }
+        config?
+    };
+    #[cfg(not(target_os = "freebsd"))]
     let cfg = config::load(None)?;
+
+    // The virtio-fs exit-code ioctl is unavailable after a block root pivot.
+    if cfg.process.args.first().is_none_or(String::is_empty) {
+        eprintln!("no workload command in the init configuration");
+        exec::shutdown(127);
+    }
+    let rlimits = env::resolve_rlimits(&cfg.rlimits)?;
+
     #[cfg(target_os = "linux")]
     let tmpfs = config::tmpfs_destination(&cfg.mounts, fs::is_mount_point);
 
@@ -82,7 +106,7 @@ fn main() -> anyhow::Result<()> {
         fs::mount_shared_root()?;
     }
 
-    let _ = nix::unistd::setsid();
+    let _ = unistd::setsid();
     unsafe { libc::ioctl(0, libc::TIOCSCTTY as _, 1i32) };
 
     #[cfg(target_os = "freebsd")]
@@ -104,44 +128,14 @@ fn main() -> anyhow::Result<()> {
         env::enable_dummy_interface();
     }
 
-    #[cfg(target_os = "freebsd")]
-    let config_mounted = freebsd::mount_config_disk()?;
-
-    #[cfg(target_os = "freebsd")]
-    let cfg = config::load(config_mounted.then_some(freebsd::CONFIG_DISK_PATH))?;
-
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let cfg = config::load(None)?;
-
-    #[cfg(target_os = "freebsd")]
-    if config_mounted {
-        freebsd::unmount_config_disk();
-    }
-
     #[cfg(target_os = "linux")]
     if let Some(path) = tmpfs {
         fs::mount_tmpfs(path)?;
     }
 
     env::apply_hostname(cfg.hostname.as_deref());
-    let rlimits = match env::resolve_rlimits(&cfg.rlimits) {
-        Ok(rlimits) => rlimits,
-        Err(e) => {
-            eprintln!("{e:#}");
-            std::process::exit(125);
-        }
-    };
-
-    if let Some(workdir) = cfg.process.cwd
-        && let Err(e) = nix::unistd::chdir(workdir.as_str())
-    {
-        eprintln!("chdir to {workdir} failed: {e}");
-        std::process::exit(125);
-    }
-
-    if cfg.process.args.is_empty() {
-        eprintln!("no workload command in the init configuration");
-        std::process::exit(125);
+    if let Some(workdir) = cfg.process.cwd {
+        unistd::chdir(workdir.as_str()).with_context(|| format!("chdir to {workdir}"))?;
     }
 
     #[cfg(feature = "timesync")]
