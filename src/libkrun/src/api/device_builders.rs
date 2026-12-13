@@ -322,14 +322,19 @@ impl From<ResolvedShmRegion> for VirtioShmRegion {
 
 /// Trait implemented by devices that can be attached to a VM.
 ///
-/// Built-in devices (`FsDevice`, `ConsoleDevice`, etc.) implement this.
-/// Future users can implement this for custom virtio devices.
+/// Only libkrun's built-in devices can implement this sealed trait. We may
+/// open it to custom devices once the requirements for safely registering
+/// devices and managing their resources are better understood.
 ///
-/// The [`attach`](AttachDevice::attach) method receives an [`AttachContext`]
-/// with all VMM capabilities. Adding new methods to `AttachContext` is a
-/// non-breaking change, so the trait signature never needs to change.
+/// ```compile_fail,E0277
+/// use krun::AttachDevice;
+///
+/// struct CustomDevice;
+///
+/// impl<'vmm> AttachDevice<'vmm> for CustomDevice {}
+/// ```
 #[cfg_attr(feature = "ffi", ffier::export(no_vtable))]
-pub trait AttachDevice<'vmm>: Send + 'vmm {
+pub trait AttachDevice<'vmm>: sealed::Device + Send + 'vmm {
     /// Declare requirements before guest memory is created.
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
@@ -348,6 +353,8 @@ pub trait AttachDevice<'vmm>: Send + 'vmm {
 
 mod sealed {
     use super::{ConfigurationError, DeviceRequirements, EventManager, IrqChip, Vmm};
+
+    pub trait Device {}
 
     pub trait Sealed {
         /// Collect requirements from all devices (called before guest memory creation).
@@ -872,6 +879,9 @@ impl<'vmm> FsDevice<'vmm> {
         })
     }
 }
+
+#[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
+impl sealed::Device for FsDevice<'_> {}
 
 #[cfg_attr(
     feature = "ffi",
@@ -1398,6 +1408,8 @@ impl<'vmm> ConsoleBuilder<'vmm> {
     }
 }
 
+impl sealed::Device for ConsoleDevice<'_> {}
+
 #[cfg_attr(feature = "ffi", ffier::export)]
 impl<'vmm> AttachDevice<'vmm> for ConsoleDevice<'vmm> {
     #[cfg_attr(feature = "ffi", ffier(skip))]
@@ -1469,6 +1481,9 @@ impl BalloonDevice {
     }
 }
 
+#[cfg(not(feature = "tee"))]
+impl sealed::Device for BalloonDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "not(feature = \"tee\")"))]
 #[cfg_attr(not(feature = "ffi"), cfg(not(feature = "tee")))]
 impl<'vmm> AttachDevice<'vmm> for BalloonDevice {
@@ -1523,6 +1538,9 @@ impl RngDevice {
     }
 }
 
+#[cfg(not(feature = "tee"))]
+impl sealed::Device for RngDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "not(feature = \"tee\")"))]
 #[cfg_attr(not(feature = "ffi"), cfg(not(feature = "tee")))]
 impl<'vmm> AttachDevice<'vmm> for RngDevice {
@@ -1558,6 +1576,9 @@ impl RtcDevice {
         })
     }
 }
+
+#[cfg(target_os = "linux")]
+impl sealed::Device for RtcDevice {}
 
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "target_os = \"linux\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(target_os = "linux"))]
@@ -1680,6 +1701,8 @@ impl VsockDevice {
     }
 }
 
+impl sealed::Device for VsockDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export)]
 impl<'vmm> AttachDevice<'vmm> for VsockDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
@@ -1797,6 +1820,9 @@ impl BlockDevice {
         self.read_pool_size = NonZeroUsize::new(size);
     }
 }
+
+#[cfg(feature = "blk")]
+impl sealed::Device for BlockDevice {}
 
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"blk\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "blk"))]
@@ -2066,6 +2092,9 @@ impl NetDevice {
         })
     }
 }
+
+#[cfg(feature = "net")]
+impl sealed::Device for NetDevice {}
 
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"net\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "net"))]
@@ -2418,6 +2447,9 @@ impl GpuDevice {
     }
 }
 
+#[cfg(feature = "gpu")]
+impl sealed::Device for GpuDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"gpu\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "gpu"))]
 impl<'vmm> AttachDevice<'vmm> for GpuDevice {
@@ -2520,6 +2552,9 @@ impl VhostUserDevice {
         self.backend = Some(backend);
     }
 }
+
+#[cfg(all(feature = "vhost-user", target_os = "linux"))]
+impl sealed::Device for VhostUserDevice {}
 
 #[cfg_attr(
     feature = "ffi",
@@ -2655,6 +2690,9 @@ impl<'vmm> InputDevice<'vmm> {
         })
     }
 }
+
+#[cfg(feature = "input")]
+impl sealed::Device for InputDevice<'_> {}
 
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"input\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "input"))]
