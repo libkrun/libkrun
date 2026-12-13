@@ -159,6 +159,13 @@
       },
       "bless": "raw_fd"
     },
+    "Resource": {
+      "kind": {
+        "enum": {
+          "alias_of": "u32"
+        }
+      }
+    },
     "Self": {
       "kind": {
         "primitive": {
@@ -568,7 +575,7 @@
         {
           "name": "rlimit",
           "doc": [
-            " Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.",
+            " Append a resource limit. Use `u64::MAX` for an unlimited value.",
             " The guest init fails to start when its OS has no such resource."
           ],
           "receiver": "value",
@@ -576,8 +583,7 @@
             {
               "name": "resource",
               "param_kind": "regular",
-              "type": "str",
-              "ref_kind": "shared"
+              "type": "Resource"
             },
             {
               "name": "soft",
@@ -1333,6 +1339,123 @@
             "kind": "tuple",
             "fields": []
           }
+        }
+      ]
+    }
+  ],
+  "enum_constants": [
+    {
+      "name": "Resource",
+      "variants": [
+        {
+          "name": "As",
+          "c_name": "KRUN_INIT_RESOURCE_AS",
+          "value": 0
+        },
+        {
+          "name": "Core",
+          "c_name": "KRUN_INIT_RESOURCE_CORE",
+          "value": 1
+        },
+        {
+          "name": "Cpu",
+          "c_name": "KRUN_INIT_RESOURCE_CPU",
+          "value": 2
+        },
+        {
+          "name": "Data",
+          "c_name": "KRUN_INIT_RESOURCE_DATA",
+          "value": 3
+        },
+        {
+          "name": "Fsize",
+          "c_name": "KRUN_INIT_RESOURCE_FSIZE",
+          "value": 4
+        },
+        {
+          "name": "Memlock",
+          "c_name": "KRUN_INIT_RESOURCE_MEMLOCK",
+          "value": 5
+        },
+        {
+          "name": "Nofile",
+          "c_name": "KRUN_INIT_RESOURCE_NOFILE",
+          "value": 6
+        },
+        {
+          "name": "Nproc",
+          "c_name": "KRUN_INIT_RESOURCE_NPROC",
+          "value": 7
+        },
+        {
+          "name": "Rss",
+          "c_name": "KRUN_INIT_RESOURCE_RSS",
+          "value": 8
+        },
+        {
+          "name": "Stack",
+          "c_name": "KRUN_INIT_RESOURCE_STACK",
+          "value": 9
+        },
+        {
+          "name": "Locks",
+          "c_name": "KRUN_INIT_RESOURCE_LOCKS",
+          "value": 10
+        },
+        {
+          "name": "Msgqueue",
+          "c_name": "KRUN_INIT_RESOURCE_MSGQUEUE",
+          "value": 11
+        },
+        {
+          "name": "Nice",
+          "c_name": "KRUN_INIT_RESOURCE_NICE",
+          "value": 12
+        },
+        {
+          "name": "Rtprio",
+          "c_name": "KRUN_INIT_RESOURCE_RTPRIO",
+          "value": 13
+        },
+        {
+          "name": "Rttime",
+          "c_name": "KRUN_INIT_RESOURCE_RTTIME",
+          "value": 14
+        },
+        {
+          "name": "Sigpending",
+          "c_name": "KRUN_INIT_RESOURCE_SIGPENDING",
+          "value": 15
+        },
+        {
+          "name": "Kqueues",
+          "c_name": "KRUN_INIT_RESOURCE_KQUEUES",
+          "value": 16
+        },
+        {
+          "name": "Npts",
+          "c_name": "KRUN_INIT_RESOURCE_NPTS",
+          "value": 17
+        },
+        {
+          "name": "Sbsize",
+          "c_name": "KRUN_INIT_RESOURCE_SBSIZE",
+          "value": 18
+        },
+        {
+          "name": "Swap",
+          "c_name": "KRUN_INIT_RESOURCE_SWAP",
+          "value": 19
+        },
+        {
+          "name": "Umtxp",
+          "c_name": "KRUN_INIT_RESOURCE_UMTXP",
+          "value": 20
+        },
+        {
+          "name": "Vmem",
+          "c_name": "KRUN_INIT_RESOURCE_VMEM",
+          "value": 21
         }
       ]
     }

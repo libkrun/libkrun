@@ -786,6 +786,7 @@ name = "krun-init-common"
 version = "0.1.0-2.0.0-dev"
 dependencies = [
  "bincode",
+ "ffier",
  "libc",
  "serde",
  "serde_json",

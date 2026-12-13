@@ -1011,7 +1011,7 @@ mod tests {
     use super::*;
     use krun_init_common::client::{Connection, Session, SessionIo};
     use krun_init_common::control::STDIN_WINDOW;
-    use krun_init_common::init_schema::Rlimit;
+    use krun_init_common::init_schema::{Resource, Rlimit};
     use std::fs::File;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::os::unix::process::ExitStatusExt;
@@ -1107,7 +1107,7 @@ mod tests {
     fn exec_applies_the_workload_rlimits() {
         let (host, guest) = UnixStream::pair().unwrap();
         let rlimit = Rlimit {
-            resource: "RLIMIT_NOFILE".into(),
+            resource: Resource::Nofile,
             soft: 64,
             hard: 128,
         };

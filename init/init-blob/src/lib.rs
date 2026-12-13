@@ -16,7 +16,7 @@ pub(crate) mod oci_schema;
 pub use config::{ApplyError, Builder, Config, ConfigError, INIT_PATH, KERNEL_INIT_ARG};
 #[cfg(unix)]
 pub use control::{ControlError, Controller, ExecRequest, Process};
-pub use krun_init_common::init_schema::Mount;
+pub use krun_init_common::init_schema::{Mount, Resource};
 
 #[cfg(all(feature = "ffi", unix))]
 ffier::library_definition!("krun_init",
@@ -24,6 +24,7 @@ ffier::library_definition!("krun_init",
     primitives_prefix = "krun",
     trait ffier::builtins::PushStr = 1,
     trait ffier::builtins::Error = 2,
+    enum krun_init_common::init_schema::Resource,
     crate::config::ConfigError = 3,
     crate::config::Config = 4,
     crate::config::Builder = 5,
@@ -43,6 +44,7 @@ ffier::library_definition!("krun_init",
     primitives_prefix = "krun",
     trait ffier::builtins::PushStr = 1,
     trait ffier::builtins::Error = 2,
+    enum krun_init_common::init_schema::Resource,
     crate::config::ConfigError = 3,
     crate::config::Config = 4,
     crate::config::Builder = 5,

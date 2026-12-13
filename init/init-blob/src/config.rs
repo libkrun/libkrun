@@ -15,7 +15,7 @@ use crate::{FfiBorrow, FfiType};
 use krun_init_common::control::DEFAULT_VSOCK_PORT;
 #[cfg(unix)]
 use krun_init_common::init_schema::ControlServerConfig;
-use krun_init_common::init_schema::{ConfigSchema, Mount, Rlimit, RootDisk};
+use krun_init_common::init_schema::{ConfigSchema, Mount, Resource, Rlimit, RootDisk};
 
 #[cfg(feature = "krun")]
 pub type VmmError = krun::VmmError;
@@ -328,11 +328,11 @@ impl Builder {
         self
     }
 
-    /// Append a resource limit. `resource` is its name, e.g. `RLIMIT_NOFILE`.
+    /// Append a resource limit. Use `u64::MAX` for an unlimited value.
     /// The guest init fails to start when its OS has no such resource.
-    pub fn rlimit(mut self, resource: &str, soft: u64, hard: u64) -> Self {
+    pub fn rlimit(mut self, resource: Resource, soft: u64, hard: u64) -> Self {
         self.inner.rlimits.push(Rlimit {
-            resource: resource.to_string(),
+            resource,
             soft,
             hard,
         });
@@ -449,7 +449,7 @@ mod tests {
             .env(&["HOME=/root", "TERM=xterm-256color"])
             .workdir("/home/user")
             .mount("/tmp", "tmpfs", "tmpfs")
-            .rlimit("RLIMIT_NOFILE", 0, 0)
+            .rlimit(Resource::Nofile, 0, 0)
             .build();
 
         let json = parse_config_json(&cfg);
@@ -505,6 +505,15 @@ mod tests {
         let parsed = parse_config_json(&cfg);
         assert_eq!(parsed["process"]["args"], serde_json::json!(["/bin/sh"]));
         assert_eq!(parsed["hostname"], "box");
+    }
+
+    #[test]
+    fn unknown_oci_resource_is_rejected() {
+        let json = r#"{"process":{"rlimits":[{"type":"RLIMIT_INVALID","soft":1,"hard":2}]}}"#;
+        assert!(matches!(
+            Builder::from_oci_json(json),
+            Err(ConfigError::InvalidJson(_))
+        ));
     }
 
     #[test]

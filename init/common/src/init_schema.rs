@@ -27,12 +27,62 @@ pub struct Mount {
     pub source: String,
 }
 
+/// Resources supported by Linux or FreeBSD guests. Availability depends on the guest OS.
+#[cfg_attr(feature = "ffi", ffier::export)]
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum Resource {
+    #[serde(rename = "RLIMIT_AS")]
+    As = 0,
+    #[serde(rename = "RLIMIT_CORE")]
+    Core = 1,
+    #[serde(rename = "RLIMIT_CPU")]
+    Cpu = 2,
+    #[serde(rename = "RLIMIT_DATA")]
+    Data = 3,
+    #[serde(rename = "RLIMIT_FSIZE")]
+    Fsize = 4,
+    #[serde(rename = "RLIMIT_MEMLOCK")]
+    Memlock = 5,
+    #[serde(rename = "RLIMIT_NOFILE")]
+    Nofile = 6,
+    #[serde(rename = "RLIMIT_NPROC")]
+    Nproc = 7,
+    #[serde(rename = "RLIMIT_RSS")]
+    Rss = 8,
+    #[serde(rename = "RLIMIT_STACK")]
+    Stack = 9,
+    #[serde(rename = "RLIMIT_LOCKS")]
+    Locks = 10,
+    #[serde(rename = "RLIMIT_MSGQUEUE")]
+    Msgqueue = 11,
+    #[serde(rename = "RLIMIT_NICE")]
+    Nice = 12,
+    #[serde(rename = "RLIMIT_RTPRIO")]
+    Rtprio = 13,
+    #[serde(rename = "RLIMIT_RTTIME")]
+    Rttime = 14,
+    #[serde(rename = "RLIMIT_SIGPENDING")]
+    Sigpending = 15,
+    #[serde(rename = "RLIMIT_KQUEUES")]
+    Kqueues = 16,
+    #[serde(rename = "RLIMIT_NPTS")]
+    Npts = 17,
+    #[serde(rename = "RLIMIT_SBSIZE")]
+    Sbsize = 18,
+    #[serde(rename = "RLIMIT_SWAP")]
+    Swap = 19,
+    #[serde(rename = "RLIMIT_UMTXP")]
+    Umtxp = 20,
+    #[serde(rename = "RLIMIT_VMEM")]
+    Vmem = 21,
+}
+
 /// A resource limit applied to the workload with `setrlimit(2)`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rlimit {
-    /// Resource name, e.g. `RLIMIT_NOFILE`.
-    pub resource: String,
+    pub resource: Resource,
     pub soft: u64,
     pub hard: u64,
 }

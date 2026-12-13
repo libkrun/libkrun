@@ -10,8 +10,10 @@ repository = "https://github.com/containers/libkrun"
 default = ["client"]
 # Host side: connect to the control server of a running guest init.
 client = []
+ffi = ["dep:ffier"]
 
 [dependencies]
+ffier = { workspace = true, optional = true }
 bincode = { version = "2", default-features = false, features = ["std", "serde"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
