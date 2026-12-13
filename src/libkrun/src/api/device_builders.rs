@@ -89,10 +89,12 @@ pub struct DeviceRequirements {
 /// Devices call these methods in their [`AttachDevice::attach`] implementation
 /// instead of interacting with VMM internals directly.
 ///
-/// `'ctx` borrows the VMM for one attach call. It is distinct from the `'vmm`
-/// runtime lifetime that [`AttachDevice`] carries.
+/// `'ctx` borrows the VMM for one attach call. The context is invariant in
+/// `'vmm` so a device attached through it cannot borrow resources that live
+/// only for the duration of that call.
 #[allow(clippy::type_complexity)]
-pub struct AttachContext<'ctx> {
+pub struct AttachContext<'ctx, 'vmm> {
+    _runtime: PhantomData<fn(&'vmm ()) -> &'vmm ()>,
     vmm: &'ctx mut Vmm,
     event_manager: &'ctx mut EventManager,
     intc: IrqChip,
@@ -105,7 +107,7 @@ pub struct AttachContext<'ctx> {
     map_sender: Option<crossbeam_channel::Sender<utils::worker_message::WorkerMessage>>,
 }
 
-impl<'ctx> AttachContext<'ctx> {
+impl<'ctx, 'vmm> AttachContext<'ctx, 'vmm> {
     pub(crate) fn new_mmio(
         vmm: &'ctx mut Vmm,
         event_manager: &'ctx mut EventManager,
@@ -116,6 +118,7 @@ impl<'ctx> AttachContext<'ctx> {
         >,
     ) -> Self {
         Self {
+            _runtime: PhantomData,
             vmm,
             event_manager,
             intc,
@@ -144,6 +147,7 @@ impl<'ctx> AttachContext<'ctx> {
         device_index: usize,
     ) -> Self {
         Self {
+            _runtime: PhantomData,
             vmm,
             event_manager,
             intc,
@@ -338,7 +342,8 @@ pub trait AttachDevice<'vmm>: Send + 'vmm {
     /// 1. Perform any device-specific setup using `ctx` methods
     /// 2. Call [`ctx.register()`](AttachContext::register) to register on the transport bus
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError>;
+    fn attach(self: Box<Self>, ctx: &mut AttachContext<'_, 'vmm>)
+    -> Result<(), ConfigurationError>;
 }
 
 mod sealed {
@@ -547,6 +552,40 @@ impl sealed::Sealed for PciDeviceManager<'_> {
 /// Entries are synthetic files/directories that exist only in memory,
 /// overlaid on top of the real (or null) host filesystem. They are
 /// visible to the guest but do not exist on the host.
+///
+/// The VM borrows the bytes without copying them.
+///
+/// An overlay can borrow data for the VM's lifetime.
+///
+/// ```
+/// # use krun::{ConfigurationError, DeviceManager, FsDevice, FsOverlay, MmioDeviceManager};
+/// fn add_file<'vmm>(
+///     devices: &mut MmioDeviceManager<'vmm>,
+///     data: &'vmm [u8],
+/// ) -> Result<(), ConfigurationError> {
+///     let mut overlay = FsOverlay::new();
+///     overlay.add_file("data", data, 0o644, false)?;
+///     let mut fs = FsDevice::new_null("share")?;
+///     fs.set_overlay(overlay);
+///     devices.add(fs);
+///     Ok(())
+/// }
+/// ```
+///
+/// A buffer local to the function would be dropped before the VM uses it.
+///
+/// ```compile_fail,E0597
+/// # use krun::{ConfigurationError, DeviceManager, FsDevice, FsOverlay, MmioDeviceManager};
+/// fn add_file<'vmm>(devices: &mut MmioDeviceManager<'vmm>) -> Result<(), ConfigurationError> {
+///     let data = vec![1; 100];
+///     let mut overlay = FsOverlay::new();
+///     overlay.add_file("data", &data, 0o644, false)?;
+///     let mut fs = FsDevice::new_null("share")?;
+///     fs.set_overlay(overlay);
+///     devices.add(fs);
+///     Ok(())
+/// }
+/// ```
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
 #[derive(Default)]
 pub struct FsOverlay<'vmm> {
@@ -852,7 +891,10 @@ impl<'vmm> AttachDevice<'vmm> for FsDevice<'vmm> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         {
             let mut fs = self.inner.lock().unwrap();
             if fs.lacks_fixed_owner() {
@@ -1359,7 +1401,10 @@ impl<'vmm> ConsoleBuilder<'vmm> {
 #[cfg_attr(feature = "ffi", ffier::export)]
 impl<'vmm> AttachDevice<'vmm> for ConsoleDevice<'vmm> {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let console_dev = Arc::new(Mutex::new(
             devices::virtio::Console::new(self.ports).map_err(|e| {
                 ConfigurationError::Internal(
@@ -1438,7 +1483,10 @@ impl<'vmm> AttachDevice<'vmm> for BalloonDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         #[cfg(target_os = "macos")]
         {
             let mut balloon = self.inner.lock().unwrap();
@@ -1479,7 +1527,10 @@ impl RngDevice {
 #[cfg_attr(not(feature = "ffi"), cfg(not(feature = "tee")))]
 impl<'vmm> AttachDevice<'vmm> for RngDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         ctx.subscribe_events(self.inner.clone())?;
         ctx.register(self.inner)
     }
@@ -1520,7 +1571,10 @@ impl<'vmm> AttachDevice<'vmm> for RtcDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         ctx.subscribe_events(self.inner.clone())?;
         ctx.register(self.inner)
     }
@@ -1629,7 +1683,10 @@ impl VsockDevice {
 #[cfg_attr(feature = "ffi", ffier::export)]
 impl<'vmm> AttachDevice<'vmm> for VsockDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let host_port_map = (!self.host_port_map.is_empty()).then_some(self.host_port_map);
         let unix_ipc_port_map =
             (!self.unix_ipc_port_map.is_empty()).then_some(self.unix_ipc_port_map);
@@ -1745,7 +1802,10 @@ impl BlockDevice {
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "blk"))]
 impl<'vmm> AttachDevice<'vmm> for BlockDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         use devices::virtio::CacheType;
 
         let block = devices::virtio::Block::new(
@@ -2011,7 +2071,10 @@ impl NetDevice {
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "net"))]
 impl<'vmm> AttachDevice<'vmm> for NetDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         ctx.register(self.inner)
     }
 }
@@ -2367,7 +2430,10 @@ impl<'vmm> AttachDevice<'vmm> for GpuDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let displays: Box<[DisplayInfo]> = self.backend.displays.into_boxed_slice();
 
         let gpu = devices::virtio::Gpu::new(
@@ -2473,7 +2539,10 @@ impl<'vmm> AttachDevice<'vmm> for VhostUserDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let (gpu_displays, display_backend) = match self.backend {
             Some(b) => (b.displays, Some(b.inner)),
             None => (Vec::new(), None),
@@ -2591,7 +2660,10 @@ impl<'vmm> InputDevice<'vmm> {
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "input"))]
 impl<'vmm> AttachDevice<'vmm> for InputDevice<'vmm> {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), ConfigurationError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         use devices::virtio::input::Input;
         // FIXME: Input spawns a worker thread that requires `'static` backends.
         // Keep the API lifetime above, but extend it internally until the worker
