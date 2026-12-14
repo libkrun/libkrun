@@ -399,7 +399,12 @@ fn unix_test_cases() -> Vec<TestCase> {
             Box::new(TestVsockGuestConnectEmfile),
         ),
         #[cfg(any(feature = "host", target_os = "linux"))]
-        TestCase::new("init-control", Box::new(TestInitControl)),
+        TestCase::new("init-control", Box::new(TestInitControl { pid1: false })),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new(
+            "init-control-pid1",
+            Box::new(TestInitControl { pid1: true }),
+        ),
         #[cfg(feature = "host")]
         TestCase::new(
             "init-missing-command",
