@@ -61,6 +61,9 @@ pub struct PassthroughFsRo {
 impl PassthroughFsRo {
     pub fn new(cfg: passthrough::Config, inode_alloc: Arc<InodeAllocator>) -> io::Result<Self> {
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            inner: PassthroughFs::new(cfg, inode_alloc)?.without_special_types(),
+            #[cfg(not(target_os = "macos"))]
             inner: PassthroughFs::new(cfg, inode_alloc)?,
         })
     }
