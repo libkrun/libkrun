@@ -5,7 +5,7 @@
 use std::fmt::{Display, Formatter};
 use std::io;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::pci::{
@@ -679,6 +679,7 @@ impl VirtioPciTransport {
         msi_sender: Option<Arc<dyn PciMsiSender>>,
         bar_base: u32,
         exit_evt: EventFd,
+        exit_code: Arc<AtomicI32>,
     ) -> Result<Self, CreatePciTransportError> {
         let (device_type, device_name, avail_features, device_config_len, has_shm) = {
             let locked = device.try_lock().expect(
@@ -717,7 +718,7 @@ impl VirtioPciTransport {
             return Err(CreatePciTransportError::InvalidBarBase(bar_base));
         }
 
-        let mut state = VirtioTransportState::new(mem, device, exit_evt)
+        let mut state = VirtioTransportState::new(mem, device, exit_evt, exit_code)
             .map_err(CreatePciTransportError::EventFd)?;
 
         for queue_index in 0..state.queue_config.len() {
@@ -1735,6 +1736,7 @@ mod tests {
             msi_sender,
             0,
             EventFd::new(0).unwrap(),
+            Arc::new(AtomicI32::new(i32::MAX)),
         )?;
         Ok((transport, intx_line))
     }

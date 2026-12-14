@@ -7,6 +7,7 @@
 
 use std::fmt::{Display, Formatter};
 use std::io;
+use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::device::{InterruptHandler, InterruptType, VirtioTransportState};
@@ -181,6 +182,7 @@ impl MmioTransport {
         intc: IrqChip,
         device: Arc<Mutex<dyn VirtioDevice>>,
         exit_evt: EventFd,
+        exit_code: Arc<AtomicI32>,
     ) -> Result<MmioTransport, CreateMmioTransportError> {
         let device_name = device
             .try_lock()
@@ -188,7 +190,7 @@ impl MmioTransport {
             .device_name()
             .to_string();
         let debug_log_target = format!("{}[{device_name}]", module_path!());
-        let state = VirtioTransportState::new(mem, device, exit_evt)
+        let state = VirtioTransportState::new(mem, device, exit_evt, exit_code)
             .map_err(CreateMmioTransportError::CreateInterruptEventFd)?;
         let interrupt = MmioInterrupt::new(intc, debug_log_target)?;
         let device_interrupt = interrupt.device_interrupt();
@@ -422,6 +424,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::legacy::DummyIrqChip;
+    use std::sync::atomic::Ordering;
     use vm_memory::GuestMemoryMmap;
 
     static QUEUE_CONFIG: [QueueConfig; 2] = [QueueConfig::new(16), QueueConfig::new(32)];
@@ -518,6 +521,7 @@ pub(crate) mod tests {
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(dummy)),
             EventFd::new(0).unwrap(),
+            Arc::new(AtomicI32::new(i32::MAX)),
         )
         .unwrap();
 
@@ -568,6 +572,7 @@ pub(crate) mod tests {
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
             EventFd::new(0).unwrap(),
+            Arc::new(AtomicI32::new(i32::MAX)),
         )
         .unwrap();
 
@@ -592,6 +597,7 @@ pub(crate) mod tests {
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
             EventFd::new(0).unwrap(),
+            Arc::new(AtomicI32::new(i32::MAX)),
         )
         .unwrap();
 
@@ -677,6 +683,7 @@ pub(crate) mod tests {
             DummyIrqChip::new().into(),
             dummy_dev.clone(),
             EventFd::new(0).unwrap(),
+            Arc::new(AtomicI32::new(i32::MAX)),
         )
         .unwrap();
         let mut buf = vec![0; 5];
@@ -843,6 +850,7 @@ pub(crate) mod tests {
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
             EventFd::new(0).unwrap(),
+            Arc::new(AtomicI32::new(i32::MAX)),
         )
         .unwrap();
 
@@ -911,9 +919,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_bus_device_activate_failure_writes_exit_evt() {
+    fn test_bus_device_activate_failure_signals_vm_exit() {
         let m = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
         let exit_evt = EventFd::new(0).unwrap();
+        let exit_code = Arc::new(AtomicI32::new(i32::MAX));
         let mut failing = DummyDevice::new();
         failing.fail_activation = true;
         let mut d = MmioTransport::new(
@@ -921,6 +930,7 @@ pub(crate) mod tests {
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(failing)),
             exit_evt.try_clone().unwrap(),
+            exit_code.clone(),
         )
         .unwrap();
 
@@ -939,6 +949,7 @@ pub(crate) mod tests {
         );
 
         assert!(!d.locked_device().is_activated());
+        assert_eq!(exit_code.load(Ordering::SeqCst), ACTIVATION_ERROR_EXIT_CODE);
         assert_eq!(exit_evt.read().unwrap(), 1);
     }
 
@@ -989,6 +1000,7 @@ pub(crate) mod tests {
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
             EventFd::new(0).unwrap(),
+            Arc::new(AtomicI32::new(i32::MAX)),
         )
         .unwrap();
         let mut buf = [0; 4];

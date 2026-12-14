@@ -5,6 +5,7 @@
 
 use std::fmt::{Display, Formatter};
 use std::io;
+use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex};
 
 use devices::Bus;
@@ -162,6 +163,7 @@ impl PciHostManager {
         guest_memory: GuestMemoryMmap,
         device: Arc<Mutex<dyn VirtioDevice>>,
         exit_evt: &EventFd,
+        exit_code: &Arc<AtomicI32>,
     ) -> Result<arch::x86_64::PciFunctionInfo> {
         if self.next_device > 31 {
             return Err(Error::IrqsExhausted);
@@ -189,6 +191,7 @@ impl PciHostManager {
                 .try_clone()
                 .map_err(CreatePciTransportError::EventFd)
                 .map_err(Error::CreateTransport)?,
+            exit_code.clone(),
         )
         .map_err(Error::CreateTransport)?;
 

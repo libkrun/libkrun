@@ -6,10 +6,10 @@
 // found in the THIRD-PARTY file.
 
 use std::io;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::{ActivateResult, Queue, device_status};
+use super::{ACTIVATION_ERROR_EXIT_CODE, ActivateResult, Queue, device_status};
 use crate::virtio::AsAny;
 use utils::eventfd::{EFD_NONBLOCK, EventFd};
 use virtio_bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
@@ -95,6 +95,7 @@ pub(crate) struct VirtioTransportState {
     pub(crate) queue_config: Vec<QueueConfig>,
     bus_master_gate: Option<Arc<AtomicBool>>,
     exit_evt: EventFd,
+    exit_code: Arc<AtomicI32>,
 }
 
 impl VirtioTransportState {
@@ -102,6 +103,7 @@ impl VirtioTransportState {
         mem: GuestMemoryMmap,
         device: Arc<Mutex<dyn VirtioDevice>>,
         exit_evt: EventFd,
+        exit_code: Arc<AtomicI32>,
     ) -> io::Result<Self> {
         let queue_config = device
             .try_lock()
@@ -124,6 +126,7 @@ impl VirtioTransportState {
             queue_config,
             bus_master_gate: None,
             exit_evt,
+            exit_code,
         })
     }
 
@@ -233,7 +236,11 @@ impl VirtioTransportState {
                 locked_device.device_name()
             );
             // The guest already acknowledged the device and would spin on a
-            // half-activated one, so bring the VM down instead.
+            // half-activated one, so bring the VM down. Store the error code
+            // first: without a vCPU exit response the VMM would otherwise
+            // report success.
+            self.exit_code
+                .store(ACTIVATION_ERROR_EXIT_CODE, Ordering::SeqCst);
             let _ = self.exit_evt.write(1);
         }
     }
