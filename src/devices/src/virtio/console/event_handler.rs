@@ -154,6 +154,12 @@ impl Subscriber for Console {
             if raise_irq {
                 self.device_state.signal_used_queue();
             }
+        } else if source == sigwinch_evt {
+            // Level-triggered: an unread eventfd would wake the event loop forever.
+            if let Err(e) = self.sigwinch_evt.read() {
+                error!("Failed to read the sigwinch event: {e:?}");
+            }
+            debug!("console: SIGWINCH ignored, the device is not activated");
         } else {
             warn!("console: The device is not yet activated. Spurious event received: {source:?}");
         }
@@ -165,5 +171,26 @@ impl Subscriber for Console {
             EpollEvent::new(EventSet::IN, self.sigwinch_evt.as_raw_fd() as u64),
             EpollEvent::new(EventSet::IN, self.control.queue_evt().as_raw_fd() as u64),
         ]
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::virtio::PortDescription;
+    use crate::virtio::console::port_io;
+
+    #[test]
+    fn sigwinch_before_activation_is_drained() {
+        let port = PortDescription::input_pipe("agent", port_io::input_empty().unwrap());
+        let console = Arc::new(Mutex::new(Console::new(vec![port]).unwrap()));
+        let mut event_manager = EventManager::new().unwrap();
+        event_manager.add_subscriber(console.clone()).unwrap();
+
+        console.lock().unwrap().sigwinch_evt.write(1).unwrap();
+        assert_eq!(event_manager.run_with_timeout(0).unwrap(), 1);
+        assert_eq!(event_manager.run_with_timeout(0).unwrap(), 0);
     }
 }

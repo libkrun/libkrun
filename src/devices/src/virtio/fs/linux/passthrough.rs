@@ -55,6 +55,7 @@ struct InodeData {
 struct HandleData {
     inode: Inode,
     file: RwLock<File>,
+    append_only: bool,
     exported: AtomicBool,
 }
 
@@ -242,6 +243,45 @@ fn statx(f: &File) -> io::Result<(libc::stat64, u64)> {
         Ok((st, stx.stx_mnt_id))
     } else {
         Err(io::Error::last_os_error())
+    }
+}
+
+fn open_file(
+    dir: RawFd,
+    path: &CStr,
+    mut flags: i32,
+    mode: libc::mode_t,
+) -> io::Result<(File, bool)> {
+    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+        flags &= !libc::O_APPEND;
+    }
+
+    // SAFETY: `path` is NUL-terminated, and we take ownership only on success.
+    let fd = unsafe { libc::openat(dir, path.as_ptr(), flags, mode) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    if flags & libc::O_APPEND == 0 {
+        return Ok((file, false));
+    }
+
+    // A writable open on an append-only inode needs O_APPEND. Clear it after
+    // opening ordinary files so positioned writes can honor their offsets.
+    // SAFETY: These fcntl commands do not access memory through their arguments.
+    let status = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if status < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, status & !libc::O_APPEND) } == 0 {
+        return Ok((file, false));
+    }
+
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EPERM) {
+        Ok((file, true))
+    } else {
+        Err(err)
     }
 }
 
@@ -446,7 +486,7 @@ impl PassthroughFs {
         })
     }
 
-    fn open_inode(&self, inode: Inode, mut flags: i32) -> io::Result<File> {
+    fn open_inode(&self, inode: Inode, mut flags: i32) -> io::Result<(File, bool)> {
         let data = self
             .inodes
             .read()
@@ -467,38 +507,18 @@ impl PassthroughFs {
             flags |= libc::O_RDWR;
         }
 
-        // When writeback caching is enabled the kernel is responsible for handling `O_APPEND`.
-        // However, this breaks atomicity as the file may have changed on disk, invalidating the
-        // cached copy of the data in the kernel and the offset that the kernel thinks is the end of
-        // the file. Just allow this for now as it is the user's responsibility to enable writeback
-        // caching only for directories that are not shared. It also means that we need to clear the
-        // `O_APPEND` flag.
-        if writeback && flags & libc::O_APPEND != 0 {
-            flags &= !libc::O_APPEND;
-        }
-
-        // Safe because this doesn't modify any memory and we check the return value. We don't
-        // really check `flags` because if the kernel can't handle poorly specified flags then we
-        // have much bigger problems. Also, clear the `O_NOFOLLOW` flag if it is set since we need
-        // to follow the `/proc/self/fd` symlink to get the file.
-        let fd = unsafe {
-            libc::openat(
-                self.proc_self_fd.as_raw_fd(),
-                pathname.as_ptr(),
-                (flags | libc::O_CLOEXEC) & (!libc::O_NOFOLLOW),
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        // Safe because we just opened this fd.
-        Ok(unsafe { File::from_raw_fd(fd) })
+        // Follow the `/proc/self/fd` symlink to the inode.
+        open_file(
+            self.proc_self_fd.as_raw_fd(),
+            &pathname,
+            (flags | libc::O_CLOEXEC) & !libc::O_NOFOLLOW,
+            0,
+        )
     }
 
     fn open_inode_or_path(&self, inode: Inode, flags: i32) -> io::Result<FileOrLink> {
         match self.open_inode(inode, flags) {
-            Ok(a) => Ok(FileOrLink::File(a)),
+            Ok((file, _)) => Ok(FileOrLink::File(file)),
             Err(e) => {
                 if e.raw_os_error() == Some(libc::ELOOP) {
                     let data = self
@@ -643,19 +663,20 @@ impl PassthroughFs {
             flags &= !(libc::O_NOATIME as u32);
         }
 
-        let file = {
+        let (file, append_only) = {
             let _killpriv_guard = if kill_priv {
                 drop_effective_cap(Capability::CAP_FSETID)?
             } else {
                 None
             };
-            RwLock::new(self.open_inode(inode, flags as i32)?)
+            self.open_inode(inode, flags as i32)?
         };
 
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         let data = HandleData {
             inode,
-            file,
+            file: RwLock::new(file),
+            append_only,
             exported: Default::default(),
         };
 
@@ -663,6 +684,8 @@ impl PassthroughFs {
 
         let mut opts = OpenOptions::empty();
         match self.cfg.cache_policy {
+            // Writeback requests cannot distinguish an append from a positioned write.
+            _ if append_only => opts |= OpenOptions::DIRECT_IO,
             // We only set the direct I/O option on files.
             CachePolicy::Never => opts.set(
                 OpenOptions::DIRECT_IO,
@@ -1155,30 +1178,20 @@ impl FileSystem for PassthroughFs {
             .cloned()
             .ok_or_else(ebadf)?;
 
-        // Safe because this doesn't modify any memory and we check the return value. We don't
-        // really check `flags` because if the kernel can't handle poorly specified flags then we
-        // have much bigger problems.
-        let fd = unsafe {
-            libc::openat(
-                data.file.as_raw_fd(),
-                name.as_ptr(),
-                flags as i32 | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-                mode & !(umask & 0o777),
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        // Safe because we just opened this fd.
-        let file = RwLock::new(unsafe { File::from_raw_fd(fd) });
+        let (file, append_only) = open_file(
+            data.file.as_raw_fd(),
+            name,
+            flags as i32 | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            mode & !(umask & 0o777),
+        )?;
 
         let entry = self.lookup(ctx, parent, name)?;
 
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         let data = HandleData {
             inode: entry.inode,
-            file,
+            file: RwLock::new(file),
+            append_only,
             exported: Default::default(),
         };
 
@@ -1186,6 +1199,7 @@ impl FileSystem for PassthroughFs {
 
         let mut opts = OpenOptions::empty();
         match self.cfg.cache_policy {
+            _ if append_only => opts |= OpenOptions::DIRECT_IO,
             CachePolicy::Never => opts |= OpenOptions::DIRECT_IO,
             CachePolicy::Always => opts |= OpenOptions::KEEP_CACHE,
             _ => {}
@@ -1234,9 +1248,9 @@ impl FileSystem for PassthroughFs {
         size: u32,
         offset: u64,
         _lock_owner: Option<u64>,
-        _delayed_write: bool,
+        delayed_write: bool,
         kill_priv: bool,
-        _flags: u32,
+        flags: u32,
     ) -> io::Result<usize> {
         let _killpriv_guard = if kill_priv {
             // We need to drop FSETID during a write so that the kernel will remove setuid
@@ -1256,10 +1270,18 @@ impl FileSystem for PassthroughFs {
             .cloned()
             .ok_or_else(ebadf)?;
 
-        // This is safe because read_to uses pwritev64, so the underlying file descriptor
-        // offset is not affected by this operation.
+        let append = flags & libc::O_APPEND as u32 != 0 && !delayed_write;
+        if data.append_only && !append {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+
         let f = data.file.read().unwrap();
-        r.read_to(&f, size as usize, offset)
+        // Append-only handles still have O_APPEND, which Linux honors even for pwritev.
+        if append && !data.append_only && !self.writeback.load(Ordering::Relaxed) {
+            r.append_to(&f, size as usize)
+        } else {
+            r.read_to(&f, size as usize, offset)
+        }
     }
 
     fn getattr(
@@ -1367,7 +1389,7 @@ impl FileSystem for PassthroughFs {
                 Data::Handle(fd) => unsafe { libc::ftruncate(fd, attr.st_size) },
                 _ => {
                     // There is no `ftruncateat` so we need to get a new fd and truncate it.
-                    let f = self.open_inode(inode, libc::O_NONBLOCK | libc::O_RDWR)?;
+                    let (f, _) = self.open_inode(inode, libc::O_NONBLOCK | libc::O_RDWR)?;
                     unsafe { libc::ftruncate(f.as_raw_fd(), attr.st_size) }
                 }
             };
@@ -2052,7 +2074,7 @@ impl FileSystem for PassthroughFs {
 
         debug!("setupmapping: ino {inode:?} addr={addr:x} len={len}");
 
-        let file = self.open_inode(inode, open_flags)?;
+        let (file, _) = self.open_inode(inode, open_flags)?;
         let fd = file.as_raw_fd();
 
         let ret = unsafe {
