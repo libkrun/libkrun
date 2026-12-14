@@ -23,6 +23,9 @@ use test_tsi_tcp_guest_listen::TestTsiTcpGuestListen;
 mod test_tsi_tcp_half_close;
 use test_tsi_tcp_half_close::TestTsiTcpHalfClose;
 
+mod test_tsi_udp_guest_connect;
+use test_tsi_udp_guest_connect::TestTsiUdpGuestConnect;
+
 #[cfg(target_os = "linux")]
 mod test_tsi_unix_host_close;
 #[cfg(target_os = "linux")]
@@ -110,6 +113,7 @@ pub fn test_cases() -> Vec<TestCase> {
             Box::new(TestTsiTcpGuestListen::new()),
         ),
         TestCase::new("tsi-tcp-half-close", Box::new(TestTsiTcpHalfClose)),
+        TestCase::new("tsi-udp-guest-connect", Box::new(TestTsiUdpGuestConnect)),
         #[cfg(target_os = "linux")]
         TestCase::new("tsi-unix-host-close", Box::new(TestTsiUnixHostClose)),
         TestCase::new("net-passt", Box::new(TestNet::new_passt())),

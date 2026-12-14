@@ -37,6 +37,7 @@ pub struct TsiDgramProxy {
     pub status: ProxyStatus,
     sendto_addr: Option<SockaddrStorage>,
     listening: bool,
+    connected: bool,
     family: AddressFamily,
     mem: GuestMemoryMmap,
     queue: Arc<Mutex<VirtQueue>>,
@@ -105,6 +106,7 @@ impl TsiDgramProxy {
             status: ProxyStatus::Idle,
             sendto_addr: None,
             listening: false,
+            connected: false,
             family,
             mem,
             queue,
@@ -117,15 +119,22 @@ impl TsiDgramProxy {
     }
 
     fn init_pkt(&self, pkt: &mut VsockPacket) {
+        // The guest kernel only gives a connected socket datagrams from its peer, the
+        // host at the socket's own port.
+        let (src_cid, src_port) = if self.connected {
+            (uapi::VSOCK_HOST_CID, self.peer_port)
+        } else {
+            (self.cid, 0)
+        };
         debug!(
             "init_pkt: id={}, src_port={}, dst_port={}",
-            self.id, self.local_port, self.peer_port
+            self.id, src_port, self.peer_port
         );
         pkt.set_op(uapi::VSOCK_OP_RW)
-            .set_src_cid(self.cid)
+            .set_src_cid(src_cid)
             .set_dst_cid(uapi::VSOCK_HOST_CID)
             .set_dst_port(self.peer_port)
-            .set_src_port(0)
+            .set_src_port(src_port)
             .set_type(uapi::VSOCK_TYPE_DGRAM)
             .set_buf_alloc(defs::CONN_TX_BUF_SIZE as u32)
             .set_fwd_cnt(self.tx_cnt.0);
@@ -249,6 +258,7 @@ impl Proxy for TsiDgramProxy {
             Ok(()) => {
                 debug!("connect: Connected");
                 self.status = ProxyStatus::Connected;
+                self.connected = true;
                 0
             }
             Err(e) => {
