@@ -25,6 +25,9 @@ mod host {
             std::fs::write(root_dir.join(HOST_OWNED_FILE), b"host-data")?;
 
             let mut guest_env: Vec<&str> = Vec::new();
+            if cfg!(target_os = "macos") {
+                guest_env.push("KRUN_TEST_MACOS_HOST=1");
+            }
             if std::env::var_os("KRUN_NO_UNSHARE").is_some() {
                 guest_env.push("KRUN_NO_UNSHARE=1");
             }
@@ -123,6 +126,50 @@ mod guest {
         } else {
             println!("FAILED: {}", failed.join(", "));
         }
+    }
+
+    fn test_overlayfs_removes_tree_with_whiteouts() {
+        if std::env::var_os("KRUN_TEST_MACOS_HOST").is_none() {
+            return;
+        }
+        let dir = "/test_overlayfs";
+        let lower_file = format!("{dir}/lower/dir/sub/file");
+        fs::create_dir_all(format!("{dir}/lower/dir/sub")).unwrap();
+        fs::write(&lower_file, b"lower").unwrap();
+        for name in ["upper", "work", "merged"] {
+            fs::create_dir(format!("{dir}/{name}")).unwrap();
+        }
+        let mountpoint = CString::new(format!("{dir}/merged")).unwrap();
+        let options = CString::new(format!(
+            "lowerdir={dir}/lower,upperdir={dir}/upper,workdir={dir}/work,userxattr"
+        ))
+        .unwrap();
+        let result = unsafe {
+            libc::mount(
+                c"overlay".as_ptr(),
+                mountpoint.as_ptr(),
+                c"overlay".as_ptr(),
+                0,
+                options.as_ptr().cast(),
+            )
+        };
+        assert_eq!(
+            result,
+            0,
+            "mount overlay: {}",
+            std::io::Error::last_os_error()
+        );
+        let removal = fs::remove_dir_all(format!("{dir}/merged/dir"));
+        let unmount = unsafe { libc::umount(mountpoint.as_ptr()) };
+        assert_eq!(
+            unmount,
+            0,
+            "unmount overlay: {}",
+            std::io::Error::last_os_error()
+        );
+        removal.expect("remove lower-layer tree through overlayfs");
+        assert_eq!(fs::read(lower_file).unwrap(), b"lower");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn test_fallocate_basic() {
@@ -907,6 +954,10 @@ mod guest {
                 ),
                 ("rename_overwrite_fchmod", test_rename_overwrite_fchmod),
                 ("dirstream_create", test_dirstream_create),
+                (
+                    "overlayfs_removes_tree_with_whiteouts",
+                    test_overlayfs_removes_tree_with_whiteouts,
+                ),
                 ("dirstream_unlink", test_dirstream_unlink),
                 ("dirstream_mkdir_rmdir", test_dirstream_mkdir_rmdir),
                 ("dirstream_symlink", test_dirstream_symlink),
