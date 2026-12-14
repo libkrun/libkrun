@@ -694,7 +694,9 @@ impl PassthroughFs {
             )
         };
         if fd < 0 {
-            return Err(linux_error(io::Error::last_os_error()));
+            // This error is logged on the host, so report the host error as-is
+            // instead of the Linux errno used for FUSE replies.
+            return Err(io::Error::last_os_error());
         }
 
         unsafe { libc::close(fd) };
