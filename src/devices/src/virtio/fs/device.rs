@@ -12,11 +12,11 @@ use utils::eventfd::{EFD_NONBLOCK, EventFd};
 #[cfg(target_os = "macos")]
 use utils::worker_message::WorkerMessage;
 use virtio_bindings::{virtio_config::VIRTIO_F_VERSION_1, virtio_ring::VIRTIO_RING_F_EVENT_IDX};
-use vm_memory::{ByteValued, GuestMemoryMmap};
+use vm_memory::{ByteValued, GuestMemoryMmap, GuestRegionMmap};
 
 use super::super::{
-    ActivateError, ActivateResult, DeviceQueue, DeviceState, FsError, QueueConfig, VirtioDevice,
-    VirtioShmRegion,
+    ActivateError, ActivateResult, DeviceQueue, DeviceShm, DeviceState, FsError, QueueConfig,
+    VirtioDevice, VirtioShmRegion,
 };
 use super::ExportTable;
 use super::passthrough;
@@ -54,7 +54,7 @@ pub struct Fs {
     allow_idmap: bool,
     // Attribute timeout restored when switching back to LinuxComplete.
     cached_attr_timeout: Duration,
-    shm_region: Option<VirtioShmRegion>,
+    shm_region: Option<DeviceShm>,
     passthrough_cfg: Option<passthrough::Config>,
     read_only: bool,
     virtual_entries: Vec<VirtualDirEntry<'static>>,
@@ -115,8 +115,14 @@ impl Fs {
         defs::FS_DEV_ID
     }
 
+    /// Configure an externally owned SHM window. The caller must keep the
+    /// mapping alive while the device and its worker can access it.
     pub fn set_shm_region(&mut self, shm_region: VirtioShmRegion) {
-        self.shm_region = Some(shm_region);
+        self.shm_region = Some(shm_region.into());
+    }
+
+    pub fn set_shm_mapping(&mut self, mapping: Arc<GuestRegionMmap>) {
+        self.shm_region = Some(mapping.into());
     }
 
     pub fn set_permission_semantics(&mut self, semantics: PermissionSemantics) -> bool {
@@ -326,7 +332,7 @@ impl VirtioDevice for Fs {
     }
 
     fn shm_region(&self) -> Option<&VirtioShmRegion> {
-        self.shm_region.as_ref()
+        self.shm_region.as_ref().map(|shm| &shm.region)
     }
 
     fn reset(&mut self) -> bool {

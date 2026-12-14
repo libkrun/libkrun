@@ -44,4 +44,10 @@ serde_json = { version = "1", optional = true }
 nix = { version = "0.29.0", features = ["fs", "socket", "net", "ioctl", "user", "signal", "process", "resource", "term"] }
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock"], optional = true }
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+], optional = true }

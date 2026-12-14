@@ -26,7 +26,7 @@ use super::passthrough::{self, PassthroughFs};
 use super::read_only::PassthroughFsRo;
 use super::server::Server;
 use super::virtual_entry::VirtualDirEntry;
-use crate::virtio::{InterruptTransport, VirtioShmRegion};
+use crate::virtio::{DeviceShm, InterruptTransport, VirtioShmRegion};
 
 enum FsServer {
     ReadWrite(Server<AugmentFs<PassthroughFs>>),
@@ -40,7 +40,7 @@ impl FsServer {
         r: Reader,
         w: Writer,
         allow_idmap: bool,
-        shm_region: &Option<VirtioShmRegion>,
+        shm_region: Option<&VirtioShmRegion>,
         exit_code: &Arc<AtomicI32>,
         #[cfg(target_os = "macos")] map_sender: &Option<Sender<WorkerMessage>>,
     ) -> super::Result<usize> {
@@ -82,7 +82,7 @@ pub struct FsWorker {
     interrupt: InterruptTransport,
     mem: GuestMemoryMmap,
     allow_idmap: bool,
-    shm_region: Option<VirtioShmRegion>,
+    shm_region: Option<DeviceShm>,
     server: FsServer,
     stop_fd: EventFd,
     exit_code: Arc<AtomicI32>,
@@ -98,7 +98,7 @@ impl FsWorker {
         interrupt: InterruptTransport,
         mem: GuestMemoryMmap,
         allow_idmap: bool,
-        shm_region: Option<VirtioShmRegion>,
+        shm_region: Option<DeviceShm>,
         passthrough_cfg: Option<passthrough::Config>,
         read_only: bool,
         virtual_entries: Vec<VirtualDirEntry<'static>>,
@@ -245,7 +245,7 @@ impl FsWorker {
                 reader,
                 writer,
                 self.allow_idmap,
-                &self.shm_region,
+                self.shm_region.as_ref().map(|shm| &shm.region),
                 &self.exit_code,
                 #[cfg(target_os = "macos")]
                 &self.map_sender,

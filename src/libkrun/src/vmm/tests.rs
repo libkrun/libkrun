@@ -68,6 +68,7 @@ fn check_terminal_responses(test_name: &str, control: VmCtl) {
     let (vm_ctl_tx, vm_ctl_rx) = pollable_channel().unwrap();
     let mut mmio_base = MMIO_MEM_START;
     let mut vmm = Vmm {
+        shm_manager: ShmManager::new(&arch_memory_info),
         guest_memory: GuestMemoryMmap::from_ranges(&[(GuestAddress(0x8000_0000), 0x1000)]).unwrap(),
         arch_memory_info,
         kernel_cmdline: KernelCmdline::new(0x1000),

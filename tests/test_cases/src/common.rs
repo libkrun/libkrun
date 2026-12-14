@@ -4,10 +4,16 @@
 use std::fs::{self, create_dir};
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write, pipe};
+#[cfg(all(windows, feature = "static-linking"))]
+use std::mem;
 #[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(all(windows, feature = "static-linking"))]
+use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
+#[cfg(all(windows, feature = "static-linking"))]
+use std::os::windows::io::AsRawHandle;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use std::path::Path;
 use std::path::PathBuf;
@@ -17,6 +23,12 @@ use std::thread;
 use anyhow::Context;
 #[cfg(all(unix, feature = "dynamic-linking"))]
 use krun::DeviceManager;
+#[cfg(all(windows, feature = "static-linking"))]
+use windows_sys::Wdk::Storage::FileSystem::{NtSetEaFile, RtlNtStatusToDosErrorNoTeb};
+#[cfg(all(windows, feature = "static-linking"))]
+use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_EA;
+#[cfg(all(windows, feature = "static-linking"))]
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 use crate::TestSetup;
@@ -74,13 +86,54 @@ fn copy_guest_agent(dir: &Path) -> anyhow::Result<()> {
     fs::copy(guest_agent_path()?, &output_path).context("Failed to copy executable into vm")?;
     #[cfg(windows)]
     {
-        // The Windows passthrough reports regular files without an override as
-        // mode 0644, which the guest cannot execute. Store the agent's mode in
-        // the user.containers.override_stat ADS the passthrough reads.
-        let mut override_path = output_path.clone().into_os_string();
-        override_path.push(":user.containers.override_stat");
-        fs::write(PathBuf::from(override_path), b"0:0:0755")
-            .context("Failed to set the guest-agent override_stat")?;
+        // The Windows passthrough reports regular files without stored metadata as
+        // mode 0644, which the guest cannot execute. Store the agent's owner and mode
+        // in the WSL metadata extended attributes the passthrough reads.
+        set_wsl_metadata(&output_path, 0, 0, 0o100755)
+            .context("Failed to set the guest-agent WSL metadata")?;
+    }
+    Ok(())
+}
+
+/// Set the `$LXUID`, `$LXGID` and `$LXMOD` extended attributes of the entry at `path`.
+#[cfg(all(windows, feature = "static-linking"))]
+fn set_wsl_metadata(path: &Path, uid: u32, gid: u32, mode: u32) -> io::Result<()> {
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_EA)
+        .open(path)?;
+    let attributes = [(b"$LXUID", uid), (b"$LXGID", gid), (b"$LXMOD", mode)];
+
+    // A FILE_FULL_EA_INFORMATION list: each entry is NextEntryOffset, Flags, EaNameLength,
+    // EaValueLength, the NUL-terminated name and the value, padded to 4 bytes but the last.
+    let mut buf = Vec::new();
+    for (i, (name, value)) in attributes.iter().enumerate() {
+        let start = buf.len();
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.push(0);
+        buf.push(name.len() as u8);
+        buf.extend_from_slice(&(size_of::<u32>() as u16).to_le_bytes());
+        buf.extend_from_slice(*name);
+        buf.push(0);
+        buf.extend_from_slice(&value.to_le_bytes());
+        if i + 1 < attributes.len() {
+            buf.resize(buf.len().next_multiple_of(4), 0);
+            let next = (buf.len() - start) as u32;
+            buf[start..start + 4].copy_from_slice(&next.to_le_bytes());
+        }
+    }
+
+    let mut iosb: IO_STATUS_BLOCK = unsafe { mem::zeroed() };
+    let status = unsafe {
+        NtSetEaFile(
+            file.as_raw_handle(),
+            &mut iosb,
+            buf.as_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
+    if status < 0 {
+        let code = unsafe { RtlNtStatusToDosErrorNoTeb(status) };
+        return Err(io::Error::from_raw_os_error(code as i32));
     }
     Ok(())
 }

@@ -83,7 +83,11 @@ See: [`docs/vm-lifecycle.md`](docs/vm-lifecycle.md)
 - Format: `<subsystem>: <title>` — e.g., `virtio/blk: add print_text() function`
 - Commits must be self-contained, compile, and pass tests independently
 - Sign all commits with `git commit -s` (DCO requirement)
-- Agent attribution format: `Assisted-by: <Agent-tool>: <model-name>` - e.g., `Assisted-by: Claude Code: sonnet-4.6`, `Assisted-by: Cursor: codex-5.3`. Do not use `Co-authored-by`.
+- Agent attribution: `Assisted-by: <agent-tool>: <model-name>`, e.g., `Assisted-by: Cursor: codex-5.3`.
+- Multiple models: comma separated, e.g., `Assisted-by: OpenCode: Deepseek-V4.1-flash, GPT-6.1-Sol`.
+- Multiple agents: semicolon separated, e.g., `Assisted-by: OpenCode: Deepseek-V4.1-flash; Cursor: grok-4.6`.
+- Single line, short: list only agents that made meaningful changes; do not add yourself for mechanical help (e.g. git conflict resolution, typos).
+- No `Co-authored-by` for agents.
 - Commit messages should be concise and written in the imperative mood. Small, focused commits are preferred.
 
 ### Rust coding style

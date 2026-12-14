@@ -210,6 +210,11 @@ mod test_virtiofs_fixed_owner;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_fixed_owner::TestVirtiofsFixedOwner;
 
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_virtiofs_append;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_virtiofs_append::TestVirtiofsAppend;
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod test_virtio_pci;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -249,17 +254,6 @@ pub mod freebsd_guest;
 pub enum ShouldRun {
     Yes,
     No(&'static str),
-}
-
-impl ShouldRun {
-    /// Returns Yes unless on macOS, in which case returns No with the given reason.
-    pub fn yes_unless_macos(reason: &'static str) -> Self {
-        if cfg!(target_os = "macos") {
-            ShouldRun::No(reason)
-        } else {
-            ShouldRun::Yes
-        }
-    }
 }
 
 #[cfg(all(
@@ -697,6 +691,8 @@ fn unix_test_cases() -> Vec<TestCase> {
         ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-fixed-owner", Box::new(TestVirtiofsFixedOwner)),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new("virtiofs-append", Box::new(TestVirtiofsAppend)),
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         TestCase::new("virtio-pci", Box::new(TestVirtioPci)),
         #[cfg(target_os = "linux")]

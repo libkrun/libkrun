@@ -26,7 +26,7 @@ use crate::display::DisplayInfo;
 use crate::virtio::fs::ExportTable;
 use crate::virtio::gpu::protocol::{VIRTIO_GPU_FLAG_FENCE, VIRTIO_GPU_FLAG_INFO_RING_IDX};
 use crate::virtio::gpu::virtio_gpu::VirtioGpuRing;
-use crate::virtio::{InterruptTransport, VirtioShmRegion};
+use crate::virtio::{DeviceShm, InterruptTransport};
 use krun_display::DisplayBackend;
 use krun_display::Rect;
 
@@ -35,7 +35,7 @@ pub struct Worker {
     control_queue: Arc<Mutex<VirtQueue>>,
     mem: GuestMemoryMmap,
     interrupt: InterruptTransport,
-    shm_region: VirtioShmRegion,
+    shm_region: DeviceShm,
     #[cfg(target_os = "macos")]
     map_sender: Sender<WorkerMessage>,
     export_table: Option<ExportTable>,
@@ -49,7 +49,7 @@ impl Worker {
         control_q: DeviceQueue,
         mem: GuestMemoryMmap,
         interrupt: InterruptTransport,
-        shm_region: VirtioShmRegion,
+        shm_region: DeviceShm,
         #[cfg(target_os = "macos")] map_sender: Sender<WorkerMessage>,
         export_table: Option<ExportTable>,
         displays: Box<[DisplayInfo]>,
@@ -340,11 +340,11 @@ impl Worker {
             GpuCommand::ResourceMapBlob(info) => {
                 let resource_id = info.resource_id;
                 let offset = info.offset;
-                virtio_gpu.resource_map_blob(resource_id, &self.shm_region, offset)
+                virtio_gpu.resource_map_blob(resource_id, &self.shm_region.region, offset)
             }
             GpuCommand::ResourceUnmapBlob(info) => {
                 let resource_id = info.resource_id;
-                virtio_gpu.resource_unmap_blob(resource_id, &self.shm_region)
+                virtio_gpu.resource_unmap_blob(resource_id, &self.shm_region.region)
             }
         }
     }

@@ -98,7 +98,6 @@ use utils::worker_message::WorkerMessage;
 use vm_memory::Bytes;
 #[cfg(all(feature = "vhost-user", target_os = "linux"))]
 use vm_memory::FileOffset;
-#[cfg(any(feature = "tdx", target_os = "linux"))]
 use vm_memory::GuestMemoryRegion;
 #[cfg(all(
     target_arch = "x86_64",
@@ -845,7 +844,7 @@ pub fn build_microvm(
     let fw_range_for_mem: Option<(u64, usize)> = None;
 
     #[allow(unused_mut)]
-    let (guest_memory, mut arch_memory_info, _shm_manager, payload_config) = create_guest_memory(
+    let (guest_memory, mut arch_memory_info, shm_manager, payload_config) = create_guest_memory(
         vm_resources
             .vm_config()
             .mem_size_mib
@@ -932,17 +931,21 @@ pub fn build_microvm(
         }
     }
 
+    // Only the hypervisor registers device SHM alongside RAM. Virtio queues use guest_memory.
+    let hypervisor_memory = shm_manager
+        .hypervisor_memory(&guest_memory)
+        .map_err(|e| StartMicrovmError::GuestMemoryMmap(format!("{e:?}")))?;
     #[cfg(all(not(feature = "tee"), not(target_os = "windows")))]
     #[allow(unused_mut)]
     let mut vm = setup_vm(
-        &guest_memory,
+        &hypervisor_memory,
         &mut arch_memory_info,
         vm_resources.nested_enabled,
     )?;
     #[cfg(all(not(feature = "tee"), target_os = "windows"))]
     #[allow(unused_mut)]
     let mut vm = setup_vm(
-        &guest_memory,
+        &hypervisor_memory,
         vcpu_config.vcpu_count,
         vm_resources.invariant_tsc,
     )?;
@@ -954,7 +957,7 @@ pub fn build_microvm(
             .map_err(StartMicrovmError::Internal)?;
         let vm = setup_vm(
             &kvm,
-            &guest_memory,
+            &hypervisor_memory,
             vm_resources,
             #[cfg(feature = "tdx")]
             _sender.clone(),
@@ -1422,6 +1425,7 @@ pub fn build_microvm(
 
     let mut vmm = Vmm {
         guest_memory,
+        shm_manager,
         arch_memory_info,
         kernel_cmdline,
         vcpus_handles: Vec::new(),
@@ -1477,13 +1481,8 @@ pub fn build_microvm(
     if !requirements.iter().any(|r| r.replaces_legacy_rtc) {
         let rtc =
             RtcDevice::new().map_err(|e| StartMicrovmError::AttachDevice(format!("{e:?}")))?;
-        let mut ctx = AttachContext::new_mmio(
-            &mut vmm,
-            event_manager,
-            &_shm_manager,
-            intc.clone(),
-            requirements.len(),
-        );
+        let mut ctx =
+            AttachContext::new_mmio(&mut vmm, event_manager, intc.clone(), requirements.len());
         Box::new(rtc)
             .attach(&mut ctx)
             .map_err(|e| StartMicrovmError::AttachDevice(format!("{e:?}")))?;
@@ -1498,7 +1497,6 @@ pub fn build_microvm(
         .attach_all(
             &mut vmm,
             event_manager,
-            &_shm_manager,
             intc.clone(),
             #[cfg(target_os = "macos")]
             Some(_sender.clone()),
@@ -2120,7 +2118,7 @@ pub fn create_guest_memory(
     };
 
     #[cfg(target_arch = "x86_64")]
-    let (mut arch_mem_info, mut arch_mem_regions) = match payload {
+    let (mut arch_mem_info, arch_mem_regions) = match payload {
         #[cfg(not(any(feature = "tee", target_os = "windows")))]
         Payload::KernelMmap => {
             let (kernel_guest_addr, kernel_size) = if let Some(kernel_bundle) = kernel_bundle {
@@ -2163,7 +2161,7 @@ pub fn create_guest_memory(
         Payload::Firmware => arch::arch_memory_regions(mem_size, None, 0, 0, None),
     };
     #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-    let (mut arch_mem_info, mut arch_mem_regions) = match payload {
+    let (mut arch_mem_info, arch_mem_regions) = match payload {
         Payload::ExternalKernel(external_kernel) => {
             arch::arch_memory_regions(mem_size, external_kernel.initramfs_size, None)
         }
@@ -2193,9 +2191,6 @@ pub fn create_guest_memory(
     let _ = gpu_shm_size;
 
     let _ = use_vhost_user;
-
-    // Add SHM regions before creating guest memory
-    arch_mem_regions.extend(shm_manager.regions());
 
     let guest_mem = if use_vhost_user {
         #[cfg(all(feature = "vhost-user", target_os = "linux"))]
@@ -2314,8 +2309,11 @@ pub fn create_guest_memory(
         ram_in_blocks,
     };
 
-    arch_mem_info.guest_last_addr = guest_mem.last_addr().raw_value();
-
+    arch_mem_info.guest_last_addr = shm_manager
+        .regions()
+        .map(|region| region.last_addr())
+        .fold(guest_mem.last_addr(), GuestAddress::max)
+        .raw_value();
     Ok((guest_mem, arch_mem_info, shm_manager, payload_config))
 }
 
@@ -2885,6 +2883,46 @@ pub mod tests {
             #[cfg(feature = "tee")]
             None,
         )
+    }
+
+    #[test]
+    #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
+    fn device_shm_is_only_in_the_hypervisor_memory_map() {
+        let (ram, info, shm, _) = create_guest_memory(
+            64,
+            None,
+            None,
+            &[Some(1), None, Some(1)],
+            Some(1),
+            false,
+            &Payload::Empty,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            false,
+        )
+        .unwrap();
+        let physical_memory = shm.hypervisor_memory(&ram).unwrap();
+        assert_eq!(physical_memory.last_addr().0, info.guest_last_addr);
+        let ram_addr = ram.iter().next().unwrap().start_addr();
+        assert_eq!(
+            physical_memory.get_host_address(ram_addr).unwrap(),
+            ram.get_host_address(ram_addr).unwrap()
+        );
+        assert!(shm.fs_region(1).is_none());
+        let fs_regions = [shm.fs_region(0).unwrap(), shm.fs_region(2).unwrap()];
+        let regions = fs_regions.into_iter();
+        #[cfg(feature = "gpu")]
+        let regions = regions.chain([shm.gpu_region().unwrap()]);
+        for (index, region) in regions.enumerate() {
+            let start = GuestAddress(info.shm_start_addr + (index * info.page_size) as u64);
+            assert_eq!(region.start_addr(), start);
+            assert_eq!(region.size(), info.page_size);
+            assert!(ram.get_slice(start, 1).is_err());
+            assert!(ram.get_slice(region.last_addr(), 1).is_err());
+            assert_eq!(
+                physical_memory.get_host_address(start).unwrap(),
+                region.as_ptr()
+            );
+        }
     }
 
     #[test]
