@@ -348,9 +348,13 @@ mod tests {
             _cmdline: &mut kernel_cmdline::Cmdline,
             type_id: u32,
         ) -> Result<u64> {
-            let mmio_device =
-                devices::virtio::MmioTransport::new(guest_mem, DummyIrqChip::new().into(), device)
-                    .unwrap();
+            let mmio_device = devices::virtio::MmioTransport::new(
+                guest_mem,
+                DummyIrqChip::new().into(),
+                device,
+                EventFd::new(0).unwrap(),
+            )
+            .unwrap();
             let (mmio_base, _irq) = self.register_mmio_device(vm, mmio_device, type_id)?;
             #[cfg(target_arch = "x86_64")]
             self.add_device_to_cmdline(_cmdline, mmio_base, _irq)?;

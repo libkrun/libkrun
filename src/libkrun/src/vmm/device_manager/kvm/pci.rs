@@ -134,6 +134,7 @@ impl PciHostManager {
         vm: Arc<VmFd>,
         guest_memory: GuestMemoryMmap,
         device: Arc<Mutex<dyn VirtioDevice>>,
+        exit_evt: &EventFd,
     ) -> Result<arch::x86_64::PciFunctionInfo> {
         if self.next_device > 31 {
             return Err(Error::IrqsExhausted);
@@ -157,6 +158,10 @@ impl PciHostManager {
             intx_line,
             None,
             bar_base as u32,
+            exit_evt
+                .try_clone()
+                .map_err(CreatePciTransportError::EventFd)
+                .map_err(Error::CreateTransport)?,
         )
         .map_err(Error::CreateTransport)?;
         let events = transport.queue_notify_events();
@@ -269,6 +274,7 @@ mod tests {
         let irqs = IrqAllocator::new(arch::IRQ_BASE, arch::IRQ_MAX, arch::IRQ_RESERVED);
         let mut mmio = MMIODeviceManager::new(&mut 0xd000_0000, irqs.clone());
         let mut pci = PciHostManager::new(irqs);
+        let exit_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK).unwrap();
 
         // Same order as build_microvm(): an MMIO device (the RTC) is attached
         // before the PCI devices.
@@ -276,22 +282,23 @@ mod tests {
             guest_mem.clone(),
             DummyIrqChip::new().into(),
             dummy_device(),
+            exit_evt.try_clone().unwrap(),
         )
         .unwrap();
         let (_, mmio_irq) = mmio.register_mmio_device(vm.fd(), transport, 0).unwrap();
         let first = pci
-            .register_virtio_device(vm.fd_shared(), guest_mem.clone(), dummy_device())
+            .register_virtio_device(vm.fd_shared(), guest_mem.clone(), dummy_device(), &exit_evt)
             .unwrap();
         let second = pci
-            .register_virtio_device(vm.fd_shared(), guest_mem.clone(), dummy_device())
+            .register_virtio_device(vm.fd_shared(), guest_mem.clone(), dummy_device(), &exit_evt)
             .unwrap();
         // The third PCI device would land on IRQ_RTC_CMOS and is pushed past
         // it; allocation continues normally afterwards.
         let third = pci
-            .register_virtio_device(vm.fd_shared(), guest_mem.clone(), dummy_device())
+            .register_virtio_device(vm.fd_shared(), guest_mem.clone(), dummy_device(), &exit_evt)
             .unwrap();
         let fourth = pci
-            .register_virtio_device(vm.fd_shared(), guest_mem, dummy_device())
+            .register_virtio_device(vm.fd_shared(), guest_mem, dummy_device(), &exit_evt)
             .unwrap();
 
         assert_eq!(mmio_irq, arch::IRQ_BASE);

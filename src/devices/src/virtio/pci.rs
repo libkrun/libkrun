@@ -678,6 +678,7 @@ impl VirtioPciTransport {
         intx_line: Arc<dyn PciIntxLine>,
         msi_sender: Option<Arc<dyn PciMsiSender>>,
         bar_base: u32,
+        exit_evt: EventFd,
     ) -> Result<Self, CreatePciTransportError> {
         let (device_type, device_name, avail_features, device_config_len, has_shm) = {
             let locked = device.try_lock().expect(
@@ -716,8 +717,8 @@ impl VirtioPciTransport {
             return Err(CreatePciTransportError::InvalidBarBase(bar_base));
         }
 
-        let mut state =
-            VirtioTransportState::new(mem, device).map_err(CreatePciTransportError::EventFd)?;
+        let mut state = VirtioTransportState::new(mem, device, exit_evt)
+            .map_err(CreatePciTransportError::EventFd)?;
 
         for queue_index in 0..state.queue_config.len() {
             let max_size = state.queue_max_size(queue_index as u32);
@@ -1733,6 +1734,7 @@ mod tests {
             intx_line.clone(),
             msi_sender,
             0,
+            EventFd::new(0).unwrap(),
         )?;
         Ok((transport, intx_line))
     }

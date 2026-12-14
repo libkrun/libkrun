@@ -180,6 +180,7 @@ impl MmioTransport {
         mem: GuestMemoryMmap,
         intc: IrqChip,
         device: Arc<Mutex<dyn VirtioDevice>>,
+        exit_evt: EventFd,
     ) -> Result<MmioTransport, CreateMmioTransportError> {
         let device_name = device
             .try_lock()
@@ -187,7 +188,7 @@ impl MmioTransport {
             .device_name()
             .to_string();
         let debug_log_target = format!("{}[{device_name}]", module_path!());
-        let state = VirtioTransportState::new(mem, device)
+        let state = VirtioTransportState::new(mem, device, exit_evt)
             .map_err(CreateMmioTransportError::CreateInterruptEventFd)?;
         let interrupt = MmioInterrupt::new(intc, debug_log_target)?;
         let device_interrupt = interrupt.device_interrupt();
@@ -429,6 +430,7 @@ pub(crate) mod tests {
         acked_features: u64,
         avail_features: u64,
         device_activated: bool,
+        fail_activation: bool,
         config_bytes: [u8; 0xeff],
     }
 
@@ -438,6 +440,7 @@ pub(crate) mod tests {
                 acked_features: 0,
                 avail_features: 0,
                 device_activated: false,
+                fail_activation: false,
                 config_bytes: [0; 0xeff],
             }
         }
@@ -488,6 +491,9 @@ pub(crate) mod tests {
             _interrupt: InterruptTransport,
             _queues: Vec<DeviceQueue>,
         ) -> ActivateResult {
+            if self.fail_activation {
+                return Err(ActivateError::BadActivate);
+            }
             self.device_activated = true;
             Ok(())
         }
@@ -507,8 +513,13 @@ pub(crate) mod tests {
     fn test_new() {
         let m = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
         let dummy = DummyDevice::new();
-        let mut d =
-            MmioTransport::new(m, DummyIrqChip::new().into(), Arc::new(Mutex::new(dummy))).unwrap();
+        let mut d = MmioTransport::new(
+            m,
+            DummyIrqChip::new().into(),
+            Arc::new(Mutex::new(dummy)),
+            EventFd::new(0).unwrap(),
+        )
+        .unwrap();
 
         // We just make sure here that the implementation of a mmio device behaves as we expect,
         // given a known virtio device implementation (the dummy device).
@@ -556,6 +567,7 @@ pub(crate) mod tests {
             mem,
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
+            EventFd::new(0).unwrap(),
         )
         .unwrap();
 
@@ -579,6 +591,7 @@ pub(crate) mod tests {
             m,
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
+            EventFd::new(0).unwrap(),
         )
         .unwrap();
 
@@ -659,7 +672,13 @@ pub(crate) mod tests {
     fn test_bus_device_write() {
         let m = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
         let dummy_dev = Arc::new(Mutex::new(DummyDevice::new()));
-        let mut d = MmioTransport::new(m, DummyIrqChip::new().into(), dummy_dev.clone()).unwrap();
+        let mut d = MmioTransport::new(
+            m,
+            DummyIrqChip::new().into(),
+            dummy_dev.clone(),
+            EventFd::new(0).unwrap(),
+        )
+        .unwrap();
         let mut buf = vec![0; 5];
         write_le_u32(&mut buf[..4], 1);
 
@@ -823,6 +842,7 @@ pub(crate) mod tests {
             m,
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
+            EventFd::new(0).unwrap(),
         )
         .unwrap();
 
@@ -890,6 +910,38 @@ pub(crate) mod tests {
         assert!(d.locked_device().is_activated());
     }
 
+    #[test]
+    fn test_bus_device_activate_failure_writes_exit_evt() {
+        let m = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+        let exit_evt = EventFd::new(0).unwrap();
+        let mut failing = DummyDevice::new();
+        failing.fail_activation = true;
+        let mut d = MmioTransport::new(
+            m,
+            DummyIrqChip::new().into(),
+            Arc::new(Mutex::new(failing)),
+            exit_evt.try_clone().unwrap(),
+        )
+        .unwrap();
+
+        set_device_status(&mut d, device_status::ACKNOWLEDGE);
+        set_device_status(&mut d, device_status::ACKNOWLEDGE | device_status::DRIVER);
+        set_device_status(
+            &mut d,
+            device_status::ACKNOWLEDGE | device_status::DRIVER | device_status::FEATURES_OK,
+        );
+        set_device_status(
+            &mut d,
+            device_status::ACKNOWLEDGE
+                | device_status::DRIVER
+                | device_status::FEATURES_OK
+                | device_status::DRIVER_OK,
+        );
+
+        assert!(!d.locked_device().is_activated());
+        assert_eq!(exit_evt.read().unwrap(), 1);
+    }
+
     fn activate_device(d: &mut MmioTransport) {
         set_device_status(d, device_status::ACKNOWLEDGE);
         set_device_status(d, device_status::ACKNOWLEDGE | device_status::DRIVER);
@@ -936,6 +988,7 @@ pub(crate) mod tests {
             m,
             DummyIrqChip::new().into(),
             Arc::new(Mutex::new(DummyDevice::new())),
+            EventFd::new(0).unwrap(),
         )
         .unwrap();
         let mut buf = [0; 4];

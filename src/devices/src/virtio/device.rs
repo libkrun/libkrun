@@ -94,12 +94,14 @@ pub(crate) struct VirtioTransportState {
     queue_evts: Vec<Arc<EventFd>>,
     pub(crate) queue_config: Vec<QueueConfig>,
     bus_master_gate: Option<Arc<AtomicBool>>,
+    exit_evt: EventFd,
 }
 
 impl VirtioTransportState {
     pub(crate) fn new(
         mem: GuestMemoryMmap,
         device: Arc<Mutex<dyn VirtioDevice>>,
+        exit_evt: EventFd,
     ) -> io::Result<Self> {
         let queue_config = device
             .try_lock()
@@ -121,6 +123,7 @@ impl VirtioTransportState {
             queue_evts,
             queue_config,
             bus_master_gate: None,
+            exit_evt,
         })
     }
 
@@ -223,9 +226,16 @@ impl VirtioTransportState {
         for device_queue in &mut device_queues {
             device_queue.queue.set_event_idx(event_idx_enabled);
         }
-        locked_device
-            .activate(self.mem.clone(), interrupt, device_queues)
-            .expect("Failed to activate device");
+        let result = locked_device.activate(self.mem.clone(), interrupt, device_queues);
+        if let Err(e) = result {
+            error!(
+                "failed to activate the {} device: {e:?}",
+                locked_device.device_name()
+            );
+            // The guest already acknowledged the device and would spin on a
+            // half-activated one, so bring the VM down instead.
+            let _ = self.exit_evt.write(1);
+        }
     }
 
     pub(crate) fn set_device_status(

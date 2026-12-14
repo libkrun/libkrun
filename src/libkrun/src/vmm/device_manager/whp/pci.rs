@@ -16,6 +16,7 @@ use devices::pci::{
 use devices::virtio::{
     CreatePciTransportError, VIRTIO_PCI_BAR0_SIZE, VirtioDevice, VirtioPciTransport,
 };
+use utils::eventfd::EventFd;
 use vm_memory::GuestMemoryMmap;
 use whp::{InterruptDestinationMode, InterruptRequest, InterruptTriggerMode, InterruptType, WhpVm};
 
@@ -160,6 +161,7 @@ impl PciHostManager {
         intc: IrqChip,
         guest_memory: GuestMemoryMmap,
         device: Arc<Mutex<dyn VirtioDevice>>,
+        exit_evt: &EventFd,
     ) -> Result<arch::x86_64::PciFunctionInfo> {
         if self.next_device > 31 {
             return Err(Error::IrqsExhausted);
@@ -183,6 +185,10 @@ impl PciHostManager {
             intx_line,
             Some(msi_sender),
             bar_base as u32,
+            exit_evt
+                .try_clone()
+                .map_err(CreatePciTransportError::EventFd)
+                .map_err(Error::CreateTransport)?,
         )
         .map_err(Error::CreateTransport)?;
 
