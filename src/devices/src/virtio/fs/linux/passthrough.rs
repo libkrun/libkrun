@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map;
 use std::convert::TryInto;
 use std::ffi::{CStr, CString};
+use std::fs;
 use std::fs::File;
 use std::io;
 use std::mem::{self, MaybeUninit, size_of};
@@ -424,7 +425,17 @@ enum FileOrLink {
 }
 
 impl PassthroughFs {
-    pub fn new(cfg: Config, inode_alloc: Arc<InodeAllocator>) -> io::Result<PassthroughFs> {
+    pub fn new(mut cfg: Config, inode_alloc: Arc<InodeAllocator>) -> io::Result<PassthroughFs> {
+        // Resolve the share root to a real path: the O_NOFOLLOW open of the
+        // root in init() would reject roots exposed through a symlink, and
+        // resolving here also fails device activation early when the root
+        // does not exist.
+        let root_path = fs::canonicalize(&cfg.root_dir)?;
+        cfg.root_dir = root_path
+            .to_str()
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
+            .to_string();
+
         let fd = if let Some(fd) = cfg.proc_sfd_rawfd {
             fd
         } else {

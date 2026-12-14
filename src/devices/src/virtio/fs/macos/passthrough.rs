@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::btree_map;
 use std::ffi::{CStr, CString};
+use std::fs;
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
@@ -673,7 +674,15 @@ fn not_writable(err: &io::Error) -> bool {
 }
 
 impl PassthroughFs {
-    pub fn new(cfg: Config, inode_alloc: Arc<InodeAllocator>) -> io::Result<PassthroughFs> {
+    pub fn new(mut cfg: Config, inode_alloc: Arc<InodeAllocator>) -> io::Result<PassthroughFs> {
+        // Resolve the share root to a real path: caller-provided roots such as
+        // /tmp on macOS are symlinks, which the O_NOFOLLOW opens here and in
+        // init() would reject with ELOOP.
+        let root_path = fs::canonicalize(&cfg.root_dir)?;
+        cfg.root_dir = root_path
+            .to_str()
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
+            .to_string();
         let root = CString::new(cfg.root_dir.as_str()).expect("CString::new failed");
 
         // Safe because this doesn't modify any memory and we check the return value.
