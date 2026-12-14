@@ -6,7 +6,12 @@ use macros::{guest, host};
 /// guest agent inside the running VM through the controller, checks what it
 /// saw, then stops the workload with a SIGTERM delivered through the same
 /// channel.
-pub struct TestInitControl;
+///
+/// With `pid1` set, the workload runs as PID 1 and a detached helper runs the
+/// control server.
+pub struct TestInitControl {
+    pub pid1: bool,
+}
 
 /// Set by the host on the process it starts; the guest agent then acts as
 /// that child instead of as the workload.
@@ -113,6 +118,7 @@ mod host {
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
             let control_sock = test_setup.tmp_dir.join("control.sock");
             let init_config = init_config_builder(&test_setup, &[])
+                .workload_as_pid1(self.pid1)
                 .control_socket(control_sock.to_str().unwrap())
                 .build();
 
@@ -188,6 +194,8 @@ mod host {
 mod guest {
     use super::*;
     use crate::Test;
+    #[cfg(target_os = "linux")]
+    use nix::sys::reboot::{RebootMode, reboot};
     use nix::sys::signal::{SigSet, Signal};
     use std::env;
 
@@ -204,6 +212,14 @@ mod guest {
                 std::process::exit(CHILD_EXIT_CODE);
             }
 
+            if self.pid1 {
+                assert_eq!(
+                    nix::unistd::getpid().as_raw(),
+                    1,
+                    "workload did not run as PID 1"
+                );
+            }
+
             let mut set = SigSet::empty();
             set.add(Signal::SIGTERM);
             set.thread_block().unwrap();
@@ -211,6 +227,13 @@ mod guest {
 
             let signal = set.wait().unwrap();
             println!("{signal:?}");
+
+            #[cfg(target_os = "linux")]
+            if self.pid1 {
+                // Exiting would panic the kernel and leave the VM running;
+                // as PID 1, rebooting powers the VM off.
+                let _ = reboot(RebootMode::RB_AUTOBOOT);
+            }
         }
     }
 }
