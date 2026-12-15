@@ -1047,26 +1047,8 @@ impl<'vmm> ConsoleBuilder<'vmm> {
         term_size: Option<&TermSize>,
     ) -> Result<u32, ConfigurationError> {
         let index = self.ports.len() as u32;
-        let input = input_fd
-            .map(|fd| {
-                port_io::input_to_raw_fd_dup(fd.as_raw_fd())
-                    .map_err(os_error("duplicate the input descriptor"))
-            })
-            .transpose()?;
-        let output = output_fd
-            .map(|fd| {
-                port_io::output_to_raw_fd_dup(fd.as_raw_fd())
-                    .map_err(os_error("duplicate the output descriptor"))
-            })
-            .transpose()?;
-        self.ports.push(PortDescription {
-            name: name.to_string().into(),
-            input,
-            output,
-            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
-                port_io::term_fixed_size(s.cols, s.rows)
-            }),
-        });
+        let port = Self::build_inout_port(name, input_fd, output_fd, term_size)?;
+        self.ports.push(port);
         Ok(index)
     }
 
@@ -1099,12 +1081,13 @@ impl<'vmm> ConsoleBuilder<'vmm> {
     ///
     /// Pass `None` to skip a stream.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_default_console(
         &mut self,
         stdin: Option<BorrowedFd<'vmm>>,
         stdout: Option<BorrowedFd<'vmm>>,
         stderr: Option<BorrowedFd<'vmm>>,
-    ) -> Result<(), ConfigurationError> {
+    ) -> Result<&mut Self, ConfigurationError> {
         let stdin_is_tty = stdin.as_ref().is_some_and(|fd| fd.is_terminal());
         let stdout_is_tty = stdout.as_ref().is_some_and(|fd| fd.is_terminal());
         let stderr_is_tty = stderr.as_ref().is_some_and(|fd| fd.is_terminal());
@@ -1149,15 +1132,14 @@ impl<'vmm> ConsoleBuilder<'vmm> {
 
         let terminal: Option<Box<dyn devices::virtio::port_io::PortTerminalProperties>> =
             if let Some(tfd) = term_fd {
-                let raw_fd = tfd.as_raw_fd();
-                self.tty_fds.push(tfd);
-                Some(port_io::term_fd(raw_fd).map_err(os_error("set up the terminal"))?)
+                Some(port_io::term_fd(tfd.as_raw_fd()).map_err(os_error("set up the terminal"))?)
             } else {
                 Some(port_io::term_fixed_size(0, 0))
             };
 
+        let mut ports = Vec::with_capacity(4);
         // Port 0: default console (hvc0)
-        self.ports.push(PortDescription {
+        ports.push(PortDescription {
             name: "".into(),
             input: console_input,
             output: console_output,
@@ -1166,16 +1148,21 @@ impl<'vmm> ConsoleBuilder<'vmm> {
 
         // Named redirect ports for non-terminal fds
         if stdin.is_some() && !stdin_is_tty {
-            self.add_inout_port("krun-stdin", stdin, None, None)?;
+            ports.push(Self::build_inout_port("krun-stdin", stdin, None, None)?);
         }
         if stdout.is_some() && !stdout_is_tty {
-            self.add_inout_port("krun-stdout", None, stdout, None)?;
+            ports.push(Self::build_inout_port("krun-stdout", None, stdout, None)?);
         }
         if stderr.is_some() && !stderr_is_tty {
-            self.add_inout_port("krun-stderr", None, stderr, None)?;
+            ports.push(Self::build_inout_port("krun-stderr", None, stderr, None)?);
         }
 
-        Ok(())
+        if let Some(tfd) = term_fd {
+            self.tty_fds.push(tfd);
+        }
+        self.ports.extend(ports);
+
+        Ok(self)
     }
 
     #[cfg(windows)]
@@ -1206,36 +1193,19 @@ impl<'vmm> ConsoleBuilder<'vmm> {
         term_size: Option<&TermSize>,
     ) -> Result<u32, ConfigurationError> {
         let index = self.ports.len() as u32;
-        let input = input_fd
-            .map(|fd| {
-                port_io::input_to_handle_dup(fd.as_raw_handle())
-                    .map_err(os_error("duplicate the input descriptor"))
-            })
-            .transpose()?;
-        let output = output_fd
-            .map(|fd| {
-                port_io::output_to_handle_dup(fd.as_raw_handle())
-                    .map_err(os_error("duplicate the output descriptor"))
-            })
-            .transpose()?;
-        self.ports.push(PortDescription {
-            name: name.to_string().into(),
-            input,
-            output,
-            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
-                port_io::term_fixed_size(s.cols, s.rows)
-            }),
-        });
+        let port = Self::build_inout_port(name, input_fd, output_fd, term_size)?;
+        self.ports.push(port);
         Ok(index)
     }
 
     #[cfg(windows)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_default_console(
         &mut self,
         stdin: Option<BorrowedHandle<'vmm>>,
         stdout: Option<BorrowedHandle<'vmm>>,
         stderr: Option<BorrowedHandle<'vmm>>,
-    ) -> Result<(), ConfigurationError> {
+    ) -> Result<&mut Self, ConfigurationError> {
         let stdin_is_tty = stdin.as_ref().is_some_and(|fd| fd.is_terminal());
         let stdout_is_tty = stdout.as_ref().is_some_and(|fd| fd.is_terminal());
         let stderr_is_tty = stderr.as_ref().is_some_and(|fd| fd.is_terminal());
@@ -1284,14 +1254,9 @@ impl<'vmm> ConsoleBuilder<'vmm> {
                 Some(port_io::term_fixed_size(0, 0))
             };
 
-        if stdin_is_tty && let Some(tfd) = stdin {
-            // Raw input mode applies to the console input buffer, not the
-            // screen-buffer handle used above to determine window size.
-            self.tty_fds.push(tfd);
-        }
-
+        let mut ports = Vec::with_capacity(4);
         // Port 0: default console (hvc0)
-        self.ports.push(PortDescription {
+        ports.push(PortDescription {
             name: "".into(),
             input: console_input,
             output: console_output,
@@ -1300,21 +1265,86 @@ impl<'vmm> ConsoleBuilder<'vmm> {
 
         // Named redirect ports for non-terminal fds
         if stdin.is_some() && !stdin_is_tty {
-            self.add_inout_port("krun-stdin", stdin, None, None)?;
+            ports.push(Self::build_inout_port("krun-stdin", stdin, None, None)?);
         }
         if stdout.is_some() && !stdout_is_tty {
-            self.add_inout_port("krun-stdout", None, stdout, None)?;
+            ports.push(Self::build_inout_port("krun-stdout", None, stdout, None)?);
         }
         if stderr.is_some() && !stderr_is_tty {
-            self.add_inout_port("krun-stderr", None, stderr, None)?;
+            ports.push(Self::build_inout_port("krun-stderr", None, stderr, None)?);
         }
 
-        Ok(())
+        if stdin_is_tty && let Some(tfd) = stdin {
+            // Raw input mode applies to the console input buffer, not the
+            // screen-buffer handle used above to determine window size.
+            self.tty_fds.push(tfd);
+        }
+        self.ports.extend(ports);
+
+        Ok(self)
     }
 }
 
 #[allow(dead_code)]
 impl<'vmm> ConsoleBuilder<'vmm> {
+    #[cfg(unix)]
+    fn build_inout_port(
+        name: &str,
+        input_fd: Option<BorrowedFd<'vmm>>,
+        output_fd: Option<BorrowedFd<'vmm>>,
+        term_size: Option<&TermSize>,
+    ) -> Result<PortDescription, ConfigurationError> {
+        let input = input_fd
+            .map(|fd| {
+                port_io::input_to_raw_fd_dup(fd.as_raw_fd())
+                    .map_err(os_error("duplicate the input descriptor"))
+            })
+            .transpose()?;
+        let output = output_fd
+            .map(|fd| {
+                port_io::output_to_raw_fd_dup(fd.as_raw_fd())
+                    .map_err(os_error("duplicate the output descriptor"))
+            })
+            .transpose()?;
+        Ok(PortDescription {
+            name: name.to_string().into(),
+            input,
+            output,
+            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
+                port_io::term_fixed_size(s.cols, s.rows)
+            }),
+        })
+    }
+
+    #[cfg(windows)]
+    fn build_inout_port(
+        name: &str,
+        input_fd: Option<BorrowedHandle<'vmm>>,
+        output_fd: Option<BorrowedHandle<'vmm>>,
+        term_size: Option<&TermSize>,
+    ) -> Result<PortDescription, ConfigurationError> {
+        let input = input_fd
+            .map(|fd| {
+                port_io::input_to_handle_dup(fd.as_raw_handle())
+                    .map_err(os_error("duplicate the input descriptor"))
+            })
+            .transpose()?;
+        let output = output_fd
+            .map(|fd| {
+                port_io::output_to_handle_dup(fd.as_raw_handle())
+                    .map_err(os_error("duplicate the output descriptor"))
+            })
+            .transpose()?;
+        Ok(PortDescription {
+            name: name.to_string().into(),
+            input,
+            output,
+            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
+                port_io::term_fixed_size(s.cols, s.rows)
+            }),
+        })
+    }
+
     /// Add an output-only port (no input, no terminal).
     pub(crate) fn add_output_port(
         &mut self,
@@ -2807,6 +2837,38 @@ mod tests {
 
         balloon.set_free_page_reporting_mode(FreePageReportingMode::Default);
         assert!(!balloon.requirements().replaces_guest_ram);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_console_add_default_console_is_atomic_on_error() {
+        use std::io::pipe;
+        use std::os::fd::AsFd;
+
+        let (stdin_r, _stdin_w) = pipe().unwrap();
+        let (_stdout_r, stdout_w) = pipe().unwrap();
+
+        let mut builder = ConsoleDevice::builder();
+        let bad_stderr = unsafe { BorrowedFd::borrow_raw(i32::MAX) };
+        let res = builder.add_default_console(
+            Some(stdin_r.as_fd()),
+            Some(stdout_w.as_fd()),
+            Some(bad_stderr),
+        );
+        assert!(res.is_err());
+        assert!(builder.ports.is_empty());
+        assert!(builder.tty_fds.is_empty());
+
+        let (_stderr_r, stderr_w) = pipe().unwrap();
+        builder
+            .add_default_console(
+                Some(stdin_r.as_fd()),
+                Some(stdout_w.as_fd()),
+                Some(stderr_w.as_fd()),
+            )
+            .unwrap();
+        let console = builder.build().unwrap();
+        assert_eq!(console.ports.len(), 4);
     }
 }
 
