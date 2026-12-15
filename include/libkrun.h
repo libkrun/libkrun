@@ -985,8 +985,8 @@ typedef void (*krun_block_device_set_parallel_reads_fn)(KrunBlockDevice handle, 
  * available host parallelism, or it cannot be determined, reads remain serialized. Pass 0
  * to restore automatic pool sizing.
  */
-void krun_block_device_set_read_pool_size(KrunBlockDevice handle, size_t size);
-typedef void (*krun_block_device_set_read_pool_size_fn)(KrunBlockDevice handle, size_t size);
+void krun_block_device_set_read_pool_size(KrunBlockDevice handle, uint32_t size);
+typedef void (*krun_block_device_set_read_pool_size_fn)(KrunBlockDevice handle, uint32_t size);
 
 void krun_block_device_destroy(KrunBlockDevice handle);
 typedef void (*krun_block_device_destroy_fn)(KrunBlockDevice handle);
@@ -1182,8 +1182,8 @@ void krun_gpu_device_set_render_server_fd(KrunGpuDevice handle, int fd /* owners
 typedef void (*krun_gpu_device_set_render_server_fd_fn)(KrunGpuDevice handle, int fd /* ownership moves to the callee, also on failure */);
 #endif
 
-void krun_gpu_device_set_shm_size(KrunGpuDevice handle, size_t size);
-typedef void (*krun_gpu_device_set_shm_size_fn)(KrunGpuDevice handle, size_t size);
+void krun_gpu_device_set_shm_size(KrunGpuDevice handle, uint64_t bytes);
+typedef void (*krun_gpu_device_set_shm_size_fn)(KrunGpuDevice handle, uint64_t bytes);
 
 #if (defined(__linux__) && !defined(__ANDROID__))
 /**
