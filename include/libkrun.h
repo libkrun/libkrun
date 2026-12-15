@@ -1147,22 +1147,22 @@ void krun_gpu_device_set_display_backend(KrunGpuDevice handle, KrunDisplayBacken
 typedef void (*krun_gpu_device_set_display_backend_fn)(KrunGpuDevice handle, KrunDisplayBackend backend /* consumed, also on failure */);
 
 /** Use EGL for the host renderer. Defaults to off. */
-void krun_gpu_device_use_egl(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_gpu_device_use_egl_fn)(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_gpu_device_set_use_egl(KrunGpuDevice handle, bool enable);
+typedef void (*krun_gpu_device_set_use_egl_fn)(KrunGpuDevice handle, bool enable);
 
 /**
  * Use GLES for virglrenderer's host context.
  * For gfxstream, the GLES capset controls GLES support.
  */
-void krun_gpu_device_use_gles(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_gpu_device_use_gles_fn)(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_gpu_device_set_use_gles(KrunGpuDevice handle, bool enable);
+typedef void (*krun_gpu_device_set_use_gles_fn)(KrunGpuDevice handle, bool enable);
 
-void krun_gpu_device_use_surfaceless(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_gpu_device_use_surfaceless_fn)(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_gpu_device_set_use_surfaceless(KrunGpuDevice handle, bool enable);
+typedef void (*krun_gpu_device_set_use_surfaceless_fn)(KrunGpuDevice handle, bool enable);
 
 /** Use the virglrenderer render server. Venus always enables it. */
-void krun_gpu_device_render_server(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_gpu_device_render_server_fn)(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_gpu_device_set_render_server(KrunGpuDevice handle, bool enable);
+typedef void (*krun_gpu_device_set_render_server_fn)(KrunGpuDevice handle, bool enable);
 
 #if !(defined(_WIN32))
 /**
@@ -1173,8 +1173,8 @@ void krun_gpu_device_set_render_server_fd(KrunGpuDevice handle, int fd /* owners
 typedef void (*krun_gpu_device_set_render_server_fd_fn)(KrunGpuDevice handle, int fd /* ownership moves to the callee, also on failure */);
 #endif
 
-void krun_gpu_device_shm_size(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, size_t size);
-typedef void (*krun_gpu_device_shm_size_fn)(KrunGpuDevice* handle /* replaced on success, set to NULL on failure */, size_t size);
+void krun_gpu_device_set_shm_size(KrunGpuDevice handle, size_t size);
+typedef void (*krun_gpu_device_set_shm_size_fn)(KrunGpuDevice handle, size_t size);
 
 #if (defined(__linux__) && !defined(__ANDROID__))
 /**
