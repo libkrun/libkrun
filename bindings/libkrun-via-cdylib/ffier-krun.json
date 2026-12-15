@@ -1151,7 +1151,10 @@
           ],
           "ret": {
             "return_kind": "result",
-            "ok": null,
+            "ok": {
+              "type": "Self",
+              "ref_kind": "mut"
+            },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
@@ -1285,7 +1288,10 @@
           ],
           "ret": {
             "return_kind": "result",
-            "ok": null,
+            "ok": {
+              "type": "Self",
+              "ref_kind": "mut"
+            },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
           },
