@@ -21,8 +21,9 @@ const CHILD_EXIT_CODE: i32 = 7;
 #[host]
 mod host {
     use super::*;
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffier::Symbol};
+    use krun::ffier::Symbol;
 
     use std::fs::File;
     use std::io::{Read, Write};

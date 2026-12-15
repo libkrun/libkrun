@@ -21,7 +21,6 @@ fn stream_set_timeouts(stream: &UnixStream) {
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use anyhow::{bail, ensure};

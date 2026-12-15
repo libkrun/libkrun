@@ -9,8 +9,9 @@ mod host {
     use super::*;
     use crate::common::{build_init_config, setup_standard_devices};
     use crate::{ShouldRun, Test, TestOutcome, TestSetup};
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffier::Symbol};
+    use krun::ffier::Symbol;
     use std::{env, io};
     #[cfg(target_os = "linux")]
     use std::{os::unix::net::UnixDatagram, thread, time::Duration};

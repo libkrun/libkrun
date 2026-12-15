@@ -33,8 +33,9 @@ mod host {
     use crate::common::{build_init_config, setup_standard_devices};
     use crate::{Test, TestOutcome, TestSetup};
     use anyhow::ensure;
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffier::Symbol};
+    use krun::ffier::Symbol;
     use nix::sys::socket::{
         AddressFamily, SockFlag, SockType, SockaddrStorage, bind, getsockname, setsockopt, socket,
         sockopt,

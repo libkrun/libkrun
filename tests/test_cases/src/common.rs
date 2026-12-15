@@ -21,7 +21,6 @@ use std::path::PathBuf;
 use std::thread;
 
 use anyhow::Context;
-#[cfg(all(unix, feature = "dynamic-linking"))]
 use krun::DeviceManager;
 #[cfg(all(windows, feature = "static-linking"))]
 use windows_sys::Wdk::Storage::FileSystem::{NtSetEaFile, RtlNtStatusToDosErrorNoTeb};

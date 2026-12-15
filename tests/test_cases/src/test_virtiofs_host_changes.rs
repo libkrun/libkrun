@@ -22,8 +22,9 @@ const REPLACED: &str = "replaced by rename on the host";
 #[host]
 mod host {
     use super::*;
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffier::Symbol};
+    use krun::ffier::Symbol;
 
     use std::fs;
     use std::io::{Read, Write};

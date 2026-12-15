@@ -17,7 +17,6 @@ const POSITIONED_FILE: &str = "positioned";
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use std::fs::{self, OpenOptions};

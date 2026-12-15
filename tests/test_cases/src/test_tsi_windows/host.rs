@@ -14,8 +14,8 @@ use crate::common::{build_init_config, guest_agent_path};
 use crate::unix_net::UnixListener;
 use crate::{Test, TestOutcome, TestSetup};
 use krun::{
-    ConsoleDevice, FsDevice, FsOverlay, MmioDeviceManager, Payload, TermSize, TsiFlags, VmmBuilder,
-    VsockDevice,
+    ConsoleDevice, DeviceManager, FsDevice, FsOverlay, MmioDeviceManager, Payload, TermSize,
+    TsiFlags, VmmBuilder, VsockDevice,
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, IN_ADDR, IN_ADDR_0, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET, SOCK_STREAM,
@@ -225,7 +225,9 @@ fn run_vm(setup: &TestSetup, environment: &[&str], vsock: VsockDevice) -> anyhow
         .add_inout_port("", None, Some(stdout.as_handle()), Some(&term_size))
         .context("capture guest console")?;
     let mut devices = MmioDeviceManager::new();
-    devices.add(root).add(console.build()?).add(vsock);
+    devices.add(root);
+    devices.add(console.build()?);
+    devices.add(vsock);
     let vm = VmmBuilder::new()
         .vcpus(1)?
         .ram_mib(512)?
