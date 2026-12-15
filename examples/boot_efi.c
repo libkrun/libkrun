@@ -249,8 +249,6 @@ int main(int argc, char *const argv[])
     // a shutdown signal to the guest.
     pthread_create(&thread, NULL, listen_shutdown_request, (void*) handle);
 
-    krun_vmm_run(vmm); // never returns
-
-    // Not reached.
-    return 0;
+    CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
+    return -1;
 }

@@ -421,6 +421,14 @@
       },
       "bless": "replaces_self"
     },
+    "StartError": {
+      "kind": {
+        "error": {
+          "c_name": "KrunStartError"
+        }
+      },
+      "type_tag": 16777250
+    },
     "SyncMode": {
       "kind": {
         "enum": {
@@ -2153,7 +2161,7 @@
           "doc": [
             " Obtain a thread-safe handle to the inner VMM.",
             "",
-            " Must be called before [`run`](Self::run) which consumes `self`.",
+            " Call before [`run_and_exit`](Self::run_and_exit), which consumes `self`.",
             " The handle can be moved to another thread for pause/resume."
           ],
           "receiver": "ref",
@@ -2169,13 +2177,21 @@
           "ffi_name": "krun_vmm_handle"
         },
         {
-          "name": "run",
+          "name": "run_and_exit",
+          "doc": [
+            " Run the VM. This method returns a [`StartError`] only if the VM fails",
+            " to start. A fatal event loop error runs the VM's exit observers and",
+            " exits the host process with status 1.",
+            "",
+            " Guest termination exits the host process with the guest's exit status."
+          ],
           "receiver": "value",
           "params": [],
           "ret": {
-            "return_kind": "void"
+            "return_kind": "result_never_ok",
+            "err_type": "StartError"
           },
-          "ffi_name": "krun_vmm_run"
+          "ffi_name": "krun_vmm_run_and_exit"
         }
       ]
     },
@@ -3750,6 +3766,26 @@
       ]
     },
     {
+      "name": "StartError",
+      "variants": [
+        {
+          "name": "Internal",
+          "c_name": "KRUN_ERROR_START_INTERNAL",
+          "code": 1,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
+        }
+      ]
+    },
+    {
       "name": "VmControlError",
       "variants": [
         {
@@ -4797,6 +4833,38 @@
             "return_kind": "void"
           },
           "ffi_name": "krun_payload_error_message"
+        }
+      ]
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "StartError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_start_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_start_error_message"
         }
       ]
     },

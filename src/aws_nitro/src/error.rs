@@ -14,6 +14,8 @@ pub enum Error {
     ReturnCodeListener(return_code::Error),
     // Error in rootfs tar archiving.
     RootFsArchive(io::Error),
+    // Error changing the launch thread's signal mask.
+    SignalMask(io::Error),
     // Error in launching the enclave.
     Start(start::Error),
 }
@@ -29,6 +31,7 @@ impl fmt::Display for Error {
             Self::RootFsArchive(e) => {
                 format!("unable to archive rootfs: {e}")
             }
+            Self::SignalMask(e) => format!("unable to change the enclave launch signal mask: {e}"),
             Self::Start(e) => format!("error launching enclave VM: {e}"),
         };
 

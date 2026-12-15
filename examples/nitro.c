@@ -237,8 +237,6 @@ int main(int argc, char *const argv[])
     krun_vmm_builder_payload(&builder, payload);
 
     CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
-    krun_vmm_run(vmm);
-
-    // Not reached.
-    return 0;
+    CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
+    return -1;
 }

@@ -9,10 +9,10 @@ use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::vmm::VmCtl;
-use crate::vmm::Vmm as InnerVmm;
 use crate::vmm::resources::SerialConsoleConfig;
 use crate::vmm::resources::VmResources;
 use crate::vmm::vmm_config::machine_config::{VmConfig, VmConfigError};
+use crate::vmm::{FC_EXIT_CODE_GENERIC_ERROR, Vmm as InnerVmm};
 use crossbeam_channel::unbounded;
 use polly::event_manager::EventManager;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -21,8 +21,24 @@ use utils::eventfd::EventFd;
 use utils::pollable_channel::PollableChannelSender;
 
 use super::device_builders::DeviceManager;
-use super::error::{ConfigurationError, VmControlError};
+use super::error::{ConfigurationError, StartError, VmControlError};
 use super::payload::Payload;
+
+// ffier recognizes `Never` as an uninhabited success type. Stable Rust only
+// permits spelling `!` in a function return type.
+mod never {
+    pub trait ReturnType {
+        type Output;
+    }
+
+    impl<T> ReturnType for fn() -> T {
+        type Output = T;
+    }
+
+    pub type Never = <fn() -> ! as ReturnType>::Output;
+}
+
+use never::Never;
 
 /// Builder for a VM.
 ///
@@ -252,7 +268,6 @@ impl<'vmm> VmmBuilder<'vmm> {
 
 enum VmmInner {
     Vmm {
-        #[allow(dead_code)]
         vmm: Arc<Mutex<InnerVmm>>,
         event_manager: EventManager,
         #[allow(dead_code)]
@@ -292,12 +307,12 @@ impl Drop for ControlConnection {
 }
 
 /// Handle to the inner VMM, usable from another thread while the
-/// event loop runs on the main thread via [`Vmm::run`].
+/// event loop runs on the main thread via [`Vmm::run_and_exit`].
 ///
-/// Obtain via [`Vmm::handle`] before calling `run()`.
+/// Obtain via [`Vmm::handle`] before calling `run_and_exit()`.
 /// Requests return [`VmControlError::Disconnected`] after the VM stops
 /// processing requests or is dropped.
-// FIXME: make Vmm::run() non-blocking (requires making EventManager Send)
+// FIXME: add a non-blocking Vmm::run() (requires making EventManager Send)
 // so that run() returns a RunningVmm with wait(). Then this handle
 // can be obtained from RunningVmm instead of requiring a pre-run call.
 pub struct VmmHandle {
@@ -428,7 +443,7 @@ impl VmmHandle {
 impl<'vmm> Vmm<'vmm> {
     /// Obtain a thread-safe handle to the inner VMM.
     ///
-    /// Must be called before [`run`](Self::run) which consumes `self`.
+    /// Call before [`run_and_exit`](Self::run_and_exit), which consumes `self`.
     /// The handle can be moved to another thread for pause/resume.
     pub fn handle(&self) -> Result<VmmHandle, VmControlError> {
         match &self.inner {
@@ -459,22 +474,31 @@ impl<'vmm> Vmm<'vmm> {
         }
     }
 
-    pub fn run(self) {
+    /// Run the VM. This method returns a [`StartError`] only if the VM fails
+    /// to start. A fatal event loop error runs the VM's exit observers and
+    /// exits the host process with status 1.
+    ///
+    /// Guest termination exits the host process with the guest's exit status.
+    pub fn run_and_exit(self) -> Result<Never, StartError> {
         match self.inner {
             VmmInner::Vmm {
-                mut event_manager, ..
+                vmm,
+                mut event_manager,
+                ..
             } => loop {
                 if let Err(e) = event_manager.run() {
                     log::error!("fatal event loop error: {e:?}");
-                    return;
+                    drop(self.connection);
+                    vmm.lock()
+                        .unwrap()
+                        .stop(i32::from(FC_EXIT_CODE_GENERIC_ERROR));
                 }
             },
             #[cfg(feature = "aws-nitro")]
             VmmInner::Nitro(enclave) => {
-                let exit_code = enclave.run().unwrap_or_else(|e| {
-                    log::error!("Error running nitro enclave: {e}");
-                    -libc::EINVAL
-                });
+                let exit_code = enclave.run().map_err(|e| {
+                    StartError::Internal(format!("error running Nitro enclave: {e}").into())
+                })?;
                 unsafe { libc::_exit(exit_code) }
             }
         }

@@ -62,7 +62,9 @@ pub use devices::virtio::balloon::FreePageReportingMode;
 pub use devices::virtio::block::{DiskFormat, SyncMode};
 #[cfg(feature = "ffi")]
 pub use error::LogError;
-pub use error::{ConfigurationError, LibkrunfwAbiMismatchDetails, PayloadError, VmControlError};
+pub use error::{
+    ConfigurationError, LibkrunfwAbiMismatchDetails, PayloadError, StartError, VmControlError,
+};
 #[cfg(feature = "ffi")]
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
@@ -74,6 +76,7 @@ ffier::library_definition!("krun", library_tag = 1,
     // Tag 1 belonged to the former catch-all VmmError.
     crate::api::error::ConfigurationError = 32,
     crate::api::error::PayloadError = 33,
+    crate::api::error::StartError = 34,
     crate::api::error::VmControlError = 35,
     crate::api::error::LogError = 36,
     crate::api::device_builders::MmioDeviceManager<'_> = 2,
@@ -145,6 +148,7 @@ ffier::library_definition!("krun", library_tag = 1,
     trait ffier_builtins::Error = 13,
     Error for crate::api::error::ConfigurationError,
     Error for crate::api::error::PayloadError,
+    Error for crate::api::error::StartError,
     Error for crate::api::error::VmControlError,
     Error for crate::api::error::LogError,
     enum crate::vmm::vmm_config::external_kernel::KernelFormat,
