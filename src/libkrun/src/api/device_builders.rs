@@ -1812,8 +1812,8 @@ impl BlockDevice {
     /// Only applies when parallel reads are enabled. If the requested size is greater than the
     /// available host parallelism, or it cannot be determined, reads remain serialized. Pass 0
     /// to restore automatic pool sizing.
-    pub fn set_read_pool_size(&mut self, size: usize) {
-        self.read_pool_size = NonZeroUsize::new(size);
+    pub fn set_read_pool_size(&mut self, size: u32) {
+        self.read_pool_size = NonZeroUsize::new(size as usize);
     }
 }
 
@@ -2378,8 +2378,8 @@ impl GpuDevice {
         self.backend_config.set_render_server_fd(fd);
     }
 
-    pub fn set_shm_size(&mut self, size: usize) {
-        self.shm_size = size;
+    pub fn set_shm_size(&mut self, bytes: u64) {
+        self.shm_size = bytes as usize;
     }
 
     // TODO: Replace &str with &Path in both path setters in a follow-up ffier upgrade PR.

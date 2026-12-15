@@ -2691,7 +2691,7 @@
             {
               "name": "size",
               "param_kind": "regular",
-              "type": "usize"
+              "type": "u32"
             }
           ],
           "ret": {
@@ -3449,9 +3449,9 @@
           "receiver": "mut",
           "params": [
             {
-              "name": "size",
+              "name": "bytes",
               "param_kind": "regular",
-              "type": "usize"
+              "type": "u64"
             }
           ],
           "ret": {
