@@ -12,7 +12,6 @@ const READY_PORT: u32 = 1234;
 mod host {
     use super::*;
     use crate::unix_net::{UnixListener, UnixStream};
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};

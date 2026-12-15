@@ -8,7 +8,6 @@ pub struct TestVirtioRtc {
 mod host {
     use super::*;
 
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use crate::common::{init_config_builder, setup_standard_devices};

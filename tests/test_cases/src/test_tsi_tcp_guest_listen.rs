@@ -19,7 +19,6 @@ impl TestTsiTcpGuestListen {
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
     use std::thread;
 

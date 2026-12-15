@@ -19,7 +19,6 @@ fn payload(seed: u8, len: usize) -> Vec<u8> {
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use anyhow::{Context, ensure};

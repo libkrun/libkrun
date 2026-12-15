@@ -14,7 +14,6 @@ const WORKING_PORT: u32 = 1237;
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use crate::unix_net::UnixListener;

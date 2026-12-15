@@ -422,22 +422,10 @@ impl<'vmm> MmioDeviceManager<'vmm> {
     }
 }
 
-impl<'vmm> MmioDeviceManager<'vmm> {
-    /// Add a device to this manager.
-    ///
-    /// Devices are attached in the order they are added. The device must
-    /// implement [`AttachDevice`] — all built-in device types
-    /// (`FsDevice`, `ConsoleDevice`, etc.) implement this trait.
-    pub fn add(&mut self, device: impl AttachDevice<'vmm>) -> &mut Self {
-        self.devices.push(Box::new(device));
-        self
-    }
-}
-
 #[cfg_attr(feature = "ffi", ffier::export)]
 impl<'vmm> DeviceManager<'vmm> for MmioDeviceManager<'vmm> {
     fn add(&mut self, device: impl AttachDevice<'vmm>) {
-        self.add(device);
+        self.devices.push(Box::new(device));
     }
 }
 
@@ -491,17 +479,6 @@ impl<'vmm> PciDeviceManager<'vmm> {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
-))]
-impl<'vmm> PciDeviceManager<'vmm> {
-    pub fn add(&mut self, device: impl AttachDevice<'vmm>) -> &mut Self {
-        self.devices.push(Box::new(device));
-        self
-    }
-}
-
 #[cfg_attr(
     feature = "ffi",
     ffier::export(
@@ -517,7 +494,7 @@ impl<'vmm> PciDeviceManager<'vmm> {
 )]
 impl<'vmm> DeviceManager<'vmm> for PciDeviceManager<'vmm> {
     fn add(&mut self, device: impl AttachDevice<'vmm>) {
-        self.add(device);
+        self.devices.push(Box::new(device));
     }
 }
 

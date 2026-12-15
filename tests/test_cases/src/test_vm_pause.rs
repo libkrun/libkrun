@@ -32,7 +32,6 @@ const FIRST_HEARTBEAT_FILE: &str = "vm-pause-first-heartbeat";
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     const NUM_CPUS: u8 = 2;
