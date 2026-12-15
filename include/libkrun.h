@@ -629,8 +629,14 @@ typedef void (*krun_nitro_config_rlimits_fn)(KrunNitroConfig handle, KrunStr rli
 void krun_nitro_config_console_output(KrunNitroConfig handle, KrunStr path);
 typedef void (*krun_nitro_config_console_output_fn)(KrunNitroConfig handle, KrunStr path);
 
-void krun_nitro_config_net_fd(KrunNitroConfig handle, int32_t fd);
-typedef void (*krun_nitro_config_net_fd_fn)(KrunNitroConfig handle, int32_t fd);
+/**
+ * Set or clear the network proxy socket descriptor.
+ *
+ * Takes ownership of `fd`; replacing or clearing it closes the previous
+ * descriptor. Pass `None` (`-1` in C) to clear it.
+ */
+void krun_nitro_config_net_fd(KrunNitroConfig handle, int fd /* ownership moves to the callee, also on failure */);
+typedef void (*krun_nitro_config_net_fd_fn)(KrunNitroConfig handle, int fd /* ownership moves to the callee, also on failure */);
 
 void krun_nitro_config_debug(KrunNitroConfig handle, bool enable);
 typedef void (*krun_nitro_config_debug_fn)(KrunNitroConfig handle, bool enable);

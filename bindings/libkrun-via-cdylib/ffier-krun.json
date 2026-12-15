@@ -525,13 +525,6 @@
         }
       }
     },
-    "i32": {
-      "kind": {
-        "primitive": {
-          "c_type": "int32_t"
-        }
-      }
-    },
     "str": {
       "kind": {
         "string": {
@@ -1719,12 +1712,19 @@
         },
         {
           "name": "net_fd",
+          "doc": [
+            " Set or clear the network proxy socket descriptor.",
+            "",
+            " Takes ownership of `fd`; replacing or clearing it closes the previous",
+            " descriptor. Pass `None` (`-1` in C) to clear it."
+          ],
           "receiver": "mut",
           "params": [
             {
               "name": "fd",
               "param_kind": "regular",
-              "type": "i32"
+              "type": "OwnedFd",
+              "optional": true
             }
           ],
           "ret": {

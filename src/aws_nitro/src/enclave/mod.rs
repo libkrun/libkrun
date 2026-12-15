@@ -18,7 +18,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     mem::MaybeUninit,
-    os::fd::{FromRawFd, OwnedFd, RawFd},
+    os::fd::{FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     thread::{self, JoinHandle},
 };
@@ -54,7 +54,7 @@ pub struct NitroEnclave {
     /// Execution environment.
     pub exec_env: String,
     /// Network proxy.
-    pub net_unixfd: Option<RawFd>,
+    pub net_unixfd: Option<OwnedFd>,
     /// Path to redirect enclave output to.
     pub output_path: PathBuf,
     /// Output kernel and initramfs debug logs from enclave.
@@ -63,11 +63,8 @@ pub struct NitroEnclave {
 
 impl NitroEnclave {
     /// Run an application within a nitro enclave.
-    pub fn run(self) -> Result<i32, Error> {
-        let net_fd = self.net_unixfd.map(|fd| {
-            // SAFETY: The caller transfers the socket descriptor to the enclave.
-            unsafe { OwnedFd::from_raw_fd(fd) }
-        });
+    pub fn run(mut self) -> Result<i32, Error> {
+        let net_fd = self.net_unixfd.take();
         let rootfs_archive = self.rootfs_archive().map_err(Error::RootFsArchive)?;
         let signals = SignalMask::block_all().map_err(Error::SignalMask)?;
         let (mut launcher, eif, timeout) = self.prepare_launch().map_err(Error::Start)?;
