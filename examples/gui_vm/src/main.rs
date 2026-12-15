@@ -226,8 +226,8 @@ fn krun_thread(
         devices.add(vhost_gpu);
     } else {
         let mut gpu = krun::GpuDevice::new(GpuCapset::VIRGL | GpuCapset::VENUS)
-            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?
-            .use_egl(true);
+            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?;
+        gpu.set_use_egl(true);
         gpu.set_display_backend(display_backend);
         devices.add(gpu);
     }
@@ -237,8 +237,8 @@ fn krun_thread(
             anyhow::bail!("vhost-user-gpu is only supported on Linux");
         }
         let mut gpu = krun::GpuDevice::new(GpuCapset::VIRGL | GpuCapset::VENUS)
-            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?
-            .use_egl(true);
+            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?;
+        gpu.set_use_egl(true);
         gpu.set_display_backend(display_backend);
         devices.add(gpu);
     }

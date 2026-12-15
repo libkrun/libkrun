@@ -2363,31 +2363,23 @@ impl GpuDevice {
     }
 
     /// Use EGL for the host renderer. Defaults to off.
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn use_egl(mut self, enable: bool) -> Self {
+    pub fn set_use_egl(&mut self, enable: bool) {
         self.backend_config.set_use_egl(enable);
-        self
     }
 
     /// Use GLES for virglrenderer's host context.
     /// For gfxstream, the GLES capset controls GLES support.
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn use_gles(mut self, enable: bool) -> Self {
+    pub fn set_use_gles(&mut self, enable: bool) {
         self.backend_config.set_use_gles(enable);
-        self
     }
 
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn use_surfaceless(mut self, enable: bool) -> Self {
+    pub fn set_use_surfaceless(&mut self, enable: bool) {
         self.backend_config.set_use_surfaceless(enable);
-        self
     }
 
     /// Use the virglrenderer render server. Venus always enables it.
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn render_server(mut self, enable: bool) -> Self {
+    pub fn set_render_server(&mut self, enable: bool) {
         self.backend_config.set_render_server(enable);
-        self
     }
 
     /// Take ownership of a virglrenderer server descriptor and enable the server.
@@ -2397,10 +2389,8 @@ impl GpuDevice {
         self.backend_config.set_render_server_fd(fd);
     }
 
-    #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn shm_size(mut self, size: usize) -> Self {
+    pub fn set_shm_size(&mut self, size: usize) {
         self.shm_size = size;
-        self
     }
 
     // TODO: Replace &str with &Path in both path setters in a follow-up ffier upgrade PR.
@@ -2897,5 +2887,29 @@ mod net_flags_tests {
         let res =
             NetDevice::new_unixgram_fd("net0", OwnedFd::from(fd), &MAC, 0, NetFlags::VNET_HDR);
         assert!(res.is_ok());
+    }
+}
+
+#[cfg(all(test, feature = "gpu", unix))]
+mod gpu_tests {
+    use super::{GpuCapset, GpuDevice};
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn render_server_fd_replacement_closes_previous_fd() {
+        let (fd1, mut peer1) = UnixStream::pair().unwrap();
+        let (fd2, mut peer2) = UnixStream::pair().unwrap();
+
+        let mut gpu = GpuDevice::new(GpuCapset::empty()).unwrap();
+        gpu.set_render_server_fd(Some(OwnedFd::from(fd1)));
+        gpu.set_render_server_fd(Some(OwnedFd::from(fd2)));
+
+        let mut buf = [0u8; 1];
+        assert_eq!(peer1.read(&mut buf).unwrap(), 0);
+
+        gpu.set_render_server_fd(None);
+        assert_eq!(peer2.read(&mut buf).unwrap(), 0);
     }
 }
