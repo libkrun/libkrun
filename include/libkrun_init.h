@@ -383,39 +383,39 @@ typedef KrunInitExecRequest (*krun_init_exec_request_new_fn)(KrunStr program);
  * Append an argument. The first one is `argv[0]`; without any, the
  * program path is used.
  */
-void krun_init_exec_request_arg(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, KrunStr arg);
-typedef void (*krun_init_exec_request_arg_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, KrunStr arg);
+void krun_init_exec_request_arg(KrunInitExecRequest handle, KrunStr arg);
+typedef void (*krun_init_exec_request_arg_fn)(KrunInitExecRequest handle, KrunStr arg);
 
 /**
  * Append an environment variable (`"KEY=value"`). The process gets
  * exactly the variables given here.
  */
-void krun_init_exec_request_env_var(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, KrunStr var);
-typedef void (*krun_init_exec_request_env_var_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, KrunStr var);
+void krun_init_exec_request_env_var(KrunInitExecRequest handle, KrunStr var);
+typedef void (*krun_init_exec_request_env_var_fn)(KrunInitExecRequest handle, KrunStr var);
 
 /** Set the working directory. */
-void krun_init_exec_request_cwd(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, KrunStr dir);
-typedef void (*krun_init_exec_request_cwd_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, KrunStr dir);
+void krun_init_exec_request_cwd(KrunInitExecRequest handle, KrunStr dir);
+typedef void (*krun_init_exec_request_cwd_fn)(KrunInitExecRequest handle, KrunStr dir);
 
-void krun_init_exec_request_uid(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t uid);
-typedef void (*krun_init_exec_request_uid_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t uid);
+void krun_init_exec_request_uid(KrunInitExecRequest handle, uint32_t uid);
+typedef void (*krun_init_exec_request_uid_fn)(KrunInitExecRequest handle, uint32_t uid);
 
-void krun_init_exec_request_gid(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t gid);
-typedef void (*krun_init_exec_request_gid_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t gid);
+void krun_init_exec_request_gid(KrunInitExecRequest handle, uint32_t gid);
+typedef void (*krun_init_exec_request_gid_fn)(KrunInitExecRequest handle, uint32_t gid);
 
 /** Append a supplementary group. */
-void krun_init_exec_request_additional_gid(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t gid);
-typedef void (*krun_init_exec_request_additional_gid_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t gid);
+void krun_init_exec_request_additional_gid(KrunInitExecRequest handle, uint32_t gid);
+typedef void (*krun_init_exec_request_additional_gid_fn)(KrunInitExecRequest handle, uint32_t gid);
 
-void krun_init_exec_request_umask(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t umask);
-typedef void (*krun_init_exec_request_umask_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint32_t umask);
+void krun_init_exec_request_umask(KrunInitExecRequest handle, uint32_t umask);
+typedef void (*krun_init_exec_request_umask_fn)(KrunInitExecRequest handle, uint32_t umask);
 
 /**
  * Give the process a pseudo-terminal of this size instead of pipes.
  * [`Controller::exec_tty`] sets this from the terminal it is given.
  */
-void krun_init_exec_request_window_size(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint16_t rows, uint16_t cols);
-typedef void (*krun_init_exec_request_window_size_fn)(KrunInitExecRequest* handle /* replaced on success, set to NULL on failure */, uint16_t rows, uint16_t cols);
+void krun_init_exec_request_window_size(KrunInitExecRequest handle, uint16_t rows, uint16_t cols);
+typedef void (*krun_init_exec_request_window_size_fn)(KrunInitExecRequest handle, uint16_t rows, uint16_t cols);
 
 void krun_init_exec_request_destroy(KrunInitExecRequest handle);
 typedef void (*krun_init_exec_request_destroy_fn)(KrunInitExecRequest handle);

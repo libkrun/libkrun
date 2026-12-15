@@ -56,7 +56,8 @@ mod host {
             krun_init::Controller::open(control_sock.to_str().unwrap(), CONTROL_TIMEOUT_MS)
                 .map_err(|e| anyhow::anyhow!("Controller::open: {e}"))?;
 
-        let request = krun_init::ExecRequest::new("/guest-agent")
+        let mut request = krun_init::ExecRequest::new("/guest-agent");
+        request
             .arg("/guest-agent")
             .arg(test_case)
             .env_var(&format!("{CHILD_ROLE_VAR}=1"))
