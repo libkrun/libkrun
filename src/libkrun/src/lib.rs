@@ -27,6 +27,8 @@ ffier::generate_bridge!(
 );
 
 #[cfg(feature = "aws-nitro")]
+use std::os::fd::OwnedFd;
+#[cfg(feature = "aws-nitro")]
 use std::path::PathBuf;
 #[cfg(feature = "aws-nitro")]
 #[derive(Default)]
@@ -38,7 +40,7 @@ pub struct NitroConfig {
     rlimits: Option<String>,
     console_output: Option<PathBuf>,
     rootfs: Option<String>,
-    net_unixfd: Option<std::os::fd::RawFd>,
+    net_unixfd: Option<OwnedFd>,
     debug: bool,
 }
 
@@ -91,9 +93,13 @@ impl NitroConfig {
         self
     }
 
+    /// Set or clear the network proxy socket descriptor.
+    ///
+    /// Takes ownership of `fd`; replacing or clearing it closes the previous
+    /// descriptor. Pass `None` (`-1` in C) to clear it.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn net_fd(&mut self, fd: i32) -> &mut Self {
-        self.net_unixfd = if fd >= 0 { Some(fd) } else { None };
+    pub fn net_fd(&mut self, fd: Option<OwnedFd>) -> &mut Self {
+        self.net_unixfd = fd;
         self
     }
 
