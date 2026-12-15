@@ -1593,7 +1593,7 @@
         },
         {
           "name": "rootfs",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "path",
@@ -1604,13 +1604,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_rootfs"
         },
         {
           "name": "exec_path",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "path",
@@ -1621,13 +1622,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_exec_path"
         },
         {
           "name": "args",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "args",
@@ -1638,13 +1640,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_args"
         },
         {
           "name": "env",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "env",
@@ -1655,13 +1658,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_env"
         },
         {
           "name": "workdir",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "path",
@@ -1672,13 +1676,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_workdir"
         },
         {
           "name": "rlimits",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "rlimits",
@@ -1689,13 +1694,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_rlimits"
         },
         {
           "name": "console_output",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "path",
@@ -1706,13 +1712,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_console_output"
         },
         {
           "name": "net_fd",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "fd",
@@ -1722,13 +1729,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_net_fd"
         },
         {
           "name": "debug",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enable",
@@ -1738,7 +1746,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_nitro_config_debug"
         }
