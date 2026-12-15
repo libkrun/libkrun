@@ -987,7 +987,7 @@
           "ffi_name": "krun_init_exec_request_env_var"
         },
         {
-          "name": "cwd",
+          "name": "workdir",
           "doc": [
             " Set the working directory."
           ],
@@ -1005,7 +1005,7 @@
             "type": "Self",
             "ref_kind": "mut"
           },
-          "ffi_name": "krun_init_exec_request_cwd"
+          "ffi_name": "krun_init_exec_request_workdir"
         },
         {
           "name": "uid",
