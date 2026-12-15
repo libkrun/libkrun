@@ -111,15 +111,15 @@ mod host {
             devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
             devices.add(block);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
                 .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
             let error = vmm.run_and_exit().unwrap_err();
             Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))

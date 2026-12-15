@@ -205,13 +205,15 @@ pub fn setup_and_run_with_config(
     let (devices, payload) =
         setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(num_cpus)
         .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(ram_mib)
         .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
@@ -374,13 +376,15 @@ pub fn build_and_run<'a>(
     devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e}"))?);
     devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(num_cpus)
         .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(ram_mib)
         .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 

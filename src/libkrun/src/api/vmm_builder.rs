@@ -72,7 +72,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn vcpus(mut self, count: u8) -> Result<Self, ConfigurationError> {
+    pub fn vcpus(&mut self, count: u8) -> Result<&mut Self, ConfigurationError> {
         if count == 0 {
             return Err(ConfigurationError::invalid_arg(
                 "count",
@@ -84,7 +84,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn ram_mib(mut self, mib: u32) -> Result<Self, ConfigurationError> {
+    pub fn ram_mib(&mut self, mib: u32) -> Result<&mut Self, ConfigurationError> {
         if mib == 0 {
             return Err(ConfigurationError::invalid_arg(
                 "mib",
@@ -96,7 +96,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn payload(mut self, payload: Payload) -> Self {
+    pub fn payload(&mut self, payload: Payload) -> &mut Self {
         self.payload = Some(payload);
         self
     }
@@ -105,13 +105,13 @@ impl<'vmm> VmmBuilder<'vmm> {
     ///
     /// PCI devices require ACPI to be enabled with [`VmmBuilder::acpi`].
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn devices(mut self, devices: impl DeviceManager<'vmm>) -> Self {
+    pub fn devices(&mut self, devices: impl DeviceManager<'vmm>) -> &mut Self {
         self.device_manager = Some(Box::new(devices));
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn set_kernel_console(mut self, console: &str) -> Self {
+    pub fn kernel_console(&mut self, console: &str) -> &mut Self {
         self.kernel_console = Some(console.to_string());
         self
     }
@@ -127,10 +127,10 @@ impl<'vmm> VmmBuilder<'vmm> {
     #[cfg(not(target_os = "windows"))]
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_serial_console(
-        mut self,
+        &mut self,
         input_fd: Option<BorrowedFd<'vmm>>,
         output_fd: Option<BorrowedFd<'vmm>>,
-    ) -> Result<Self, ConfigurationError> {
+    ) -> Result<&mut Self, ConfigurationError> {
         let in_fd = input_fd.map_or(-1, |fd| fd.as_raw_fd());
         let out_fd = output_fd.map_or(-1, |fd| fd.as_raw_fd());
         self.serial_consoles.push(SerialConsoleConfig {
@@ -147,10 +147,10 @@ impl<'vmm> VmmBuilder<'vmm> {
     #[cfg(target_os = "windows")]
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_serial_console(
-        mut self,
+        &mut self,
         input_handle: Option<BorrowedHandle<'vmm>>,
         output_handle: Option<BorrowedHandle<'vmm>>,
-    ) -> Result<Self, ConfigurationError> {
+    ) -> Result<&mut Self, ConfigurationError> {
         self.serial_consoles.push(SerialConsoleConfig {
             input_handle: input_handle
                 .map_or(INVALID_HANDLE_VALUE, |handle| handle.as_raw_handle()),
@@ -161,7 +161,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn nested_virt(mut self, enabled: bool) -> Self {
+    pub fn nested_virt(&mut self, enabled: bool) -> &mut Self {
         self.nested_virt = enabled;
         self
     }
@@ -175,7 +175,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     /// the i8042 reset line on x86_64; an exit code set by the guest init
     /// takes precedence.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn reset_exit_code(mut self, code: u8) -> Self {
+    pub fn reset_exit_code(&mut self, code: u8) -> &mut Self {
         self.reset_exit_code = Some(code);
         self
     }
@@ -186,7 +186,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     /// Enabling this preserves backend support for CPUID.80000007H:EDX[8];
     /// it does not add support when the host lacks it.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn invariant_tsc(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
+    pub fn invariant_tsc(&mut self, enabled: bool) -> Result<&mut Self, ConfigurationError> {
         if enabled && !cfg!(target_arch = "x86_64") {
             return Err(ConfigurationError::invalid_arg(
                 "enabled",
@@ -198,7 +198,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn split_irqchip(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
+    pub fn split_irqchip(&mut self, enabled: bool) -> Result<&mut Self, ConfigurationError> {
         if enabled && !cfg!(target_arch = "x86_64") {
             return Err(ConfigurationError::invalid_arg(
                 "enabled",
@@ -216,7 +216,10 @@ impl<'vmm> VmmBuilder<'vmm> {
     /// kernel is built without transparent huge page support. Only supported
     /// on Linux.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn transparent_huge_pages(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
+    pub fn transparent_huge_pages(
+        &mut self,
+        enabled: bool,
+    ) -> Result<&mut Self, ConfigurationError> {
         if enabled && !cfg!(target_os = "linux") {
             return Err(ConfigurationError::invalid_arg(
                 "enabled",
@@ -233,7 +236,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     /// command line and SMP uses the MP table. When enabled, devices and the PCI
     /// host bridge are described in ACPI and the RSDP is published in boot parameters.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn acpi(mut self, enabled: bool) -> Result<Self, ConfigurationError> {
+    pub fn acpi(&mut self, enabled: bool) -> Result<&mut Self, ConfigurationError> {
         if enabled && !cfg!(target_arch = "x86_64") {
             return Err(ConfigurationError::invalid_arg(
                 "enabled",
@@ -245,7 +248,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn add_smbios_oem_string(mut self, s: &str) -> Self {
+    pub fn add_smbios_oem_string(&mut self, s: &str) -> &mut Self {
         self.smbios_oem_strings.push(s.to_string());
         self
     }
@@ -256,7 +259,7 @@ impl<'vmm> VmmBuilder<'vmm> {
     /// guest through the PL061 GPIO device. The device is not attached by
     /// default. On other platforms, shutdown remains unsupported.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn shutdown_support(mut self, enabled: bool) -> Self {
+    pub fn shutdown_support(&mut self, enabled: bool) -> &mut Self {
         self.shutdown_support = enabled;
         self
     }
@@ -772,14 +775,15 @@ mod tests {
     fn pci_without_acpi_reports_conflict() {
         use crate::api::PciDeviceManager;
 
-        let result = VmmBuilder::new()
+        let mut builder = VmmBuilder::new();
+        builder
             .vcpus(1)
             .unwrap()
             .ram_mib(1)
             .unwrap()
             .payload(Payload::load_firmware("unused", "").unwrap())
-            .devices(PciDeviceManager::new())
-            .build();
+            .devices(PciDeviceManager::new());
+        let result = builder.build();
 
         let Err(ConfigurationError::Conflicting(details)) = result else {
             panic!("expected a PCI/ACPI configuration conflict");
@@ -789,6 +793,46 @@ mod tests {
                 .to_string()
                 .starts_with("conflicting settings 'devices' and 'acpi': ")
         );
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux", not(feature = "tee")))]
+    #[test]
+    fn retry_after_invalid_vcpus_preserves_payload_and_devices() {
+        use crate::api::PciDeviceManager;
+
+        let mut builder = VmmBuilder::new();
+        builder
+            .payload(Payload::load_firmware("unused", "").unwrap())
+            .devices(PciDeviceManager::new())
+            .ram_mib(1)
+            .unwrap();
+
+        assert!(matches!(
+            builder.vcpus(0),
+            Err(ConfigurationError::InvalidArg(_))
+        ));
+
+        builder.vcpus(1).unwrap();
+        let result = builder.build();
+        assert!(matches!(result, Err(ConfigurationError::Conflicting(_))));
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "linux", not(feature = "tee")))]
+    #[test]
+    fn replacing_devices_drops_previous_manager() {
+        use crate::api::{MmioDeviceManager, PciDeviceManager};
+
+        let mut builder = VmmBuilder::new();
+        builder
+            .vcpus(1)
+            .unwrap()
+            .ram_mib(1)
+            .unwrap()
+            .payload(Payload::load_firmware("unused", "").unwrap())
+            .devices(PciDeviceManager::new())
+            .devices(MmioDeviceManager::new());
+
+        assert!(!builder.device_manager.as_ref().unwrap().uses_pci());
     }
 
     #[test]

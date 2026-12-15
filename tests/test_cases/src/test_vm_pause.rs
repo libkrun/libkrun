@@ -98,13 +98,15 @@ mod host {
             devices.add(rootfs);
             devices.add(console);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(NUM_CPUS)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
                 .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
                 .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 

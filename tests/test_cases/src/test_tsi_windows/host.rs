@@ -228,13 +228,13 @@ fn run_vm(setup: &TestSetup, environment: &[&str], vsock: VsockDevice) -> anyhow
     devices.add(root);
     devices.add(console.build()?);
     devices.add(vsock);
-    let vm = VmmBuilder::new()
+    let mut builder = VmmBuilder::new();
+    builder
         .vcpus(1)?
         .ram_mib(512)?
         .payload(payload)
-        .devices(devices)
-        .build()
-        .context("build WHP VM")?;
+        .devices(devices);
+    let vm = builder.build().context("build WHP VM")?;
     Err(vm.run_and_exit().unwrap_err()).context("run WHP VM")
 }
 

@@ -127,13 +127,15 @@ mod host {
                 .map_err(|error| anyhow::anyhow!("add_port_forward: {error}"))?;
             devices.add(vsock);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
                 .map_err(|error| anyhow::anyhow!("vcpus: {error}"))?
                 .ram_mib(512)
                 .map_err(|error| anyhow::anyhow!("ram_mib: {error}"))?
                 .payload(payload)
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
                 .map_err(|error| anyhow::anyhow!("build: {error}"))?;
 

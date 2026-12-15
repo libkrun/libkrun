@@ -50,7 +50,8 @@ mod host {
             );
             devices.add(krun::RngDevice::new().map_err(|err| anyhow::anyhow!("RngDevice: {err}"))?);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
                 .map_err(|err| anyhow::anyhow!("vcpus: {err}"))?
                 .ram_mib(512)
@@ -58,7 +59,8 @@ mod host {
                 .payload(payload)
                 .acpi(true)
                 .map_err(|err| anyhow::anyhow!("acpi: {err}"))?
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
                 .map_err(|err| anyhow::anyhow!("VmmBuilder::build: {err}"))?;
 

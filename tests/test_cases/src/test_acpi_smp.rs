@@ -29,7 +29,8 @@ mod host {
             let (devices, payload) =
                 setup_standard_devices_from(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(self.num_cpus)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
@@ -37,7 +38,8 @@ mod host {
                 .acpi(true)
                 .map_err(|e| anyhow::anyhow!("acpi: {e}"))?
                 .payload(payload)
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
                 .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 

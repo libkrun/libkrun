@@ -1776,7 +1776,7 @@
         },
         {
           "name": "vcpus",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "count",
@@ -1787,7 +1787,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -1796,7 +1797,7 @@
         },
         {
           "name": "ram_mib",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "mib",
@@ -1807,7 +1808,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -1816,7 +1818,7 @@
         },
         {
           "name": "payload",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "payload",
@@ -1826,7 +1828,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_vmm_builder_payload"
         },
@@ -1837,7 +1840,7 @@
             "",
             " PCI devices require ACPI to be enabled with [`VmmBuilder::acpi`]."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "devices",
@@ -1850,13 +1853,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_vmm_builder_devices"
         },
         {
-          "name": "set_kernel_console",
-          "receiver": "value",
+          "name": "kernel_console",
+          "receiver": "mut",
           "params": [
             {
               "name": "console",
@@ -1867,9 +1871,10 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
-          "ffi_name": "krun_vmm_builder_set_kernel_console"
+          "ffi_name": "krun_vmm_builder_kernel_console"
         },
         {
           "name": "add_serial_console",
@@ -1883,7 +1888,7 @@
             " The descriptors are borrowed, not duplicated. They must remain open and valid",
             " until the VMM exits."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "input_fd",
@@ -1907,7 +1912,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -1929,7 +1935,7 @@
             " Can be called multiple times to add multiple serial consoles (ttyS0, ttyS1, …).",
             " The handles are borrowed, not duplicated. They must remain valid until the VMM exits."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "input_handle",
@@ -1953,7 +1959,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -1966,7 +1973,7 @@
         },
         {
           "name": "nested_virt",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enabled",
@@ -1976,7 +1983,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_vmm_builder_nested_virt"
         },
@@ -1992,7 +2000,7 @@
             " the i8042 reset line on x86_64; an exit code set by the guest init",
             " takes precedence."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "code",
@@ -2002,7 +2010,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_vmm_builder_reset_exit_code"
         },
@@ -2015,7 +2024,7 @@
             " Enabling this preserves backend support for CPUID.80000007H:EDX[8];",
             " it does not add support when the host lacks it."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enabled",
@@ -2026,7 +2035,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -2035,7 +2045,7 @@
         },
         {
           "name": "split_irqchip",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enabled",
@@ -2046,7 +2056,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -2063,7 +2074,7 @@
             " kernel is built without transparent huge page support. Only supported",
             " on Linux."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enabled",
@@ -2074,7 +2085,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -2090,7 +2102,7 @@
             " command line and SMP uses the MP table. When enabled, devices and the PCI",
             " host bridge are described in ACPI and the RSDP is published in boot parameters."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enabled",
@@ -2101,7 +2113,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "Self"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -2110,7 +2123,7 @@
         },
         {
           "name": "add_smbios_oem_string",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "s",
@@ -2121,7 +2134,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_vmm_builder_add_smbios_oem_string"
         },
@@ -2134,7 +2148,7 @@
             " guest through the PL061 GPIO device. The device is not attached by",
             " default. On other platforms, shutdown remains unsupported."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enabled",
@@ -2144,7 +2158,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_vmm_builder_shutdown_support"
         },

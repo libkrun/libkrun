@@ -264,13 +264,15 @@ fn krun_thread(
         devices.add(input_device);
     }
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(4)
         .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(4096)
         .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
