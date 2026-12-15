@@ -28,7 +28,7 @@ use std::time::Duration;
 use arch::ArchMemoryInfo;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 use arch::aarch64::sysreg::{SYSREG_MASK, sys_reg_name};
-use log::debug;
+use log::{debug, warn};
 
 unsafe extern "C" {
     pub fn mach_absolute_time() -> u64;
@@ -50,6 +50,12 @@ const PSR_A_BIT: u64 = 0x0000_0100;
 const PSR_D_BIT: u64 = 0x0000_0200;
 const PSTATE_EL1_FAULT_BITS_64: u64 = PSR_MODE_EL1H | PSR_A_BIT | PSR_F_BIT | PSR_I_BIT | PSR_D_BIT;
 const PSTATE_EL2_FAULT_BITS_64: u64 = PSR_MODE_EL2H | PSR_A_BIT | PSR_F_BIT | PSR_I_BIT | PSR_D_BIT;
+
+const ESR_EC_DABT_LOWER: u64 = 0x24;
+const ESR_EC_DABT_CUR: u64 = 0x25;
+const ESR_IL: u64 = 1 << 25;
+const ESR_WNR: u64 = 1 << 6;
+const ESR_DFSC_SYNC_EXTERNAL: u64 = 0x10;
 
 const HCR_TLOR: u64 = 1 << 35;
 const HCR_RW: u64 = 1 << 31;
@@ -347,11 +353,51 @@ impl HvfVm {
     }
 }
 
+/// The EL1 state in which an AArch64 guest takes a synchronous external data abort.
+#[derive(Debug, PartialEq, Eq)]
+struct InjectedAbort {
+    pc: u64,
+    cpsr: u64,
+    elr: u64,
+    spsr: u64,
+    esr: u64,
+    far: u64,
+}
+
+/// Returns `None` for AArch32 and EL2 guests, which this doesn't handle.
+fn data_abort_injection(
+    cpsr: u64,
+    pc: u64,
+    vbar: u64,
+    far: u64,
+    write: bool,
+) -> Option<InjectedAbort> {
+    if cpsr & 0x10 != 0 {
+        return None;
+    }
+    let (vector, ec) = match cpsr & 0xf {
+        0b0000 => (0x400, ESR_EC_DABT_LOWER),
+        0b0100 => (0x000, ESR_EC_DABT_CUR),
+        0b0101 => (0x200, ESR_EC_DABT_CUR),
+        _ => return None,
+    };
+    let wnr = if write { ESR_WNR } else { 0 };
+    Some(InjectedAbort {
+        pc: vbar.wrapping_add(vector),
+        cpsr: PSTATE_EL1_FAULT_BITS_64,
+        elr: pc,
+        spsr: cpsr,
+        esr: (ec << 26) | ESR_IL | wnr | ESR_DFSC_SYNC_EXTERNAL,
+        far,
+    })
+}
+
 #[derive(Debug)]
 pub enum VcpuExit<'a> {
     Breakpoint,
     Canceled,
     CpuOn(u64, u64, u64),
+    GuestAbortInjected,
     HypervisorCall,
     MmioRead(u64, &'a mut [u8]),
     MmioWrite(u64, &'a [u8]),
@@ -594,6 +640,34 @@ impl HvfVcpu<'_> {
         }
     }
 
+    fn write_sys_reg(&self, reg: u16, val: u64) -> Result<(), Error> {
+        let ret = unsafe { hv_vcpu_set_sys_reg(self.vcpuid, reg, val) };
+        if ret != HV_SUCCESS {
+            Err(Error::VcpuSetSystemRegister(reg, val))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn inject_data_abort(&mut self, iswrite: bool, pa: u64) -> Result<VcpuExit<'_>, Error> {
+        let cpsr = self.read_reg(hv_reg_t_HV_REG_CPSR)?;
+        let pc = self.read_reg(hv_reg_t_HV_REG_PC)?;
+        let vbar = self.read_sys_reg(hv_sys_reg_t_HV_SYS_REG_VBAR_EL1)?;
+        let far = self.vcpu_exit.exception.virtual_address;
+        warn!(
+            "vcpu[{}]: data abort without a valid syndrome at pa=0x{pa:x} pc=0x{pc:x}",
+            self.vcpuid
+        );
+        let abort = data_abort_injection(cpsr, pc, vbar, far, iswrite).ok_or(Error::VcpuRun)?;
+        self.write_sys_reg(hv_sys_reg_t_HV_SYS_REG_ELR_EL1, abort.elr)?;
+        self.write_sys_reg(hv_sys_reg_t_HV_SYS_REG_SPSR_EL1, abort.spsr)?;
+        self.write_sys_reg(hv_sys_reg_t_HV_SYS_REG_ESR_EL1, abort.esr)?;
+        self.write_sys_reg(hv_sys_reg_t_HV_SYS_REG_FAR_EL1, abort.far)?;
+        self.write_reg(hv_reg_t_HV_REG_CPSR, abort.cpsr)?;
+        self.write_reg(hv_reg_t_HV_REG_PC, abort.pc)?;
+        Ok(VcpuExit::GuestAbortInjected)
+    }
+
     fn read_sys_reg(&self, reg: u16) -> Result<u64, Error> {
         let mut val: u64 = 0;
         let ret = unsafe { hv_vcpu_get_sys_reg(self.vcpuid, reg, &mut val as *mut _) };
@@ -741,6 +815,13 @@ impl HvfVcpu<'_> {
                 );
 
                 let pa = self.vcpu_exit.exception.physical_address;
+
+                // Without ISV, the syndrome doesn't say which register or access size the
+                // instruction used (e.g. LDP, STP, SIMD), so the access can't be emulated.
+                if !isv {
+                    return self.inject_data_abort(iswrite, pa);
+                }
+
                 self.pending_advance_pc = true;
 
                 if iswrite {
@@ -850,5 +931,45 @@ impl HvfVcpu<'_> {
             }
             _ => panic!("unexpected exception: 0x{ec:x}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VBAR: u64 = 0xffff_8000_1001_0000;
+
+    #[test]
+    fn data_abort_from_el0_uses_the_lower_el_vector() {
+        let abort = data_abort_injection(0x6000_0000, 0x40_1000, VBAR, 0x1234_5678, false).unwrap();
+        assert_eq!(
+            abort,
+            InjectedAbort {
+                pc: VBAR + 0x400,
+                cpsr: PSTATE_EL1_FAULT_BITS_64,
+                elr: 0x40_1000,
+                spsr: 0x6000_0000,
+                esr: (ESR_EC_DABT_LOWER << 26) | ESR_IL | ESR_DFSC_SYNC_EXTERNAL,
+                far: 0x1234_5678,
+            }
+        );
+    }
+
+    #[test]
+    fn data_abort_from_el1_uses_the_current_el_vectors() {
+        let el1h = data_abort_injection(0x3c5, 0, VBAR, 0, true).unwrap();
+        assert_eq!(el1h.pc, VBAR + 0x200);
+        assert_eq!(
+            el1h.esr,
+            (ESR_EC_DABT_CUR << 26) | ESR_IL | ESR_WNR | ESR_DFSC_SYNC_EXTERNAL
+        );
+        assert_eq!(data_abort_injection(0x4, 0, VBAR, 0, false).unwrap().pc, VBAR);
+    }
+
+    #[test]
+    fn data_abort_is_not_injected_into_aarch32_or_el2() {
+        assert_eq!(data_abort_injection(0x10, 0, VBAR, 0, false), None);
+        assert_eq!(data_abort_injection(0x9, 0, VBAR, 0, false), None);
     }
 }
