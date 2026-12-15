@@ -608,32 +608,32 @@ typedef void (*krun_payload_destroy_fn)(KrunPayload handle);
 KrunNitroConfig krun_nitro_config_new(void);
 typedef KrunNitroConfig (*krun_nitro_config_new_fn)(void);
 
-void krun_nitro_config_rootfs(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
-typedef void (*krun_nitro_config_rootfs_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
+void krun_nitro_config_rootfs(KrunNitroConfig handle, KrunStr path);
+typedef void (*krun_nitro_config_rootfs_fn)(KrunNitroConfig handle, KrunStr path);
 
-void krun_nitro_config_exec_path(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
-typedef void (*krun_nitro_config_exec_path_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
+void krun_nitro_config_exec_path(KrunNitroConfig handle, KrunStr path);
+typedef void (*krun_nitro_config_exec_path_fn)(KrunNitroConfig handle, KrunStr path);
 
-void krun_nitro_config_args(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr args);
-typedef void (*krun_nitro_config_args_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr args);
+void krun_nitro_config_args(KrunNitroConfig handle, KrunStr args);
+typedef void (*krun_nitro_config_args_fn)(KrunNitroConfig handle, KrunStr args);
 
-void krun_nitro_config_env(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr env);
-typedef void (*krun_nitro_config_env_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr env);
+void krun_nitro_config_env(KrunNitroConfig handle, KrunStr env);
+typedef void (*krun_nitro_config_env_fn)(KrunNitroConfig handle, KrunStr env);
 
-void krun_nitro_config_workdir(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
-typedef void (*krun_nitro_config_workdir_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
+void krun_nitro_config_workdir(KrunNitroConfig handle, KrunStr path);
+typedef void (*krun_nitro_config_workdir_fn)(KrunNitroConfig handle, KrunStr path);
 
-void krun_nitro_config_rlimits(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr rlimits);
-typedef void (*krun_nitro_config_rlimits_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr rlimits);
+void krun_nitro_config_rlimits(KrunNitroConfig handle, KrunStr rlimits);
+typedef void (*krun_nitro_config_rlimits_fn)(KrunNitroConfig handle, KrunStr rlimits);
 
-void krun_nitro_config_console_output(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
-typedef void (*krun_nitro_config_console_output_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, KrunStr path);
+void krun_nitro_config_console_output(KrunNitroConfig handle, KrunStr path);
+typedef void (*krun_nitro_config_console_output_fn)(KrunNitroConfig handle, KrunStr path);
 
-void krun_nitro_config_net_fd(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, int32_t fd);
-typedef void (*krun_nitro_config_net_fd_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, int32_t fd);
+void krun_nitro_config_net_fd(KrunNitroConfig handle, int32_t fd);
+typedef void (*krun_nitro_config_net_fd_fn)(KrunNitroConfig handle, int32_t fd);
 
-void krun_nitro_config_debug(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_nitro_config_debug_fn)(KrunNitroConfig* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_nitro_config_debug(KrunNitroConfig handle, bool enable);
+typedef void (*krun_nitro_config_debug_fn)(KrunNitroConfig handle, bool enable);
 
 void krun_nitro_config_destroy(KrunNitroConfig handle);
 typedef void (*krun_nitro_config_destroy_fn)(KrunNitroConfig handle);

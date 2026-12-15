@@ -50,55 +50,55 @@ impl NitroConfig {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn rootfs(mut self, path: &str) -> Self {
+    pub fn rootfs(&mut self, path: &str) -> &mut Self {
         self.rootfs = Some(path.to_string());
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn exec_path(mut self, path: &str) -> Self {
+    pub fn exec_path(&mut self, path: &str) -> &mut Self {
         self.exec_path = Some(path.to_string());
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn args(mut self, args: &str) -> Self {
+    pub fn args(&mut self, args: &str) -> &mut Self {
         self.args = Some(args.to_string());
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn env(mut self, env: &str) -> Self {
+    pub fn env(&mut self, env: &str) -> &mut Self {
         self.env = Some(env.to_string());
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn workdir(mut self, path: &str) -> Self {
+    pub fn workdir(&mut self, path: &str) -> &mut Self {
         self.workdir = Some(path.to_string());
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn rlimits(mut self, rlimits: &str) -> Self {
+    pub fn rlimits(&mut self, rlimits: &str) -> &mut Self {
         self.rlimits = Some(rlimits.to_string());
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn console_output(mut self, path: &str) -> Self {
+    pub fn console_output(&mut self, path: &str) -> &mut Self {
         self.console_output = Some(PathBuf::from(path));
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn net_fd(mut self, fd: i32) -> Self {
+    pub fn net_fd(&mut self, fd: i32) -> &mut Self {
         self.net_unixfd = if fd >= 0 { Some(fd) } else { None };
         self
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn debug(mut self, enable: bool) -> Self {
+    pub fn debug(&mut self, enable: bool) -> &mut Self {
         self.debug = enable;
         self
     }
