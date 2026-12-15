@@ -237,6 +237,22 @@ impl PayloadError {
     }
 }
 
+/// A recoverable failure while starting a VM.
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(feature = "ffi", derive(ffier::FfiError))]
+#[non_exhaustive]
+pub enum StartError {
+    /// The VM could not start. Specific failures may move to dedicated
+    /// variants in future releases. Generated clients also map unknown
+    /// codes here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 1, opaque, unknown, message = "internal error")
+    )]
+    Internal(ErrorDetails),
+}
+
 /// Error asking a VM to change state through a `VmmHandle`.
 #[derive(Debug, thiserror::Error)]
 #[cfg_attr(feature = "ffi", derive(ffier::FfiError))]

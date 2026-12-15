@@ -19,7 +19,7 @@
 //! immediately followed by a resume.
 //!
 //! The process exits on guest poweroff, so host timing can't be measured around
-//! `vmm.run()` (it never returns) -- hence the marker rather than a timer.
+//! a successful `vmm.run_and_exit()` call. The test uses a marker instead.
 
 use macros::{guest, host};
 
@@ -140,8 +140,8 @@ mod host {
                 let _ = std::fs::write(&marker, "1");
             });
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, test_setup: TestSetup) -> TestOutcome {

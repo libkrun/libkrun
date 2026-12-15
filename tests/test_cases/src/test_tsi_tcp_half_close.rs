@@ -138,8 +138,8 @@ mod host {
                 .build()
                 .map_err(|error| anyhow::anyhow!("build: {error}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

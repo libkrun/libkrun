@@ -41,8 +41,8 @@ mod host {
                 .build()
                 .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

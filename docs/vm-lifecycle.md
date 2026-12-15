@@ -10,7 +10,7 @@ In libkrun 2.0, the VM lifecycle is structured around explicit configuration obj
 2. If you are using krun-init, construct `krun_init_blob::Config` (args, env, rlimits, workdir, OCI spec) and apply it to an `FsOverlay`.
 3. **Device Setup**: Populate `MmioDeviceManager` with devices (`ConsoleDevice`, `FsDevice`, `NetDevice`, `BlockDevice`, `VsockDevice`, etc.).
 4. **VMM Assembly**: Configure `VmmBuilder` (vCPUs, RAM size, payload, MMIO devices, irqchip).
-5. **Execution & Control**: Build `Vmm` and call `vmm.run()` (or manage via `VmmHandle`).
+5. **Execution & Control**: Build `Vmm` and call `vmm.run_and_exit()` (or manage via `VmmHandle`).
 
 ---
 
@@ -98,8 +98,12 @@ The caller must ensure its guest kernel supports virtio-rtc before enabling it.
 
 Building the `VmmBuilder` produces a `Vmm` instance:
 
-- **Foreground Execution**: Calling `vmm.run()` (C API: `krun_vmm_run()`) starts vCPUs, enters the guest event loop, and blocks until VM termination.
-- **Background Control**. Call `vmm.handle()` (`krun_vmm_handle` in C) on the built `Vmm` before `vmm.run()` consumes it, then move the `VmmHandle` to another thread.
+- **Foreground Execution**. Building a microVM starts its vCPUs.
+  Run the event loop with `vmm.run_and_exit()` in Rust or `krun_vmm_run_and_exit(vmm, &err)` in C.
+  Guest shutdown exits the host process with the guest's exit status.
+  A fatal event loop error runs the VM's exit observers and exits the host process with status 1, even if the guest already reported an exit status.
+  `vmm.run_and_exit()` returns a `StartError` only if the VM fails to start, for example when launching a Nitro enclave.
+- **Background Control**. Call `vmm.handle()` (`krun_vmm_handle` in C) on the built `Vmm` before `vmm.run_and_exit()` consumes it, then move the `VmmHandle` to another thread.
   Pause and resume are supported on macOS and Linux, except for SEV and TDX guests and with a split irqchip, where they return `VmControlError::Unsupported`.
   A successful call queues the request for asynchronous processing, and the VMM logs any execution failures.
   Requests return `VmControlError::Disconnected` after the VMM is dropped or its event loop fails.

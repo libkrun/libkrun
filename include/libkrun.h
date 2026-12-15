@@ -22,6 +22,7 @@ extern "C" {
 
 typedef void* KrunConfigurationError;
 typedef void* KrunPayloadError;
+typedef void* KrunStartError;
 typedef void* KrunVmControlError;
 typedef void* KrunLogError;
 typedef void* KrunMmioDeviceManager;
@@ -48,13 +49,13 @@ typedef void* KrunGpuDevice;
 typedef void* KrunInputDevice;
 typedef void* KrunAttachDevice; /* KrunRtcDevice | KrunFsDevice | KrunConsoleDevice | KrunBlockDevice | KrunNetDevice | KrunGpuDevice | KrunInputDevice | KrunVhostUserDevice | KrunBalloonDevice | KrunRngDevice | KrunVsockDevice */
 typedef void* KrunDeviceManager; /* KrunMmioDeviceManager | KrunPciDeviceManager */
-typedef void* KrunError; /* KrunConfigurationError | KrunPayloadError | KrunVmControlError | KrunLogError | KrunVtableError */
+typedef void* KrunError; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunVtableError */
 typedef void* KrunPushStr; /* KrunVtablePushStr */
 
 #ifndef KRUN_PRIMITIVES_DEFINED
 #define KRUN_PRIMITIVES_DEFINED
 
-typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunVmControlError | KrunLogError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice */
+typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice */
 
 typedef uint64_t KrunResult;
 #define KRUN_RESULT_SUCCESS 0
@@ -285,6 +286,12 @@ typedef struct {
 #define KRUN_ERROR_PAYLOAD_LIBKRUNFW_ABI_MISMATCH ((uint64_t)16777249 << 32 | 5)
 #define KRUN_ERROR_PAYLOAD_UNSUPPORTED ((uint64_t)16777249 << 32 | 3)
 #define KRUN_ERROR_PAYLOAD_INTERNAL ((uint64_t)16777249 << 32 | 4)
+
+/* ========================================================================
+ * StartError
+ * ======================================================================== */
+
+#define KRUN_ERROR_START_INTERNAL ((uint64_t)16777250 << 32 | 1)
 
 /* ========================================================================
  * VmControlError
@@ -761,14 +768,22 @@ typedef void (*krun_vmm_builder_destroy_fn)(KrunVmmBuilder handle);
 /**
  * Obtain a thread-safe handle to the inner VMM.
  *
- * Must be called before [`run`](Self::run) which consumes `self`.
+ * Call before [`run_and_exit`](Self::run_and_exit), which consumes `self`.
  * The handle can be moved to another thread for pause/resume.
  */
 KrunVmmHandle krun_vmm_handle(KrunVmm handle, KrunError* err_out);
 typedef KrunVmmHandle (*krun_vmm_handle_fn)(KrunVmm handle, KrunError* err_out);
 
-void krun_vmm_run(KrunVmm handle /* consumed, also on failure */);
-typedef void (*krun_vmm_run_fn)(KrunVmm handle /* consumed, also on failure */);
+/**
+ * Run the VM. This method returns a [`StartError`] only if the VM fails
+ * to start. A fatal event loop error runs the VM's exit observers and
+ * exits the host process with status 1.
+ *
+ * Guest termination exits the host process with the guest's exit status.
+ * Never returns unless an error has occurred.
+ */
+KrunResult krun_vmm_run_and_exit(KrunVmm handle /* consumed, also on failure */, KrunError* err_out);
+typedef KrunResult (*krun_vmm_run_and_exit_fn)(KrunVmm handle /* consumed, also on failure */, KrunError* err_out);
 
 void krun_vmm_destroy(KrunVmm handle);
 typedef void (*krun_vmm_destroy_fn)(KrunVmm handle);
@@ -1321,6 +1336,12 @@ typedef uint32_t (*krun_payload_error_code_fn)(KrunPayloadError handle);
 
 void krun_payload_error_message(KrunPayloadError handle, KrunPushStr writer /* mutable borrowed callback; call-scoped */);
 typedef void (*krun_payload_error_message_fn)(KrunPayloadError handle, KrunPushStr writer /* mutable borrowed callback; call-scoped */);
+
+uint32_t krun_start_error_code(KrunStartError handle);
+typedef uint32_t (*krun_start_error_code_fn)(KrunStartError handle);
+
+void krun_start_error_message(KrunStartError handle, KrunPushStr writer /* mutable borrowed callback; call-scoped */);
+typedef void (*krun_start_error_message_fn)(KrunStartError handle, KrunPushStr writer /* mutable borrowed callback; call-scoped */);
 
 uint32_t krun_vm_control_error_code(KrunVmControlError handle);
 typedef uint32_t (*krun_vm_control_error_code_fn)(KrunVmControlError handle);

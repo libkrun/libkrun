@@ -274,8 +274,8 @@ fn krun_thread(
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!("libkrun's VmmBuilder::run() should never return");
+    let error = vmm.run_and_exit().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
 }
 
 fn main() -> anyhow::Result<()> {

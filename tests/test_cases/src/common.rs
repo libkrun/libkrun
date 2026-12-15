@@ -216,8 +216,8 @@ pub fn setup_and_run_with_config(
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!()
+    let error = vmm.run_and_exit().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
 }
 
 /// Set up the standard test VM: rootfs + init config + console + balloon + rng.
@@ -385,6 +385,6 @@ pub fn build_and_run<'a>(
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!()
+    let error = vmm.run_and_exit().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
 }
