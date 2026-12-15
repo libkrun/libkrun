@@ -465,7 +465,7 @@
           "ffi_name": "krun_init_builder_env_var"
         },
         {
-          "name": "env",
+          "name": "env_vars",
           "doc": [
             " Append multiple environment variables."
           ],
@@ -495,7 +495,7 @@
             "type": "Self",
             "ref_kind": "mut"
           },
-          "ffi_name": "krun_init_builder_env"
+          "ffi_name": "krun_init_builder_env_vars"
         },
         {
           "name": "workdir",

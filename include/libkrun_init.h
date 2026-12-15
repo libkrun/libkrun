@@ -256,8 +256,8 @@ void krun_init_builder_env_var(KrunInitBuilder handle, KrunStr var);
 typedef void (*krun_init_builder_env_var_fn)(KrunInitBuilder handle, KrunStr var);
 
 /** Append multiple environment variables. */
-void krun_init_builder_env(KrunInitBuilder handle, const KrunStr* vars, size_t vars_len);
-typedef void (*krun_init_builder_env_fn)(KrunInitBuilder handle, const KrunStr* vars, size_t vars_len);
+void krun_init_builder_env_vars(KrunInitBuilder handle, const KrunStr* vars, size_t vars_len);
+typedef void (*krun_init_builder_env_vars_fn)(KrunInitBuilder handle, const KrunStr* vars, size_t vars_len);
 
 /** Set the guest working directory. */
 void krun_init_builder_workdir(KrunInitBuilder handle, KrunStr dir);
