@@ -948,7 +948,7 @@
             " Append an argument. The first one is `argv[0]`; without any, the",
             " program path is used."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "arg",
@@ -959,7 +959,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_arg"
         },
@@ -969,7 +970,7 @@
             " Append an environment variable (`\"KEY=value\"`). The process gets",
             " exactly the variables given here."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "var",
@@ -980,7 +981,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_env_var"
         },
@@ -989,7 +991,7 @@
           "doc": [
             " Set the working directory."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "dir",
@@ -1000,13 +1002,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_cwd"
         },
         {
           "name": "uid",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "uid",
@@ -1016,13 +1019,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_uid"
         },
         {
           "name": "gid",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "gid",
@@ -1032,7 +1036,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_gid"
         },
@@ -1041,7 +1046,7 @@
           "doc": [
             " Append a supplementary group."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "gid",
@@ -1051,13 +1056,14 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_additional_gid"
         },
         {
           "name": "umask",
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "umask",
@@ -1067,7 +1073,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_umask"
         },
@@ -1077,7 +1084,7 @@
             " Give the process a pseudo-terminal of this size instead of pipes.",
             " [`Controller::exec_tty`] sets this from the terminal it is given."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "rows",
@@ -1092,7 +1099,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_exec_request_window_size"
         }
