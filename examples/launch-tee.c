@@ -98,7 +98,7 @@ int main(int argc, char *const argv[])
     // Map port 18000 in the host to 8000 in the guest via TSI.
     {
         CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET, &krun_err));
-        CHECK(krun_vsock_device_add_port_forward(vsock, KRUN_STR("8000:18000"), &krun_err));
+        krun_vsock_device_add_port_forward(vsock, 8000, 18000);
         krun_mmio_device_manager_add(devices, vsock);
     }
 

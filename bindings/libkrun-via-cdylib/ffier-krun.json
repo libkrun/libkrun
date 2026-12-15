@@ -2452,22 +2452,24 @@
         {
           "name": "add_port_forward",
           "doc": [
-            " Add a host port forwarding: `\"guest_port:host_port\"`."
+            " Add a host port forwarding from `guest_port` to `host_port`.",
+            " Replaces any existing mapping for `guest_port`."
           ],
           "receiver": "mut",
           "params": [
             {
-              "name": "mapping",
+              "name": "guest_port",
               "param_kind": "regular",
-              "type": "str",
-              "ref_kind": "shared"
+              "type": "u16"
+            },
+            {
+              "name": "host_port",
+              "param_kind": "regular",
+              "type": "u16"
             }
           ],
           "ret": {
-            "return_kind": "result",
-            "ok": null,
-            "err_type": "ConfigurationError",
-            "c_convention": "out_param"
+            "return_kind": "void"
           },
           "ffi_name": "krun_vsock_device_add_port_forward"
         },

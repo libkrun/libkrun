@@ -27,7 +27,7 @@ use krun::{TsiFlags, VsockDevice};
 let mut vsock = VsockDevice::new(3, TsiFlags::HIJACK_INET | TsiFlags::HIJACK_UNIX)?;
 
 // Forward host port 8080 to guest port 80
-vsock.add_port_forward("80:8080")?;
+vsock.add_port_forward(80, 8080);
 
 devices.add(vsock);
 ```
@@ -37,7 +37,7 @@ devices.add(vsock);
 #include <libkrun.h>
 
 KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX, &err);
-krun_vsock_device_add_port_forward(vsock, KRUN_STR("80:8080"), &err);
+krun_vsock_device_add_port_forward(vsock, 80, 8080);
 krun_mmio_device_manager_add(devices, vsock);
 ```
 

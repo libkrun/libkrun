@@ -893,9 +893,12 @@ typedef void (*krun_rtc_device_destroy_fn)(KrunRtcDevice handle);
 KrunVsockDevice krun_vsock_device_new(uint64_t cid, uint32_t tsi_features, KrunError* err_out);
 typedef KrunVsockDevice (*krun_vsock_device_new_fn)(uint64_t cid, uint32_t tsi_features, KrunError* err_out);
 
-/** Add a host port forwarding: `"guest_port:host_port"`. */
-KrunResult krun_vsock_device_add_port_forward(KrunVsockDevice handle, KrunStr mapping, KrunError* err_out);
-typedef KrunResult (*krun_vsock_device_add_port_forward_fn)(KrunVsockDevice handle, KrunStr mapping, KrunError* err_out);
+/**
+ * Add a host port forwarding from `guest_port` to `host_port`.
+ * Replaces any existing mapping for `guest_port`.
+ */
+void krun_vsock_device_add_port_forward(KrunVsockDevice handle, uint16_t guest_port, uint16_t host_port);
+typedef void (*krun_vsock_device_add_port_forward_fn)(KrunVsockDevice handle, uint16_t guest_port, uint16_t host_port);
 
 /** Add a Unix socket port mapping. */
 void krun_vsock_device_add_unix_port(KrunVsockDevice handle, uint32_t port, KrunStr path, bool listen);

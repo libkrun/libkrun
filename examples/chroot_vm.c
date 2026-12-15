@@ -547,7 +547,7 @@ int main(int argc, char *const argv[])
 
         // Map port 18000 in the host to 8000 in the guest (if networking uses TSI)
         if (cmdline.net_mode == NET_MODE_TSI) {
-            CHECK(krun_vsock_device_add_port_forward(vsock, KRUN_STR("8000:18000"), &krun_err));
+            krun_vsock_device_add_port_forward(vsock, 8000, 18000);
         }
 
         krun_device_manager_add(devices, vsock);

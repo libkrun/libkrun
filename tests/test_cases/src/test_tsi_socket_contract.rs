@@ -260,9 +260,7 @@ mod host {
                 (INCOMING_TCP, tcp_port),
                 (MAPPED_PUBLICATION, mapped_conflict_port),
             ] {
-                vsock
-                    .add_port_forward(&format!("{guest}:{host}"))
-                    .map_err(|e| anyhow::anyhow!("mapping: {e}"))?;
+                vsock.add_port_forward(guest, host);
             }
             devices.add(vsock);
             let mut builder = krun::VmmBuilder::new();
