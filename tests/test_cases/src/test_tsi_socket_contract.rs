@@ -265,15 +265,15 @@ mod host {
                     .map_err(|e| anyhow::anyhow!("mapping: {e}"))?;
             }
             devices.add(vsock);
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(2)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
                 .map_err(|e| anyhow::anyhow!("memory: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("VM: {e}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("VM: {e}"))?;
             // Darwin leaves connects to bound, non-listening TCP sockets pending.
             drop(refused);
             #[cfg(target_os = "macos")]

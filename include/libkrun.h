@@ -646,25 +646,25 @@ typedef void (*krun_nitro_config_destroy_fn)(KrunNitroConfig handle);
 KrunVmmBuilder krun_vmm_builder_new(void);
 typedef KrunVmmBuilder (*krun_vmm_builder_new_fn)(void);
 
-KrunResult krun_vmm_builder_vcpus(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, uint8_t count, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_vcpus_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, uint8_t count, KrunError* err_out);
+KrunResult krun_vmm_builder_vcpus(KrunVmmBuilder handle, uint8_t count, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_vcpus_fn)(KrunVmmBuilder handle, uint8_t count, KrunError* err_out);
 
-KrunResult krun_vmm_builder_ram_mib(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, uint32_t mib, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_ram_mib_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, uint32_t mib, KrunError* err_out);
+KrunResult krun_vmm_builder_ram_mib(KrunVmmBuilder handle, uint32_t mib, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_ram_mib_fn)(KrunVmmBuilder handle, uint32_t mib, KrunError* err_out);
 
-void krun_vmm_builder_payload(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunPayload payload /* consumed, also on failure */);
-typedef void (*krun_vmm_builder_payload_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunPayload payload /* consumed, also on failure */);
+void krun_vmm_builder_payload(KrunVmmBuilder handle, KrunPayload payload /* consumed, also on failure */);
+typedef void (*krun_vmm_builder_payload_fn)(KrunVmmBuilder handle, KrunPayload payload /* consumed, also on failure */);
 
 /**
  * Add devices using their manager's transport.
  *
  * PCI devices require ACPI to be enabled with [`VmmBuilder::acpi`].
  */
-void krun_vmm_builder_devices(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunDeviceManager devices /* owned callback; valid until release; Send; trait arguments: 'vmm */);
-typedef void (*krun_vmm_builder_devices_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunDeviceManager devices /* owned callback; valid until release; Send; trait arguments: 'vmm */);
+void krun_vmm_builder_devices(KrunVmmBuilder handle, KrunDeviceManager devices /* owned callback; valid until release; Send; trait arguments: 'vmm */);
+typedef void (*krun_vmm_builder_devices_fn)(KrunVmmBuilder handle, KrunDeviceManager devices /* owned callback; valid until release; Send; trait arguments: 'vmm */);
 
-void krun_vmm_builder_set_kernel_console(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr console);
-typedef void (*krun_vmm_builder_set_kernel_console_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr console);
+void krun_vmm_builder_kernel_console(KrunVmmBuilder handle, KrunStr console);
+typedef void (*krun_vmm_builder_kernel_console_fn)(KrunVmmBuilder handle, KrunStr console);
 
 #if !(defined(_WIN32))
 /**
@@ -677,8 +677,8 @@ typedef void (*krun_vmm_builder_set_kernel_console_fn)(KrunVmmBuilder* handle /*
  * The descriptors are borrowed, not duplicated. They must remain open and valid
  * until the VMM exits.
  */
-KrunResult krun_vmm_builder_add_serial_console(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, int input_fd, int output_fd, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_add_serial_console_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, int input_fd, int output_fd, KrunError* err_out);
+KrunResult krun_vmm_builder_add_serial_console(KrunVmmBuilder handle, int input_fd, int output_fd, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_add_serial_console_fn)(KrunVmmBuilder handle, int input_fd, int output_fd, KrunError* err_out);
 #endif
 
 #if defined(_WIN32)
@@ -688,12 +688,12 @@ typedef KrunResult (*krun_vmm_builder_add_serial_console_fn)(KrunVmmBuilder* han
  * Can be called multiple times to add multiple serial consoles (ttyS0, ttyS1, …).
  * The handles are borrowed, not duplicated. They must remain valid until the VMM exits.
  */
-KrunResult krun_vmm_builder_add_serial_console(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, HANDLE input_handle, HANDLE output_handle, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_add_serial_console_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, HANDLE input_handle, HANDLE output_handle, KrunError* err_out);
+KrunResult krun_vmm_builder_add_serial_console(KrunVmmBuilder handle, HANDLE input_handle, HANDLE output_handle, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_add_serial_console_fn)(KrunVmmBuilder handle, HANDLE input_handle, HANDLE output_handle, KrunError* err_out);
 #endif
 
-void krun_vmm_builder_nested_virt(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled);
-typedef void (*krun_vmm_builder_nested_virt_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled);
+void krun_vmm_builder_nested_virt(KrunVmmBuilder handle, bool enabled);
+typedef void (*krun_vmm_builder_nested_virt_fn)(KrunVmmBuilder handle, bool enabled);
 
 /**
  * Exit the process with `code` when the guest resets instead of
@@ -705,8 +705,8 @@ typedef void (*krun_vmm_builder_nested_virt_fn)(KrunVmmBuilder* handle /* replac
  * the i8042 reset line on x86_64; an exit code set by the guest init
  * takes precedence.
  */
-void krun_vmm_builder_reset_exit_code(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, uint8_t code);
-typedef void (*krun_vmm_builder_reset_exit_code_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, uint8_t code);
+void krun_vmm_builder_reset_exit_code(KrunVmmBuilder handle, uint8_t code);
+typedef void (*krun_vmm_builder_reset_exit_code_fn)(KrunVmmBuilder handle, uint8_t code);
 
 /**
  * Expose the host's invariant TSC capability to x86_64 guests.
@@ -715,11 +715,11 @@ typedef void (*krun_vmm_builder_reset_exit_code_fn)(KrunVmmBuilder* handle /* re
  * Enabling this preserves backend support for CPUID.80000007H:EDX[8];
  * it does not add support when the host lacks it.
  */
-KrunResult krun_vmm_builder_invariant_tsc(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_invariant_tsc_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
+KrunResult krun_vmm_builder_invariant_tsc(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_invariant_tsc_fn)(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
 
-KrunResult krun_vmm_builder_split_irqchip(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_split_irqchip_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
+KrunResult krun_vmm_builder_split_irqchip(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_split_irqchip_fn)(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
 
 /**
  * Ask for transparent huge pages for guest memory.
@@ -729,8 +729,8 @@ typedef KrunResult (*krun_vmm_builder_split_irqchip_fn)(KrunVmmBuilder* handle /
  * kernel is built without transparent huge page support. Only supported
  * on Linux.
  */
-KrunResult krun_vmm_builder_transparent_huge_pages(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_transparent_huge_pages_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
+KrunResult krun_vmm_builder_transparent_huge_pages(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_transparent_huge_pages_fn)(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
 
 /**
  * Enable ACPI table generation for x86_64 guests.
@@ -739,11 +739,11 @@ typedef KrunResult (*krun_vmm_builder_transparent_huge_pages_fn)(KrunVmmBuilder*
  * command line and SMP uses the MP table. When enabled, devices and the PCI
  * host bridge are described in ACPI and the RSDP is published in boot parameters.
  */
-KrunResult krun_vmm_builder_acpi(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
-typedef KrunResult (*krun_vmm_builder_acpi_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled, KrunError* err_out);
+KrunResult krun_vmm_builder_acpi(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
+typedef KrunResult (*krun_vmm_builder_acpi_fn)(KrunVmmBuilder handle, bool enabled, KrunError* err_out);
 
-void krun_vmm_builder_add_smbios_oem_string(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr s);
-typedef void (*krun_vmm_builder_add_smbios_oem_string_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr s);
+void krun_vmm_builder_add_smbios_oem_string(KrunVmmBuilder handle, KrunStr s);
+typedef void (*krun_vmm_builder_add_smbios_oem_string_fn)(KrunVmmBuilder handle, KrunStr s);
 
 /**
  * Enable the optional guest shutdown device.
@@ -752,8 +752,8 @@ typedef void (*krun_vmm_builder_add_smbios_oem_string_fn)(KrunVmmBuilder* handle
  * guest through the PL061 GPIO device. The device is not attached by
  * default. On other platforms, shutdown remains unsupported.
  */
-void krun_vmm_builder_shutdown_support(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled);
-typedef void (*krun_vmm_builder_shutdown_support_fn)(KrunVmmBuilder* handle /* replaced on success, set to NULL on failure */, bool enabled);
+void krun_vmm_builder_shutdown_support(KrunVmmBuilder handle, bool enabled);
+typedef void (*krun_vmm_builder_shutdown_support_fn)(KrunVmmBuilder handle, bool enabled);
 
 KrunVmm krun_vmm_builder_build(KrunVmmBuilder handle /* consumed, also on failure */, KrunError* err_out);
 typedef KrunVmm (*krun_vmm_builder_build_fn)(KrunVmmBuilder handle /* consumed, also on failure */, KrunError* err_out);

@@ -250,7 +250,8 @@ fn do_setup_and_enter(
         add_extra(&mut devices)?;
     }
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(1)
         .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(512)
@@ -258,7 +259,8 @@ fn do_setup_and_enter(
         .add_serial_console(Some(serial_read_fd.as_fd()), Some(stdout.as_fd()))
         .map_err(|e| anyhow::anyhow!("add_serial_console: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 

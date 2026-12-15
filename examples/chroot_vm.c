@@ -592,13 +592,13 @@ int main(int argc, char *const argv[])
 
     // Build the VM.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, 4, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, 4096, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
-    CHECK(krun_vmm_builder_split_irqchip(&builder, false, &krun_err));
+    CHECK(krun_vmm_builder_vcpus(builder, 4, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, 4096, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
+    CHECK(krun_vmm_builder_split_irqchip(builder, false, &krun_err));
 #if defined(__x86_64__)
-    CHECK(krun_vmm_builder_acpi(&builder,
+    CHECK(krun_vmm_builder_acpi(builder,
         cmdline.transport_mode == TRANSPORT_MODE_PCI, &krun_err));
 #endif
 

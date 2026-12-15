@@ -95,15 +95,15 @@ mod host {
             vsock.add_unix_port(CONTROL_PORT, control_sock.to_str().unwrap(), false);
             devices.add(vsock);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
                 .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
             let error = vmm.run_and_exit().unwrap_err();
             Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))

@@ -232,9 +232,9 @@ int main(int argc, char *const argv[])
 
     // Build the enclave.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, cmdline.nvcpus, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, cmdline.ram_mib, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
+    CHECK(krun_vmm_builder_vcpus(builder, cmdline.nvcpus, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, cmdline.ram_mib, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
 
     CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
     CHECK(krun_vmm_run_and_exit(vmm, &krun_err));

@@ -41,17 +41,18 @@ mod host {
 
             let mut builder = krun::VmmBuilder::new();
             if let Some(enabled) = self.enabled {
-                builder = builder
+                builder
                     .invariant_tsc(enabled)
                     .map_err(|e| anyhow::anyhow!("invariant_tsc: {e}"))?;
             }
-            let vmm = builder
+            builder
                 .vcpus(2)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
                 .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
                 .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 

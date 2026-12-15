@@ -101,15 +101,15 @@ mod host {
             }
             devices
                 .add(krun::VsockDevice::new(3, flags).map_err(|e| anyhow::anyhow!("vsock: {e}"))?);
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(2)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
                 .map_err(|e| anyhow::anyhow!("memory: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("VM: {e}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("VM: {e}"))?;
             let error = vmm.run_and_exit().unwrap_err();
             Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }

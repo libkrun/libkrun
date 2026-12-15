@@ -310,13 +310,13 @@ int main(int argc, char *const argv[])
 
     // Build the VM.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, 2, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, 2048, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
+    CHECK(krun_vmm_builder_vcpus(builder, 2, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, 2048, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
 
     fprintf(stderr, "nested=%d\n", cmdline.nested);
-    krun_vmm_builder_nested_virt(&builder, cmdline.nested);
+    krun_vmm_builder_nested_virt(builder, cmdline.nested);
 
     CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
     CHECK(krun_vmm_run_and_exit(vmm, &krun_err));

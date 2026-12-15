@@ -256,10 +256,10 @@ int main(int argc, char *const argv[])
 
     // Build the VM.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, 4, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, 4096, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
+    CHECK(krun_vmm_builder_vcpus(builder, 4, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, 4096, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
 
     CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
     CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
