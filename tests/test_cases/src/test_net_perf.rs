@@ -354,7 +354,9 @@ RUN dnf install -y iperf3 && dnf clean all
                 anyhow::bail!("iperf3 server exited early: {status}");
             }
 
-            let init_config = init_config_builder(&test_setup, &[]).dhcp(true).build();
+            let mut init_builder = init_config_builder(&test_setup, &[]);
+            init_builder.dhcp(true);
+            let init_config = init_builder.build();
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();

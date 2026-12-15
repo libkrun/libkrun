@@ -394,7 +394,7 @@
           "doc": [
             " Append a single argument to argv."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "arg",
@@ -405,7 +405,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_arg"
         },
@@ -414,7 +415,7 @@
           "doc": [
             " Append multiple arguments to argv."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "argv",
@@ -437,7 +438,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_args"
         },
@@ -446,7 +448,7 @@
           "doc": [
             " Append a single environment variable (`\"KEY=value\"`)."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "var",
@@ -457,7 +459,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_env_var"
         },
@@ -466,7 +469,7 @@
           "doc": [
             " Append multiple environment variables."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "vars",
@@ -489,7 +492,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_env"
         },
@@ -498,7 +502,7 @@
           "doc": [
             " Set the guest working directory."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "dir",
@@ -509,7 +513,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_workdir"
         },
@@ -518,7 +523,7 @@
           "doc": [
             " Set the guest hostname. Defaults to `localhost`."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "hostname",
@@ -529,7 +534,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_hostname"
         },
@@ -538,7 +544,7 @@
           "doc": [
             " Add a mount specification."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "destination",
@@ -561,7 +567,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_mount"
         },
@@ -571,7 +578,7 @@
             " Append a resource limit. Use `u64::MAX` for an unlimited value.",
             " The guest init fails to start when its OS has no such resource."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "resource",
@@ -591,7 +598,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_rlimit"
         },
@@ -600,7 +608,7 @@
           "doc": [
             " Enable DHCP client in the guest."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enable",
@@ -610,7 +618,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_dhcp"
         },
@@ -621,7 +630,7 @@
             " configuring the interface once. Intended for guests on a physical",
             " network; requires the DHCP client to be enabled."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enable",
@@ -631,7 +640,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_dhcp_renew"
         },
@@ -641,7 +651,7 @@
             " Exec the workload as PID 1, replacing the guest init, instead of",
             " running it as a supervised child."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "enable",
@@ -651,7 +661,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_workload_as_pid1"
         },
@@ -669,7 +680,7 @@
             " the vsock device it is given. A detached guest helper runs the server",
             " when the workload runs as PID 1."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "path",
@@ -680,7 +691,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_control_socket",
           "cfg": {
@@ -692,7 +704,7 @@
           "doc": [
             " Override the guest vsock port of the control server."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "port",
@@ -702,7 +714,8 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
           "ffi_name": "krun_init_builder_control_vsock_port",
           "cfg": {
@@ -710,11 +723,11 @@
           }
         },
         {
-          "name": "set_root_disk_remount",
+          "name": "root_disk_remount",
           "doc": [
             " Set the root disk to remount on boot."
           ],
-          "receiver": "value",
+          "receiver": "mut",
           "params": [
             {
               "name": "device",
@@ -739,9 +752,10 @@
           ],
           "ret": {
             "return_kind": "value",
-            "type": "Self"
+            "type": "Self",
+            "ref_kind": "mut"
           },
-          "ffi_name": "krun_init_builder_set_root_disk_remount"
+          "ffi_name": "krun_init_builder_root_disk_remount"
         },
         {
           "name": "build",

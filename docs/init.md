@@ -18,7 +18,7 @@ The guest init follows these steps at startup.
 1. Ensures standard I/O descriptors (stdin, stdout, stderr) are open.
 2. On Linux, mounts the TEE root disk when applicable, then mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
 3. Reads `/.krun_config` from the initial root filesystem. On FreeBSD, the `KRUN_CONFIG_MOUNTFROM=<fstype>:<device>` kernel argument names a disk that init mounts at `/mnt`, and the file is `/mnt/krun_config`. Without the argument it reads `/.krun_config` from the root filesystem.
-4. Checks that a workload command is present and resolves resource limits for the guest OS. On Linux, mounts the block device and pivots root if requested through `Builder::set_root_disk_remount`.
+4. Checks that a workload command is present and resolves resource limits for the guest OS. On Linux, mounts the block device and pivots root if requested through `Builder::root_disk_remount`.
 5. Sets up guest networking (DHCP or TSI dummy interface).
 6. Applies the hostname and changes working directory.
 7. Rewires stdio to configured virtio-console ports (`krun-stdin`, `krun-stdout`, `krun-stderr`).

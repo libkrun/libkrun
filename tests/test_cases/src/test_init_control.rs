@@ -118,10 +118,11 @@ mod host {
 
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
             let control_sock = test_setup.tmp_dir.join("control.sock");
-            let init_config = init_config_builder(&test_setup, &[])
+            let mut init_builder = init_config_builder(&test_setup, &[]);
+            init_builder
                 .workload_as_pid1(self.pid1)
-                .control_socket(control_sock.to_str().unwrap())
-                .build();
+                .control_socket(control_sock.to_str().unwrap());
+            let init_config = init_builder.build();
 
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();

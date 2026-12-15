@@ -136,10 +136,9 @@ mod host {
         setup_backend: fn(&TestSetup) -> anyhow::Result<krun::NetDevice>,
         renew: bool,
     ) -> anyhow::Result<()> {
-        let init_config = init_config_builder(&test_setup, &[])
-            .dhcp(true)
-            .dhcp_renew(renew)
-            .build();
+        let mut init_builder = init_config_builder(&test_setup, &[]);
+        init_builder.dhcp(true).dhcp_renew(renew);
+        let init_config = init_builder.build();
         let stdin = io::stdin();
         let stdout = io::stdout();
         let stderr = io::stderr();

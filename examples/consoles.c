@@ -179,10 +179,10 @@ int main(int argc, char *const argv[])
         KrunInitError err;
         KrunInitBuilder builder = krun_init_config_builder();
 
-        krun_init_builder_arg(&builder, KRUN_STR(command));
+        krun_init_builder_arg(builder, KRUN_STR(command));
         if (command_args) {
             for (int i = 0; command_args[i]; i++)
-                krun_init_builder_arg(&builder, KRUN_STR(command_args[i]));
+                krun_init_builder_arg(builder, KRUN_STR(command_args[i]));
         }
 
         KrunInitConfig config = krun_init_builder_build(builder);

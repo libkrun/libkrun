@@ -430,11 +430,11 @@ int main(int argc, char *const argv[])
         KrunInitBuilder builder = krun_init_config_builder();
 
         for (int i = 0; cmdline.guest_argv[i]; i++)
-            krun_init_builder_arg(&builder, KRUN_STR(cmdline.guest_argv[i]));
+            krun_init_builder_arg(builder, KRUN_STR(cmdline.guest_argv[i]));
         for (int i = 0; envp[i]; i++)
-            krun_init_builder_env_var(&builder, KRUN_STR(envp[i]));
-        krun_init_builder_rlimit(&builder, KRUN_INIT_RESOURCE_NPROC, 4096, 8192);
-        krun_init_builder_workdir(&builder, KRUN_STR("/"));
+            krun_init_builder_env_var(builder, KRUN_STR(envp[i]));
+        krun_init_builder_rlimit(builder, KRUN_INIT_RESOURCE_NPROC, 4096, 8192);
+        krun_init_builder_workdir(builder, KRUN_STR("/"));
 
         KrunInitConfig config = krun_init_builder_build(builder);
         CHECK_INIT(krun_init_config_apply(config, overlay, payload, &err));
