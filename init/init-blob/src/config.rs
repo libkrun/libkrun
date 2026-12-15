@@ -367,7 +367,7 @@ impl Builder {
 
     /// Append multiple environment variables.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn env(&mut self, vars: &[&str]) -> &mut Self {
+    pub fn env_vars(&mut self, vars: &[&str]) -> &mut Self {
         self.inner
             .process
             .env
@@ -527,7 +527,7 @@ mod tests {
         let mut builder = Config::builder();
         builder
             .args(&["/usr/bin/bash", "--login"])
-            .env(&["HOME=/root", "TERM=xterm-256color"])
+            .env_vars(&["HOME=/root", "TERM=xterm-256color"])
             .workdir("/home/user")
             .mount("/tmp", "tmpfs", "tmpfs")
             .rlimit(Resource::Nofile, 0, 0);
