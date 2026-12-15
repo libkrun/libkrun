@@ -39,9 +39,9 @@ fn create_config_iso(test_case: &str, tmp_dir: &Path) -> anyhow::Result<PathBuf>
     let staging = tmp_dir.join("krun_config");
     std::fs::create_dir(&staging).context("create krun_config staging dir")?;
 
-    let config = krun_init::Config::builder()
-        .args(&["/guest-agent", test_case])
-        .build();
+    let mut init_builder = krun_init::Config::builder();
+    init_builder.args(&["/guest-agent", test_case]);
+    let config = init_builder.build();
     std::fs::write(staging.join("krun_config"), config.config_bytes())
         .context("write krun_config")?;
 

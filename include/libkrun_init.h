@@ -244,58 +244,58 @@ KrunInitBuilder krun_init_builder_from_oci_json(KrunStr json, KrunInitError* err
 typedef KrunInitBuilder (*krun_init_builder_from_oci_json_fn)(KrunStr json, KrunInitError* err_out);
 
 /** Append a single argument to argv. */
-void krun_init_builder_arg(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr arg);
-typedef void (*krun_init_builder_arg_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr arg);
+void krun_init_builder_arg(KrunInitBuilder handle, KrunStr arg);
+typedef void (*krun_init_builder_arg_fn)(KrunInitBuilder handle, KrunStr arg);
 
 /** Append multiple arguments to argv. */
-void krun_init_builder_args(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, const KrunStr* argv, size_t argv_len);
-typedef void (*krun_init_builder_args_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, const KrunStr* argv, size_t argv_len);
+void krun_init_builder_args(KrunInitBuilder handle, const KrunStr* argv, size_t argv_len);
+typedef void (*krun_init_builder_args_fn)(KrunInitBuilder handle, const KrunStr* argv, size_t argv_len);
 
 /** Append a single environment variable (`"KEY=value"`). */
-void krun_init_builder_env_var(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr var);
-typedef void (*krun_init_builder_env_var_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr var);
+void krun_init_builder_env_var(KrunInitBuilder handle, KrunStr var);
+typedef void (*krun_init_builder_env_var_fn)(KrunInitBuilder handle, KrunStr var);
 
 /** Append multiple environment variables. */
-void krun_init_builder_env(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, const KrunStr* vars, size_t vars_len);
-typedef void (*krun_init_builder_env_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, const KrunStr* vars, size_t vars_len);
+void krun_init_builder_env(KrunInitBuilder handle, const KrunStr* vars, size_t vars_len);
+typedef void (*krun_init_builder_env_fn)(KrunInitBuilder handle, const KrunStr* vars, size_t vars_len);
 
 /** Set the guest working directory. */
-void krun_init_builder_workdir(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr dir);
-typedef void (*krun_init_builder_workdir_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr dir);
+void krun_init_builder_workdir(KrunInitBuilder handle, KrunStr dir);
+typedef void (*krun_init_builder_workdir_fn)(KrunInitBuilder handle, KrunStr dir);
 
 /** Set the guest hostname. Defaults to `localhost`. */
-void krun_init_builder_hostname(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr hostname);
-typedef void (*krun_init_builder_hostname_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr hostname);
+void krun_init_builder_hostname(KrunInitBuilder handle, KrunStr hostname);
+typedef void (*krun_init_builder_hostname_fn)(KrunInitBuilder handle, KrunStr hostname);
 
 /** Add a mount specification. */
-void krun_init_builder_mount(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr destination, KrunStr fs_type, KrunStr source);
-typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr destination, KrunStr fs_type, KrunStr source);
+void krun_init_builder_mount(KrunInitBuilder handle, KrunStr destination, KrunStr fs_type, KrunStr source);
+typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder handle, KrunStr destination, KrunStr fs_type, KrunStr source);
 
 /**
  * Append a resource limit. Use `u64::MAX` for an unlimited value.
  * The guest init fails to start when its OS has no such resource.
  */
-void krun_init_builder_rlimit(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, uint32_t resource, uint64_t soft, uint64_t hard);
-typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, uint32_t resource, uint64_t soft, uint64_t hard);
+void krun_init_builder_rlimit(KrunInitBuilder handle, uint32_t resource, uint64_t soft, uint64_t hard);
+typedef void (*krun_init_builder_rlimit_fn)(KrunInitBuilder handle, uint32_t resource, uint64_t soft, uint64_t hard);
 
 /** Enable DHCP client in the guest. */
-void krun_init_builder_dhcp(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_init_builder_dhcp_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_init_builder_dhcp(KrunInitBuilder handle, bool enable);
+typedef void (*krun_init_builder_dhcp_fn)(KrunInitBuilder handle, bool enable);
 
 /**
  * Keep the guest's DHCP lease renewed, retrying lost requests, instead of
  * configuring the interface once. Intended for guests on a physical
  * network; requires the DHCP client to be enabled.
  */
-void krun_init_builder_dhcp_renew(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_init_builder_dhcp_renew_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_init_builder_dhcp_renew(KrunInitBuilder handle, bool enable);
+typedef void (*krun_init_builder_dhcp_renew_fn)(KrunInitBuilder handle, bool enable);
 
 /**
  * Exec the workload as PID 1, replacing the guest init, instead of
  * running it as a supervised child.
  */
-void krun_init_builder_workload_as_pid1(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, bool enable);
-typedef void (*krun_init_builder_workload_as_pid1_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, bool enable);
+void krun_init_builder_workload_as_pid1(KrunInitBuilder handle, bool enable);
+typedef void (*krun_init_builder_workload_as_pid1_fn)(KrunInitBuilder handle, bool enable);
 
 #if (defined(__unix__) || defined(__APPLE__))
 /**
@@ -310,17 +310,17 @@ typedef void (*krun_init_builder_workload_as_pid1_fn)(KrunInitBuilder* handle /*
  * the vsock device it is given. A detached guest helper runs the server
  * when the workload runs as PID 1.
  */
-void krun_init_builder_control_socket(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr path);
-typedef void (*krun_init_builder_control_socket_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr path);
+void krun_init_builder_control_socket(KrunInitBuilder handle, KrunStr path);
+typedef void (*krun_init_builder_control_socket_fn)(KrunInitBuilder handle, KrunStr path);
 
 /** Override the guest vsock port of the control server. */
-void krun_init_builder_control_vsock_port(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, uint32_t port);
-typedef void (*krun_init_builder_control_vsock_port_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, uint32_t port);
+void krun_init_builder_control_vsock_port(KrunInitBuilder handle, uint32_t port);
+typedef void (*krun_init_builder_control_vsock_port_fn)(KrunInitBuilder handle, uint32_t port);
 #endif
 
 /** Set the root disk to remount on boot. */
-void krun_init_builder_set_root_disk_remount(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr device, KrunStr fstype, KrunStr options);
-typedef void (*krun_init_builder_set_root_disk_remount_fn)(KrunInitBuilder* handle /* replaced on success, set to NULL on failure */, KrunStr device, KrunStr fstype, KrunStr options);
+void krun_init_builder_root_disk_remount(KrunInitBuilder handle, KrunStr device, KrunStr fstype, KrunStr options);
+typedef void (*krun_init_builder_root_disk_remount_fn)(KrunInitBuilder handle, KrunStr device, KrunStr fstype, KrunStr options);
 
 /**
  * Consume the builder, serialize the config, and return the

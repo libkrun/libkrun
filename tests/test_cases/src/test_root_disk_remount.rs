@@ -63,11 +63,12 @@ mod host {
             let disk_path = format!("{}/rootfs.ext4", test_setup.tmp_dir.display());
             create_disk_image(&guest_agent_path, &disk_path);
 
-            let init_config = krun_init::Config::builder()
+            let mut init_builder = krun_init::Config::builder();
+            init_builder
                 .args(&["/guest-agent", &test_setup.test_case])
                 .workdir("/")
-                .set_root_disk_remount("/dev/vda", Some("ext4"), None)
-                .build();
+                .root_disk_remount("/dev/vda", Some("ext4"), None);
+            let init_config = init_builder.build();
 
             let mut rootfs = krun::FsDevice::new_null("/dev/root")
                 .map_err(|e| anyhow::anyhow!("FsDevice::new_null: {e}"))?;

@@ -150,11 +150,12 @@ pub fn setup_rootfs(test_setup: &TestSetup) -> anyhow::Result<PathBuf> {
 
 /// Build an init config for running the guest-agent with the given test case.
 pub fn build_init_config(test_case: &str, guest_env: &[&str]) -> krun_init::Config {
-    krun_init::Config::builder()
+    let mut builder = krun_init::Config::builder();
+    builder
         .args(&["/guest-agent", test_case])
         .workdir("/")
-        .env(guest_env)
-        .build()
+        .env(guest_env);
+    builder.build()
 }
 
 /// Sets up the root filesystem, builds a VM, and enters it.
@@ -227,10 +228,12 @@ pub fn setup_and_run_with_config(
 /// Create a base init config builder for the given test case.
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 pub fn init_config_builder(test_setup: &TestSetup, guest_env: &[&str]) -> krun_init::Builder {
-    krun_init::Config::builder()
+    let mut builder = krun_init::Config::builder();
+    builder
         .args(&["/guest-agent", &test_setup.test_case])
         .workdir("/")
-        .env(guest_env)
+        .env(guest_env);
+    builder
 }
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]

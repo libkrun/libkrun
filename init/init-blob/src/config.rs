@@ -343,14 +343,14 @@ impl Builder {
 
     /// Append a single argument to argv.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn arg(mut self, arg: &str) -> Self {
+    pub fn arg(&mut self, arg: &str) -> &mut Self {
         self.inner.process.args.push(arg.to_string());
         self
     }
 
     /// Append multiple arguments to argv.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn args(mut self, argv: &[&str]) -> Self {
+    pub fn args(&mut self, argv: &[&str]) -> &mut Self {
         self.inner
             .process
             .args
@@ -360,14 +360,14 @@ impl Builder {
 
     /// Append a single environment variable (`"KEY=value"`).
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn env_var(mut self, var: &str) -> Self {
+    pub fn env_var(&mut self, var: &str) -> &mut Self {
         self.inner.process.env.push(var.to_string());
         self
     }
 
     /// Append multiple environment variables.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn env(mut self, vars: &[&str]) -> Self {
+    pub fn env(&mut self, vars: &[&str]) -> &mut Self {
         self.inner
             .process
             .env
@@ -377,21 +377,21 @@ impl Builder {
 
     /// Set the guest working directory.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn workdir(mut self, dir: &str) -> Self {
+    pub fn workdir(&mut self, dir: &str) -> &mut Self {
         self.inner.process.cwd = Some(dir.to_string());
         self
     }
 
     /// Set the guest hostname. Defaults to `localhost`.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn hostname(mut self, hostname: &str) -> Self {
+    pub fn hostname(&mut self, hostname: &str) -> &mut Self {
         self.inner.hostname = Some(hostname.to_string());
         self
     }
 
     /// Add a mount specification.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn mount(mut self, destination: &str, fs_type: &str, source: &str) -> Self {
+    pub fn mount(&mut self, destination: &str, fs_type: &str, source: &str) -> &mut Self {
         self.inner.mounts.push(Mount {
             destination: destination.to_string(),
             fs_type: fs_type.to_string(),
@@ -403,7 +403,7 @@ impl Builder {
     /// Append a resource limit. Use `u64::MAX` for an unlimited value.
     /// The guest init fails to start when its OS has no such resource.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn rlimit(mut self, resource: Resource, soft: u64, hard: u64) -> Self {
+    pub fn rlimit(&mut self, resource: Resource, soft: u64, hard: u64) -> &mut Self {
         self.inner.rlimits.push(Rlimit {
             resource,
             soft,
@@ -414,7 +414,7 @@ impl Builder {
 
     /// Enable DHCP client in the guest.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn dhcp(mut self, enable: bool) -> Self {
+    pub fn dhcp(&mut self, enable: bool) -> &mut Self {
         self.inner.dhcp = enable;
         self
     }
@@ -423,7 +423,7 @@ impl Builder {
     /// configuring the interface once. Intended for guests on a physical
     /// network; requires the DHCP client to be enabled.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn dhcp_renew(mut self, enable: bool) -> Self {
+    pub fn dhcp_renew(&mut self, enable: bool) -> &mut Self {
         self.inner.dhcp_renew = enable;
         self
     }
@@ -431,7 +431,7 @@ impl Builder {
     /// Exec the workload as PID 1, replacing the guest init, instead of
     /// running it as a supervised child.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn workload_as_pid1(mut self, enable: bool) -> Self {
+    pub fn workload_as_pid1(&mut self, enable: bool) -> &mut Self {
         self.inner.workload_as_pid1 = enable;
         self
     }
@@ -448,7 +448,7 @@ impl Builder {
     /// when the workload runs as PID 1.
     #[cfg(unix)]
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn control_socket(mut self, path: &str) -> Self {
+    pub fn control_socket(&mut self, path: &str) -> &mut Self {
         self.control_socket = Some(path.to_string());
         self
     }
@@ -456,19 +456,19 @@ impl Builder {
     /// Override the guest vsock port of the control server.
     #[cfg(unix)]
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn control_vsock_port(mut self, port: u32) -> Self {
+    pub fn control_vsock_port(&mut self, port: u32) -> &mut Self {
         self.control_vsock_port = port;
         self
     }
 
     /// Set the root disk to remount on boot.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn set_root_disk_remount(
-        mut self,
+    pub fn root_disk_remount(
+        &mut self,
         device: &str,
         fstype: Option<&str>,
         options: Option<&str>,
-    ) -> Self {
+    ) -> &mut Self {
         self.inner.root_disk = Some(RootDisk {
             device: device.to_string(),
             fstype: fstype.map(str::to_string),
@@ -524,13 +524,14 @@ mod tests {
 
     #[test]
     fn builder_produces_valid_config() {
-        let cfg = Config::builder()
+        let mut builder = Config::builder();
+        builder
             .args(&["/usr/bin/bash", "--login"])
             .env(&["HOME=/root", "TERM=xterm-256color"])
             .workdir("/home/user")
             .mount("/tmp", "tmpfs", "tmpfs")
-            .rlimit(Resource::Nofile, 0, 0)
-            .build();
+            .rlimit(Resource::Nofile, 0, 0);
+        let cfg = builder.build();
 
         let json = parse_config_json(&cfg);
         assert_eq!(
@@ -552,14 +553,17 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn control_server_is_configured_only_with_a_socket() {
-        let cfg = Config::builder().args(&["/bin/sh"]).build();
+        let mut builder = Config::builder();
+        builder.args(&["/bin/sh"]);
+        let cfg = builder.build();
         assert!(parse_config_json(&cfg)["control_server"].is_null());
         assert!(cfg.control.is_none());
 
-        let cfg = Config::builder()
+        let mut builder = Config::builder();
+        builder
             .args(&["/bin/sh"])
-            .control_socket("/run/krun-init.sock")
-            .build();
+            .control_socket("/run/krun-init.sock");
+        let cfg = builder.build();
         assert_eq!(
             parse_config_json(&cfg)["control_server"],
             serde_json::json!({"vsock_port": DEFAULT_VSOCK_PORT})
@@ -567,10 +571,11 @@ mod tests {
         let control = cfg.control.as_ref().unwrap();
         assert_eq!(control.socket_path, "/run/krun-init.sock");
 
-        let cfg = Config::builder()
+        let mut builder = Config::builder();
+        builder
             .control_socket("/run/krun-init.sock")
-            .control_vsock_port(1024)
-            .build();
+            .control_vsock_port(1024);
+        let cfg = builder.build();
         assert_eq!(
             parse_config_json(&cfg)["control_server"]["vsock_port"],
             1024
@@ -608,7 +613,9 @@ mod tests {
 
     #[test]
     fn files_contain_init_and_config() {
-        let cfg = Config::builder().args(&["/bin/sh"]).build();
+        let mut builder = Config::builder();
+        builder.args(&["/bin/sh"]);
+        let cfg = builder.build();
         assert_eq!(cfg.init.path, INIT_PATH);
         assert!(!cfg.init.data.is_empty());
         assert_eq!(cfg.config.path, "/.krun_config");
@@ -616,10 +623,11 @@ mod tests {
 
     #[test]
     fn root_disk_is_serialized() {
-        let cfg = Config::builder()
+        let mut builder = Config::builder();
+        builder
             .env_var("FOO=bar")
-            .set_root_disk_remount("/dev/vda", Some("ext4"), None)
-            .build();
+            .root_disk_remount("/dev/vda", Some("ext4"), None);
+        let cfg = builder.build();
         let json = parse_config_json(&cfg);
         assert_eq!(
             json["root_disk"],
@@ -630,19 +638,27 @@ mod tests {
 
     #[test]
     fn workload_as_pid1_is_serialized() {
-        let json = parse_config_json(&Config::builder().workload_as_pid1(true).build());
+        let mut builder = Config::builder();
+        builder.workload_as_pid1(true);
+        let json = parse_config_json(&builder.build());
         assert_eq!(json["workload_as_pid1"], serde_json::json!(true));
-        let json = parse_config_json(&Config::builder().workload_as_pid1(false).build());
+        let mut builder = Config::builder();
+        builder.workload_as_pid1(false);
+        let json = parse_config_json(&builder.build());
         assert_eq!(json["workload_as_pid1"], serde_json::json!(false));
     }
 
     #[test]
     fn dhcp_flags_are_serialized() {
-        let json = parse_config_json(&Config::builder().dhcp(true).dhcp_renew(true).build());
+        let mut builder = Config::builder();
+        builder.dhcp(true).dhcp_renew(true);
+        let json = parse_config_json(&builder.build());
         assert_eq!(json["dhcp"], serde_json::json!(true));
         assert_eq!(json["dhcp_renew"], serde_json::json!(true));
 
-        let json = parse_config_json(&Config::builder().dhcp(false).build());
+        let mut builder = Config::builder();
+        builder.dhcp(false);
+        let json = parse_config_json(&builder.build());
         assert_eq!(json["dhcp"], serde_json::json!(false));
         assert_eq!(json["dhcp_renew"], serde_json::json!(false));
     }

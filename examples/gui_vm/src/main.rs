@@ -145,7 +145,9 @@ fn krun_thread(
     let argv_strs: Vec<&str> = args.argv.iter().map(|a| a.to_str().unwrap()).collect();
     let mut full_argv: Vec<&str> = vec![exec];
     full_argv.extend_from_slice(&argv_strs);
-    let init_config = krun_init::Config::builder().args(&full_argv).build();
+    let mut init_builder = krun_init::Config::builder();
+    init_builder.args(&full_argv);
+    let init_config = init_builder.build();
 
     let mut rootfs = krun::FsDevice::new("/dev/root", root_dir)
         .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
