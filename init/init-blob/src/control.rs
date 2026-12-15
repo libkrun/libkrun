@@ -141,7 +141,7 @@ impl ExecRequest {
 
     /// Set the working directory.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn cwd(&mut self, dir: &str) -> &mut Self {
+    pub fn workdir(&mut self, dir: &str) -> &mut Self {
         self.spec.cwd = Some(dir.to_string());
         self
     }

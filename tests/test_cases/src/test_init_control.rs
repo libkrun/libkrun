@@ -62,7 +62,7 @@ mod host {
             .arg(test_case)
             .env_var(&format!("{CHILD_ROLE_VAR}=1"))
             .env_var("FOO=bar")
-            .cwd("/")
+            .workdir("/")
             .uid(CHILD_UID)
             .gid(CHILD_UID);
 

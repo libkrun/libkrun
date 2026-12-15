@@ -394,8 +394,8 @@ void krun_init_exec_request_env_var(KrunInitExecRequest handle, KrunStr var);
 typedef void (*krun_init_exec_request_env_var_fn)(KrunInitExecRequest handle, KrunStr var);
 
 /** Set the working directory. */
-void krun_init_exec_request_cwd(KrunInitExecRequest handle, KrunStr dir);
-typedef void (*krun_init_exec_request_cwd_fn)(KrunInitExecRequest handle, KrunStr dir);
+void krun_init_exec_request_workdir(KrunInitExecRequest handle, KrunStr dir);
+typedef void (*krun_init_exec_request_workdir_fn)(KrunInitExecRequest handle, KrunStr dir);
 
 void krun_init_exec_request_uid(KrunInitExecRequest handle, uint32_t uid);
 typedef void (*krun_init_exec_request_uid_fn)(KrunInitExecRequest handle, uint32_t uid);
