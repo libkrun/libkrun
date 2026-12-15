@@ -155,7 +155,7 @@ fn run_inet(setup: &TestSetup, ip: IpAddr, mapped: bool) -> anyhow::Result<()> {
             (PUBLISHED_TCP_PORT, tcp.port()),
             (PUBLISHED_UDP_PORT, udp.port()),
         ] {
-            vsock.add_port_forward(&format!("{guest}:{host}")).unwrap();
+            vsock.add_port_forward(guest, host);
         }
         Some((tcp, udp))
     };

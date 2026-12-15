@@ -832,9 +832,7 @@ mod host {
                     | Application::Dnsmasq
                     | Application::DnsmasqWildcard
             ) {
-                vsock
-                    .add_port_forward(&format!("{GUEST_PORT}:{port}"))
-                    .map_err(|e| anyhow::anyhow!("port forward: {e}"))?;
+                vsock.add_port_forward(GUEST_PORT, port);
             }
             devices.add(vsock);
             let mut builder = krun::VmmBuilder::new();

@@ -119,12 +119,8 @@ mod host {
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::HIJACK_INET)
                 .map_err(|error| anyhow::anyhow!("VsockDevice: {error}"))?;
-            vsock
-                .add_port_forward(&format!("{DATA_PORT}:{DATA_PORT}"))
-                .map_err(|error| anyhow::anyhow!("add_port_forward: {error}"))?;
-            vsock
-                .add_port_forward(&format!("{STATUS_PORT}:{STATUS_PORT}"))
-                .map_err(|error| anyhow::anyhow!("add_port_forward: {error}"))?;
+            vsock.add_port_forward(DATA_PORT, DATA_PORT);
+            vsock.add_port_forward(STATUS_PORT, STATUS_PORT);
             devices.add(vsock);
 
             let mut builder = krun::VmmBuilder::new();

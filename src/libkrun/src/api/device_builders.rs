@@ -1659,21 +1659,10 @@ impl VsockDevice {
         })
     }
 
-    /// Add a host port forwarding: `"guest_port:host_port"`.
-    // TODO: accept proper typed params once ffier supports something like
-    // an array of by-value FFI-transparent structs (or tuples?)
-    pub fn add_port_forward(&mut self, mapping: &str) -> Result<(), ConfigurationError> {
-        let invalid = || {
-            ConfigurationError::invalid_arg(
-                "mapping",
-                format!("port forward {mapping:?} is not GUEST_PORT:HOST_PORT"),
-            )
-        };
-        let (guest, host) = mapping.split_once(':').ok_or_else(invalid)?;
-        let g = guest.parse::<u16>().map_err(|_| invalid())?;
-        let h = host.parse::<u16>().map_err(|_| invalid())?;
-        self.host_port_map.insert(g, h);
-        Ok(())
+    /// Add a host port forwarding from `guest_port` to `host_port`.
+    /// Replaces any existing mapping for `guest_port`.
+    pub fn add_port_forward(&mut self, guest_port: u16, host_port: u16) {
+        self.host_port_map.insert(guest_port, host_port);
     }
 
     /// Add a Unix socket port mapping.

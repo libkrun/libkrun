@@ -39,9 +39,7 @@ mod host {
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::HIJACK_INET)
                 .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
-            vsock
-                .add_port_forward(&format!("{PORT}:{PORT}"))
-                .map_err(|e| anyhow::anyhow!("add_port_forward: {e}"))?;
+            vsock.add_port_forward(PORT, PORT);
             devices.add(vsock);
 
             let mut builder = krun::VmmBuilder::new();
