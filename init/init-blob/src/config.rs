@@ -208,14 +208,17 @@ impl Config {
         #[ffier(foreign = ::libkrun_via_cdylib, c_name = "KrunVsockDevice")]
         vsock: &mut libkrun_via_cdylib::VsockDevice,
     ) -> Result<(), ApplyError> {
-        if let Some(control) = &self.control {
+        if self.control.is_some() {
             libkrun_via_cdylib::ffier::require(&[
                 libkrun_via_cdylib::ffier::Symbol::KrunVsockDeviceAddUnixPort,
             ])
             .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
+        }
+        self.apply_files(overlay, payload)?;
+        if let Some(control) = &self.control {
             vsock.add_unix_port(control.vsock_port, &control.socket_path, true);
         }
-        self.apply_files(overlay, payload)
+        Ok(())
     }
 }
 
@@ -283,10 +286,11 @@ impl Config {
         payload: &mut krun::Payload,
         vsock: &mut krun::VsockDevice,
     ) -> Result<(), ApplyError> {
+        self.apply_files(overlay, payload)?;
         if let Some(control) = &self.control {
             vsock.add_unix_port(control.vsock_port, &control.socket_path, true);
         }
-        self.apply_files(overlay, payload)
+        Ok(())
     }
 
     fn apply_files<'a>(
