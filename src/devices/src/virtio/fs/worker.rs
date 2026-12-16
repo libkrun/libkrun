@@ -41,7 +41,6 @@ impl FsServer {
         w: Writer,
         allow_idmap: bool,
         shm_region: Option<&VirtioShmRegion>,
-        exit_code: &Arc<AtomicI32>,
         #[cfg(target_os = "macos")] map_sender: &Option<Sender<WorkerMessage>>,
     ) -> super::Result<usize> {
         match self {
@@ -50,7 +49,6 @@ impl FsServer {
                 w,
                 allow_idmap,
                 shm_region,
-                exit_code,
                 #[cfg(target_os = "macos")]
                 map_sender,
             ),
@@ -59,7 +57,6 @@ impl FsServer {
                 w,
                 allow_idmap,
                 shm_region,
-                exit_code,
                 #[cfg(target_os = "macos")]
                 map_sender,
             ),
@@ -68,7 +65,6 @@ impl FsServer {
                 w,
                 allow_idmap,
                 shm_region,
-                exit_code,
                 #[cfg(target_os = "macos")]
                 map_sender,
             ),
@@ -85,7 +81,6 @@ pub struct FsWorker {
     shm_region: Option<DeviceShm>,
     server: FsServer,
     stop_fd: EventFd,
-    exit_code: Arc<AtomicI32>,
     #[cfg(target_os = "macos")]
     map_sender: Option<Sender<WorkerMessage>>,
 }
@@ -103,7 +98,7 @@ impl FsWorker {
         read_only: bool,
         virtual_entries: Vec<VirtualDirEntry<'static>>,
         stop_fd: EventFd,
-        exit_code: Arc<AtomicI32>,
+        exit_code: Option<Arc<AtomicI32>>,
         #[cfg(target_os = "macos")] map_sender: Option<Sender<WorkerMessage>>,
     ) -> Result<Self, io::Error> {
         let inode_alloc = Arc::new(InodeAllocator::new());
@@ -114,6 +109,7 @@ impl FsWorker {
                     inner,
                     &inode_alloc,
                     virtual_entries,
+                    exit_code,
                 )))
             }
             Some(cfg) => {
@@ -122,12 +118,14 @@ impl FsWorker {
                     inner,
                     &inode_alloc,
                     virtual_entries,
+                    exit_code,
                 )))
             }
             None => FsServer::Null(Server::new(AugmentFs::new(
                 NullFs,
                 &inode_alloc,
                 virtual_entries,
+                exit_code,
             ))),
         };
         Ok(Self {
@@ -139,7 +137,6 @@ impl FsWorker {
             shm_region,
             server,
             stop_fd,
-            exit_code,
             #[cfg(target_os = "macos")]
             map_sender,
         })
@@ -246,7 +243,6 @@ impl FsWorker {
                 writer,
                 self.allow_idmap,
                 self.shm_region.as_ref().map(|shm| &shm.region),
-                &self.exit_code,
                 #[cfg(target_os = "macos")]
                 &self.map_sender,
             ) {

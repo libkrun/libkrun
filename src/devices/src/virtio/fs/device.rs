@@ -61,7 +61,7 @@ pub struct Fs {
     virtual_entries: Vec<VirtualDirEntry<'static>>,
     worker_thread: Option<JoinHandle<()>>,
     worker_stopfd: EventFd,
-    exit_code: Arc<AtomicI32>,
+    exit_code: Option<Arc<AtomicI32>>,
     #[cfg(target_os = "macos")]
     map_sender: Option<Sender<WorkerMessage>>,
 }
@@ -71,7 +71,6 @@ impl Fs {
         fs_id: String,
         semantics: PermissionSemantics,
         shared_dir: Option<PathBuf>,
-        exit_code: Arc<AtomicI32>,
         read_only: bool,
         virtual_entries: Vec<VirtualDirEntry<'static>>,
     ) -> super::Result<Fs> {
@@ -102,7 +101,7 @@ impl Fs {
             virtual_entries,
             worker_thread: None,
             worker_stopfd: EventFd::new(EFD_NONBLOCK).map_err(FsError::EventFd)?,
-            exit_code,
+            exit_code: None,
             #[cfg(target_os = "macos")]
             map_sender: None,
         };
@@ -224,7 +223,7 @@ impl Fs {
     }
 
     pub fn set_exit_code(&mut self, exit_code: Arc<AtomicI32>) {
-        self.exit_code = exit_code;
+        self.exit_code = Some(exit_code);
     }
 
     #[cfg(target_os = "macos")]
@@ -357,7 +356,6 @@ mod tests {
             "shared".to_owned(),
             PermissionSemantics::LinuxComplete,
             shared_dir,
-            Arc::new(AtomicI32::new(0)),
             false,
             Vec::new(),
         )
@@ -567,7 +565,6 @@ mod tests {
             "shared".to_owned(),
             PermissionSemantics::LinuxSimplified,
             Some("/".into()),
-            Arc::new(AtomicI32::new(0)),
             false,
             Vec::new(),
         )
@@ -606,7 +603,6 @@ mod tests {
             "shared".to_owned(),
             PermissionSemantics::LinuxSimplified,
             Some("/".into()),
-            Arc::new(AtomicI32::new(0)),
             false,
             Vec::new(),
         );
