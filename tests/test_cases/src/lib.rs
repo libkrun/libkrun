@@ -35,6 +35,11 @@ mod test_virtio_blk_irq;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use test_virtio_blk_irq::TestVirtioBlkIrq;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod test_virtio_blk_mq;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use test_virtio_blk_mq::TestVirtioBlkMq;
+
 #[cfg(any(
     all(unix, any(feature = "host", target_os = "linux")),
     all(windows, feature = "static-linking")
@@ -406,6 +411,8 @@ fn unix_test_cases() -> Vec<TestCase> {
             "virtio-blk-irq-no-acpi",
             Box::new(TestVirtioBlkIrq { acpi: false }),
         ),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        TestCase::new("virtio-blk-mq", Box::new(TestVirtioBlkMq)),
         #[cfg(target_os = "linux")]
         TestCase::new("vsock-host-close", Box::new(TestVsockHostClose)),
         #[cfg(any(feature = "host", target_os = "linux"))]
