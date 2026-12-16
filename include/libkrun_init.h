@@ -349,6 +349,7 @@ typedef KrunInitConfig (*krun_init_builder_build_fn)(KrunInitBuilder handle /* c
 void krun_init_builder_destroy(KrunInitBuilder handle);
 typedef void (*krun_init_builder_destroy_fn)(KrunInitBuilder handle);
 
+#if (defined(__unix__) || defined(__APPLE__))
 /* ========================================================================
  * Controller
  * ======================================================================== */
@@ -459,6 +460,7 @@ typedef KrunResult (*krun_init_process_wait_fn)(KrunInitProcess handle, int sign
 
 void krun_init_process_destroy(KrunInitProcess handle);
 typedef void (*krun_init_process_destroy_fn)(KrunInitProcess handle);
+#endif
 
 /* ========================================================================
  * KrunInitPushStrVtable

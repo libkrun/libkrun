@@ -923,7 +923,10 @@
           },
           "ffi_name": "krun_init_controller_exec_tty"
         }
-      ]
+      ],
+      "cfg": {
+        "kind": "unix"
+      }
     },
     {
       "name": "ExecRequest",
@@ -1112,7 +1115,10 @@
           },
           "ffi_name": "krun_init_exec_request_window_size"
         }
-      ]
+      ],
+      "cfg": {
+        "kind": "unix"
+      }
     },
     {
       "name": "Process",
@@ -1164,7 +1170,10 @@
           },
           "ffi_name": "krun_init_process_wait"
         }
-      ]
+      ],
+      "cfg": {
+        "kind": "unix"
+      }
     }
   ],
   "errors": [
