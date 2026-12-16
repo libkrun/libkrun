@@ -9,7 +9,7 @@
 
 use serde::Deserialize;
 
-use krun_init_common::init_schema::{ConfigSchema, Mount, ProcessConfig, Resource, Rlimit};
+use krun_init_common::init_schema::{ConfigSchema, Mount, ProcessConfig, Resource, Rlimit, User};
 
 /// OCI runtime-spec "process" object.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -18,6 +18,7 @@ pub(crate) struct OciProcess {
     pub args: Vec<String>,
     pub env: Vec<String>,
     pub cwd: Option<String>,
+    pub user: Option<User>,
     pub rlimits: Vec<OciRlimit>,
 }
 
@@ -56,6 +57,7 @@ impl From<OciSchema> for ConfigSchema {
                 args: oci.process.args,
                 env: oci.process.env,
                 cwd: oci.process.cwd.map(String::into_bytes),
+                user: oci.process.user,
             },
             hostname: oci.hostname,
             mounts: oci

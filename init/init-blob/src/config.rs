@@ -594,10 +594,17 @@ mod tests {
 
     #[test]
     fn from_oci_json() {
-        let json = r#"{"process":{"args":["/bin/sh"],"cwd":"/"},"hostname":"box"}"#;
+        let json = r#"{"process":{"args":["/bin/sh"],"cwd":"/","user":{"uid":1000,"gid":1000,"umask":22,"additionalGids":[5]}},"hostname":"box"}"#;
         let cfg = Builder::from_oci_json(json).unwrap().build();
         let parsed = parse_config_json(&cfg);
         assert_eq!(parsed["process"]["args"], serde_json::json!(["/bin/sh"]));
+        assert_eq!(parsed["process"]["user"]["uid"], 1000);
+        assert_eq!(parsed["process"]["user"]["gid"], 1000);
+        assert_eq!(parsed["process"]["user"]["umask"], 22);
+        assert_eq!(
+            parsed["process"]["user"]["additionalGids"],
+            serde_json::json!([5])
+        );
         assert_eq!(parsed["hostname"], "box");
         assert_eq!(parsed["process"]["cwd"], serde_json::json!(b"/"));
     }

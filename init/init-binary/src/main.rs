@@ -185,6 +185,7 @@ fn start() -> Result<()> {
         &cfg.process.args,
         &config::workload_env(&cfg.process.env),
         &rlimits,
+        cfg.process.user.as_ref(),
         cfg.workload_as_pid1,
         #[cfg(target_os = "linux")]
         control_server,
