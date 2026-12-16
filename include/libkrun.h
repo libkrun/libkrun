@@ -81,6 +81,13 @@ typedef struct {
     size_t len;
 } KrunBytesMut;
 
+/* OS path, passed as OsStr's internal byte representation;
+ * UTF-8 is valid everywhere and is not re-validated.
+ * Windows: WTF-8 (a superset of UTF-8).
+ * macOS: UTF-8, which is what the OS resolves.
+ * Linux and other Unixes: arbitrary bytes except NUL. */
+typedef KrunBytes KrunPath;
+
 #define KRUN_STR(s) ((KrunStr){ .data = (s), .len = (s) ? strlen(s) : 0 })
 #if defined(__GNUC__)
 #define KRUN_BYTES(arr) ({ \
@@ -93,6 +100,11 @@ typedef struct {
 #define KRUN_BYTES(arr) \
     ((KrunBytes){ .data = (const uint8_t*)(arr), .len = sizeof(arr) })
 #endif
+
+/* Build a KrunPath from a NUL-terminated C string.
+ * Use a compound literal for a path that is not NUL-terminated or
+ * contains embedded NULs. */
+#define KRUN_PATH(s) ((KrunPath){ .data = (const uint8_t*)(s), .len = (s) ? strlen(s) : 0 })
 
 /* Count virtual method slots in the caller's vtable type, including gaps, excluding drop. */
 #define KRUN_VTABLE_LEN(T) \
@@ -145,6 +157,11 @@ typedef void* (*krun_vtable_handle_new_fn)(uint32_t type_tag, const void* vtable
  * a function of this library instead hands it over. NULL is a no-op. */
 void krun_str_free(KrunStr s);
 typedef void (*krun_str_free_fn)(KrunStr s);
+
+/* Free an owned path this library returned. Passing one back into
+ * a function of this library instead hands it over. NULL is a no-op. */
+void krun_path_free(KrunPath p);
+typedef void (*krun_path_free_fn)(KrunPath p);
 
 /* Fixed-layout value structs */
 typedef struct {
@@ -345,12 +362,12 @@ typedef void (*krun_pci_device_manager_destroy_fn)(KrunPciDeviceManager handle);
  * - `tag`: the filesystem tag visible to the guest (e.g. `"/dev/root"`).
  * - `host_path`: the host directory to share.
  */
-KrunFsDevice krun_fs_device_new(KrunStr tag, KrunStr host_path, KrunError* err_out);
-typedef KrunFsDevice (*krun_fs_device_new_fn)(KrunStr tag, KrunStr host_path, KrunError* err_out);
+KrunFsDevice krun_fs_device_new(KrunStr tag, KrunPath host_path, KrunError* err_out);
+typedef KrunFsDevice (*krun_fs_device_new_fn)(KrunStr tag, KrunPath host_path, KrunError* err_out);
 
 /** Create a read-only virtiofs device sharing a host directory. */
-KrunFsDevice krun_fs_device_new_read_only(KrunStr tag, KrunStr host_path, KrunError* err_out);
-typedef KrunFsDevice (*krun_fs_device_new_read_only_fn)(KrunStr tag, KrunStr host_path, KrunError* err_out);
+KrunFsDevice krun_fs_device_new_read_only(KrunStr tag, KrunPath host_path, KrunError* err_out);
+typedef KrunFsDevice (*krun_fs_device_new_read_only_fn)(KrunStr tag, KrunPath host_path, KrunError* err_out);
 
 /**
  * Create a virtiofs device with no host directory (NullFs).
@@ -577,14 +594,14 @@ typedef void (*krun_fs_overlay_destroy_fn)(KrunFsOverlay handle);
 KrunPayload krun_payload_load_krunfw(KrunError* err_out);
 typedef KrunPayload (*krun_payload_load_krunfw_fn)(KrunError* err_out);
 
-KrunPayload krun_payload_load_krunfw_tee(KrunStr tee_config_path, KrunStr firmware_path, KrunError* err_out);
-typedef KrunPayload (*krun_payload_load_krunfw_tee_fn)(KrunStr tee_config_path, KrunStr firmware_path, KrunError* err_out);
+KrunPayload krun_payload_load_krunfw_tee(KrunPath tee_config_path, KrunPath firmware_path, KrunError* err_out);
+typedef KrunPayload (*krun_payload_load_krunfw_tee_fn)(KrunPath tee_config_path, KrunPath firmware_path, KrunError* err_out);
 
-KrunPayload krun_payload_load_external(KrunStr kernel_path, uint32_t format, KrunStr initrd_path, KrunStr cmdline, KrunError* err_out);
-typedef KrunPayload (*krun_payload_load_external_fn)(KrunStr kernel_path, uint32_t format, KrunStr initrd_path, KrunStr cmdline, KrunError* err_out);
+KrunPayload krun_payload_load_external(KrunPath kernel_path, uint32_t format, KrunPath initrd_path, KrunStr cmdline, KrunError* err_out);
+typedef KrunPayload (*krun_payload_load_external_fn)(KrunPath kernel_path, uint32_t format, KrunPath initrd_path, KrunStr cmdline, KrunError* err_out);
 
-KrunPayload krun_payload_load_firmware(KrunStr path, KrunStr cmdline, KrunError* err_out);
-typedef KrunPayload (*krun_payload_load_firmware_fn)(KrunStr path, KrunStr cmdline, KrunError* err_out);
+KrunPayload krun_payload_load_firmware(KrunPath path, KrunStr cmdline, KrunError* err_out);
+typedef KrunPayload (*krun_payload_load_firmware_fn)(KrunPath path, KrunStr cmdline, KrunError* err_out);
 
 KrunStr krun_payload_cmdline(KrunPayload handle);
 typedef KrunStr (*krun_payload_cmdline_fn)(KrunPayload handle);
@@ -608,8 +625,8 @@ typedef void (*krun_payload_destroy_fn)(KrunPayload handle);
 KrunNitroConfig krun_nitro_config_new(void);
 typedef KrunNitroConfig (*krun_nitro_config_new_fn)(void);
 
-void krun_nitro_config_rootfs(KrunNitroConfig handle, KrunStr path);
-typedef void (*krun_nitro_config_rootfs_fn)(KrunNitroConfig handle, KrunStr path);
+void krun_nitro_config_rootfs(KrunNitroConfig handle, KrunPath path);
+typedef void (*krun_nitro_config_rootfs_fn)(KrunNitroConfig handle, KrunPath path);
 
 void krun_nitro_config_exec_path(KrunNitroConfig handle, KrunStr path);
 typedef void (*krun_nitro_config_exec_path_fn)(KrunNitroConfig handle, KrunStr path);
@@ -626,8 +643,8 @@ typedef void (*krun_nitro_config_workdir_fn)(KrunNitroConfig handle, KrunStr pat
 void krun_nitro_config_rlimits(KrunNitroConfig handle, KrunStr rlimits);
 typedef void (*krun_nitro_config_rlimits_fn)(KrunNitroConfig handle, KrunStr rlimits);
 
-void krun_nitro_config_console_output(KrunNitroConfig handle, KrunStr path);
-typedef void (*krun_nitro_config_console_output_fn)(KrunNitroConfig handle, KrunStr path);
+void krun_nitro_config_console_output(KrunNitroConfig handle, KrunPath path);
+typedef void (*krun_nitro_config_console_output_fn)(KrunNitroConfig handle, KrunPath path);
 
 /**
  * Set or clear the network proxy socket descriptor.
@@ -906,9 +923,12 @@ typedef KrunVsockDevice (*krun_vsock_device_new_fn)(uint64_t cid, uint32_t tsi_f
 void krun_vsock_device_add_port_forward(KrunVsockDevice handle, uint16_t guest_port, uint16_t host_port);
 typedef void (*krun_vsock_device_add_port_forward_fn)(KrunVsockDevice handle, uint16_t guest_port, uint16_t host_port);
 
-/** Add a Unix socket port mapping. */
-void krun_vsock_device_add_unix_port(KrunVsockDevice handle, uint32_t port, KrunStr path, bool listen);
-typedef void (*krun_vsock_device_add_unix_port_fn)(KrunVsockDevice handle, uint32_t port, KrunStr path, bool listen);
+/**
+ * Add a Unix socket port mapping.
+ * Replaces any existing mapping for `port`.
+ */
+void krun_vsock_device_add_unix_port(KrunVsockDevice handle, uint32_t port, KrunPath path, bool listen);
+typedef void (*krun_vsock_device_add_unix_port_fn)(KrunVsockDevice handle, uint32_t port, KrunPath path, bool listen);
 
 /**
  * Cap the number of simultaneously live vsock proxies.
@@ -949,8 +969,8 @@ typedef void (*krun_vsock_device_destroy_fn)(KrunVsockDevice handle);
  * Defaults to read-write (`read_only = false`), cached I/O (`direct_io = false`),
  * [`SyncMode::Relaxed`], and serialized reads (`parallel_reads = false`).
  */
-KrunBlockDevice krun_block_device_new(KrunStr id, KrunStr disk_image_path, uint32_t format, KrunError* err_out);
-typedef KrunBlockDevice (*krun_block_device_new_fn)(KrunStr id, KrunStr disk_image_path, uint32_t format, KrunError* err_out);
+KrunBlockDevice krun_block_device_new(KrunStr id, KrunPath disk_image_path, uint32_t format, KrunError* err_out);
+typedef KrunBlockDevice (*krun_block_device_new_fn)(KrunStr id, KrunPath disk_image_path, uint32_t format, KrunError* err_out);
 
 /** Set whether the block device is read-only. */
 void krun_block_device_set_read_only(KrunBlockDevice handle, bool read_only);
@@ -1000,8 +1020,8 @@ typedef void (*krun_block_device_destroy_fn)(KrunBlockDevice handle);
  *
  * Fails with `ConfigurationError::InvalidArg` if `flags` combines `VNET_HDR` and `VFKIT`.
  */
-KrunNetDevice krun_net_device_new_unixgram_path(KrunStr id, KrunStr path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
-typedef KrunNetDevice (*krun_net_device_new_unixgram_path_fn)(KrunStr id, KrunStr path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+KrunNetDevice krun_net_device_new_unixgram_path(KrunStr id, KrunPath path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+typedef KrunNetDevice (*krun_net_device_new_unixgram_path_fn)(KrunStr id, KrunPath path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 
 #if (defined(__unix__) || defined(__APPLE__))
 /**
@@ -1023,8 +1043,8 @@ typedef KrunNetDevice (*krun_net_device_new_unixgram_fd_fn)(KrunStr id, int fd /
  *
  * Fails with `ConfigurationError::InvalidArg` if `flags` contains `VNET_HDR`.
  */
-KrunNetDevice krun_net_device_new_unixstream_path(KrunStr id, KrunStr path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
-typedef KrunNetDevice (*krun_net_device_new_unixstream_path_fn)(KrunStr id, KrunStr path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+KrunNetDevice krun_net_device_new_unixstream_path(KrunStr id, KrunPath path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+typedef KrunNetDevice (*krun_net_device_new_unixstream_path_fn)(KrunStr id, KrunPath path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 
 #if (defined(__unix__) || defined(__APPLE__))
 /**
@@ -1092,8 +1112,8 @@ typedef void (*krun_display_info_builder_destroy_fn)(KrunDisplayInfoBuilder hand
  * - `num_queues`: number of queues (0 = query backend via MQ protocol).
  * - `queue_sizes`: size for each queue (empty slice = use default of 256).
  */
-KrunVhostUserDevice krun_vhost_user_device_new(uint32_t device_type, KrunStr socket_path, KrunStr name, uint16_t num_queues, const uint16_t* queue_sizes, size_t queue_sizes_len, KrunError* err_out);
-typedef KrunVhostUserDevice (*krun_vhost_user_device_new_fn)(uint32_t device_type, KrunStr socket_path, KrunStr name, uint16_t num_queues, const uint16_t* queue_sizes, size_t queue_sizes_len, KrunError* err_out);
+KrunVhostUserDevice krun_vhost_user_device_new(uint32_t device_type, KrunPath socket_path, KrunStr name, uint16_t num_queues, const uint16_t* queue_sizes, size_t queue_sizes_len, KrunError* err_out);
+typedef KrunVhostUserDevice (*krun_vhost_user_device_new_fn)(uint32_t device_type, KrunPath socket_path, KrunStr name, uint16_t num_queues, const uint16_t* queue_sizes, size_t queue_sizes_len, KrunError* err_out);
 
 /** Set the display backend for this device (for vhost-user GPU devices). */
 void krun_vhost_user_device_set_display_backend(KrunVhostUserDevice handle, KrunDisplayBackend backend /* consumed, also on failure */);
@@ -1188,10 +1208,10 @@ typedef void (*krun_gpu_device_set_shm_size_fn)(KrunGpuDevice handle, uint64_t b
 #if (defined(__linux__) && !defined(__ANDROID__))
 /**
  * Set or clear one host socket path. Setting a path requires `CROSS_DOMAIN`.
- * Pass `None` (`KRUN_STR(NULL)` in C) to clear the path.
+ * Pass `None` (`KRUN_PATH(NULL)` in C) to clear the path.
  */
-KrunResult krun_gpu_device_set_cross_domain_channel_path(KrunGpuDevice handle, uint32_t channel, KrunStr path, KrunError* err_out);
-typedef KrunResult (*krun_gpu_device_set_cross_domain_channel_path_fn)(KrunGpuDevice handle, uint32_t channel, KrunStr path, KrunError* err_out);
+KrunResult krun_gpu_device_set_cross_domain_channel_path(KrunGpuDevice handle, uint32_t channel, KrunPath path, KrunError* err_out);
+typedef KrunResult (*krun_gpu_device_set_cross_domain_channel_path_fn)(KrunGpuDevice handle, uint32_t channel, KrunPath path, KrunError* err_out);
 
 /**
  * Discover one Wayland, X11, or PipeWire socket from the host environment.
@@ -1204,8 +1224,8 @@ typedef KrunResult (*krun_gpu_device_set_cross_domain_channel_from_env_fn)(KrunG
  * Set or clear the DRM render node for virglrenderer EGL.
  * Setting a path requires a capset mask without `CROSS_DOMAIN`.
  */
-KrunResult krun_gpu_device_set_drm_render_node(KrunGpuDevice handle, KrunStr path, KrunError* err_out);
-typedef KrunResult (*krun_gpu_device_set_drm_render_node_fn)(KrunGpuDevice handle, KrunStr path, KrunError* err_out);
+KrunResult krun_gpu_device_set_drm_render_node(KrunGpuDevice handle, KrunPath path, KrunError* err_out);
+typedef KrunResult (*krun_gpu_device_set_drm_render_node_fn)(KrunGpuDevice handle, KrunPath path, KrunError* err_out);
 #endif
 
 void krun_gpu_device_destroy(KrunGpuDevice handle);
@@ -1367,6 +1387,20 @@ typedef void (*krun_log_error_message_fn)(KrunLogError handle, KrunPushStr write
 /* ========================================================================
  * Free functions
  * ======================================================================== */
+
+#if defined(_WIN32)
+/**
+ * Build an owned path from UTF-16 code units: a Windows `wchar_t` string.
+ *
+ * A `&Path` parameter takes the path's encoded `OsStr` bytes, which a C caller
+ * on Windows cannot produce from a wide string itself. A library registers
+ * this function (`fn ffier::builtins::path_from_wide`) so its C callers can
+ * convert one; the returned path is passed to the library's functions taking
+ * `&Path` and freed with `{prefix}_path_free`.
+ */
+KrunPath krun_path_from_wide(const uint16_t* units, size_t units_len);
+typedef KrunPath (*krun_path_from_wide_fn)(const uint16_t* units, size_t units_len);
+#endif
 
 #if (defined(__unix__) || defined(__APPLE__))
 KrunResult krun_init_log(int target, uint32_t level, uint32_t style, uint32_t options, KrunError* err_out);

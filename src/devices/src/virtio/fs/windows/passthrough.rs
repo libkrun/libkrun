@@ -313,7 +313,7 @@ pub struct Config {
     /// The path of the root directory.
     ///
     /// The default is `C:\\`.
-    pub root_dir: String,
+    pub root_dir: PathBuf,
 
     /// Whether the file system should support Extended Attributes (xattr). Enabling this feature may
     /// have a significant impact on performance, especially on write parallelism. This is the result
@@ -340,7 +340,7 @@ impl Default for Config {
             attr_timeout: Duration::from_secs(5),
             cache_policy: Default::default(),
             writeback: false,
-            root_dir: String::from("C:\\"),
+            root_dir: PathBuf::from("C:\\"),
             xattr: true,
             export_fsid: 0,
             export_table: None,
@@ -1446,8 +1446,7 @@ fn set_delete_disposition(handle: HANDLE) -> io::Result<()> {
 }
 
 /// Validate that a path is not a reparse point (symlink / junction) before use.
-pub fn openat(path: &str) -> io::Result<HANDLE> {
-    let p = Path::new(path);
+pub fn openat(p: &Path) -> io::Result<HANDLE> {
     let flags = OpenFlags {
         desired_access: FILE_READ_ATTRIBUTES,
         create_disposition: FILE_OPEN,
@@ -2198,7 +2197,7 @@ impl FileSystem for PassthroughFs {
     type Handle = Handle;
 
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
-        let root_path = verbatim(Path::new(&self.cfg.root_dir));
+        let root_path = verbatim(&self.cfg.root_dir);
         let file_info = {
             let mut root_h = self.root_handle.write().unwrap();
             // destroy() closes the root handle; a later init() remounts.
@@ -2286,7 +2285,7 @@ impl FileSystem for PassthroughFs {
         let path_to_query = if vol_ok != 0 {
             volume_root.as_ptr()
         } else {
-            fallback_buffer = path_to_wide(Path::new(&self.cfg.root_dir));
+            fallback_buffer = path_to_wide(&self.cfg.root_dir);
             fallback_buffer.as_ptr()
         };
 
@@ -3726,7 +3725,7 @@ mod tests {
 
         fn served_as(&self, semantics: PermissionSemantics) -> PassthroughFs {
             let cfg = Config {
-                root_dir: self.root.to_str().unwrap().to_owned(),
+                root_dir: self.root.clone(),
                 semantics,
                 ..Default::default()
             };
@@ -3962,7 +3961,7 @@ mod tests {
         let share = Share::new("symlink-up");
         fs::write(share.root.join("top"), b"top").unwrap();
         let cfg = Config {
-            root_dir: share.root.to_str().unwrap().to_owned(),
+            root_dir: share.root.clone(),
             semantics: PermissionSemantics::LinuxSimplified,
             ..Default::default()
         };

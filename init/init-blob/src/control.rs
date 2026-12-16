@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::os::fd::{BorrowedFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::ErrorDetails;
@@ -198,7 +198,7 @@ impl Controller {
     /// [`Builder::control_socket`](crate::Builder::control_socket). Waits up
     /// to `timeout_ms` for the guest to start listening, and every later
     /// operation waits the same way.
-    pub fn open(socket_path: &str, timeout_ms: u32) -> Result<Self, ControlError> {
+    pub fn open(socket_path: &Path, timeout_ms: u32) -> Result<Self, ControlError> {
         let controller = Self {
             socket_path: PathBuf::from(socket_path),
             timeout: Duration::from_millis(u64::from(timeout_ms)),

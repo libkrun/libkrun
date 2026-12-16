@@ -29,7 +29,7 @@ ffier::generate_bridge!(
 #[cfg(feature = "aws-nitro")]
 use std::os::fd::OwnedFd;
 #[cfg(feature = "aws-nitro")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "aws-nitro")]
 #[derive(Default)]
 pub struct NitroConfig {
@@ -39,7 +39,7 @@ pub struct NitroConfig {
     args: Option<String>,
     rlimits: Option<String>,
     console_output: Option<PathBuf>,
-    rootfs: Option<String>,
+    rootfs: Option<PathBuf>,
     net_unixfd: Option<OwnedFd>,
     debug: bool,
 }
@@ -52,8 +52,8 @@ impl NitroConfig {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn rootfs(&mut self, path: &str) -> &mut Self {
-        self.rootfs = Some(path.to_string());
+    pub fn rootfs(&mut self, path: &Path) -> &mut Self {
+        self.rootfs = Some(path.to_path_buf());
         self
     }
 
@@ -88,7 +88,7 @@ impl NitroConfig {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn console_output(&mut self, path: &str) -> &mut Self {
+    pub fn console_output(&mut self, path: &Path) -> &mut Self {
         self.console_output = Some(PathBuf::from(path));
         self
     }
@@ -119,7 +119,10 @@ impl NitroConfig {
     ) -> Result<aws_nitro::enclave::NitroEnclave, ConfigurationError> {
         let rootfs = self
             .rootfs
-            .ok_or_else(|| ConfigurationError::invalid_arg("rootfs", "not specified"))?;
+            .ok_or_else(|| ConfigurationError::invalid_arg("rootfs", "not specified"))?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| ConfigurationError::invalid_arg("rootfs", "Nitro requires UTF-8"))?;
         let exec_path = self
             .exec_path
             .ok_or_else(|| ConfigurationError::invalid_arg("exec_path", "not specified"))?;

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::error::PayloadError;
 pub use crate::vmm::vmm_config::external_kernel::KernelFormat;
@@ -47,8 +47,8 @@ impl Payload {
     }
 
     pub fn load_krunfw_tee(
-        tee_config_path: &str,
-        firmware_path: Option<&str>,
+        tee_config_path: &Path,
+        firmware_path: Option<&Path>,
     ) -> Result<Self, PayloadError> {
         #[cfg(feature = "tee")]
         {
@@ -56,7 +56,7 @@ impl Payload {
 
             let bundle = load_kernel_bundle(lib)?;
             #[cfg(feature = "tdx")]
-            let use_td_shim = firmware_path.is_some_and(|s| !s.is_empty());
+            let use_td_shim = firmware_path.is_some_and(|s| !s.as_os_str().is_empty());
             #[cfg(feature = "tdx")]
             let (qboot_bundle, initrd_bundle) = if use_td_shim {
                 (None, load_initrd_bundle(lib)?)
@@ -78,7 +78,9 @@ impl Payload {
                     initrd_bundle,
                     tee_config_path: PathBuf::from(tee_config_path),
                     #[cfg(feature = "tdx")]
-                    firmware_path: firmware_path.filter(|s| !s.is_empty()).map(PathBuf::from),
+                    firmware_path: firmware_path
+                        .filter(|s| !s.as_os_str().is_empty())
+                        .map(PathBuf::from),
                 },
                 cmdline: crate::vmm::vmm_config::kernel_cmdline::DEFAULT_KERNEL_CMDLINE.to_string(),
             })
@@ -95,9 +97,9 @@ impl Payload {
     }
 
     pub fn load_external(
-        kernel_path: &str,
+        kernel_path: &Path,
         format: KernelFormat,
-        initrd_path: Option<&str>,
+        initrd_path: Option<&Path>,
         cmdline: &str,
     ) -> Result<Self, PayloadError> {
         use crate::vmm::vmm_config::external_kernel::ExternalKernel;
@@ -128,7 +130,7 @@ impl Payload {
         })
     }
 
-    pub fn load_firmware(path: &str, cmdline: &str) -> Result<Self, PayloadError> {
+    pub fn load_firmware(path: &Path, cmdline: &str) -> Result<Self, PayloadError> {
         Ok(Payload {
             kind: PayloadKind::Firmware {
                 path: PathBuf::from(path),
@@ -313,20 +315,42 @@ mod tests {
     use vmm_sys_util::tempfile::TempFile;
 
     #[test]
+    fn external_payload_preserves_non_utf8_paths() {
+        use std::ffi::OsStr;
+        use std::fs;
+        use std::os::unix::ffi::OsStrExt;
+        use vmm_sys_util::tempdir::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        // Only the initrd needs a real file, and macOS can reject non-UTF-8 filenames.
+        let initrd_name = if cfg!(target_os = "macos") {
+            OsStr::new("initrd")
+        } else {
+            OsStr::from_bytes(b"initrd-\xff")
+        };
+        let initrd = dir.as_path().join(initrd_name);
+        fs::write(&initrd, b"data").unwrap();
+        let path = Path::new(OsStr::from_bytes(b"kernel-\xfe"));
+        let payload = Payload::load_external(path, KernelFormat::Raw, Some(&initrd), "").unwrap();
+        let PayloadKind::External { kernel } = payload.kind else {
+            panic!()
+        };
+        assert_eq!(kernel.path, path);
+        assert_eq!(kernel.initramfs_path, Some(initrd));
+        assert_eq!(kernel.initramfs_size, 4);
+    }
+
+    #[test]
     fn external_payload_reports_initramfs_io_failure() {
         use std::io::ErrorKind;
         use vmm_sys_util::tempdir::TempDir;
 
         let dir = TempDir::new().unwrap();
         let missing = dir.as_path().join("missing-initrd");
-        let error = Payload::load_external(
-            "kernel",
-            KernelFormat::Raw,
-            Some(missing.to_str().unwrap()),
-            "",
-        )
-        .err()
-        .unwrap();
+        let error =
+            Payload::load_external(Path::new("kernel"), KernelFormat::Raw, Some(&missing), "")
+                .err()
+                .unwrap();
         let PayloadError::FileIo(details) = &error else {
             panic!("expected FileIo, got {error:?}");
         };

@@ -286,7 +286,7 @@ fn setup_standard_devices_inner<'a>(
 ) -> anyhow::Result<(krun::MmioDeviceManager<'a>, krun::Payload)> {
     let root_dir = setup_rootfs(test_setup)?;
 
-    let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
+    let mut rootfs = krun::FsDevice::new("/dev/root", &root_dir)
         .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
     let mut payload =
         krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;

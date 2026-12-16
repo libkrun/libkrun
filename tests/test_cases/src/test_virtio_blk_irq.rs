@@ -38,7 +38,7 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             devices.add(
-                krun::BlockDevice::new("vda", disk_path.to_str().unwrap(), krun::DiskFormat::Raw)
+                krun::BlockDevice::new("vda", &disk_path, krun::DiskFormat::Raw)
                     .map_err(|e| anyhow::anyhow!("BlockDevice: {e}"))?,
             );
 

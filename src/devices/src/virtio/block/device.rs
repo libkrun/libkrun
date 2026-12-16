@@ -6,7 +6,6 @@
 // found in the THIRD-PARTY file.
 
 use std::cmp;
-use std::convert::From;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::mem::size_of;
@@ -15,7 +14,7 @@ use std::num::NonZeroUsize;
 use std::os::linux::fs::MetadataExt;
 #[cfg(target_os = "macos")]
 use std::os::macos::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::result;
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
@@ -67,9 +66,13 @@ pub enum CacheType {
 impl CacheType {
     /// Picks the appropriate cache type based on disk image or device path.
     /// Special files like `/dev/rdisk*` on macOS do not support flush/sync.
-    pub fn auto(_path: &str) -> CacheType {
+    pub fn auto(_path: &Path) -> CacheType {
         #[cfg(target_os = "macos")]
-        if _path.starts_with("/dev/rdisk") {
+        if _path
+            .as_os_str()
+            .as_encoded_bytes()
+            .starts_with(b"/dev/rdisk")
+        {
             return CacheType::Unsafe;
         }
         CacheType::Writeback
@@ -273,7 +276,7 @@ impl Block {
         id: String,
         partuuid: Option<String>,
         cache_type: CacheType,
-        disk_image_path: String,
+        disk_image_path: PathBuf,
         disk_image_format: DiskFormat,
         is_disk_read_only: bool,
         direct_io: bool,
@@ -284,7 +287,7 @@ impl Block {
         let disk_image = OpenOptions::new()
             .read(true)
             .write(!is_disk_read_only)
-            .open(PathBuf::from(&disk_image_path))?;
+            .open(&disk_image_path)?;
 
         let disk_image_id = DiskProperties::build_disk_image_id(&disk_image, &id);
 

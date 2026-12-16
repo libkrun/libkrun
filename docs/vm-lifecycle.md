@@ -19,7 +19,7 @@ In libkrun 2.0, the VM lifecycle is structured around explicit configuration obj
 The `Payload` specifies what kernel or firmware image the VM boots into:
 
 - **`Payload::load_krunfw()`** (C API: `krun_payload_load_krunfw`): Boots using the kernel bundled via `libkrunfw`.
-- **`Payload::load_external(kernel_path, format, initrd_path, cmdline)`** (C API: `krun_payload_load_external`): Boots a kernel from a host path. `format` is a `KernelFormat` and `initrd_path` is an `Option<&str>`.
+- **`Payload::load_external(kernel_path, format, initrd_path, cmdline)`** (C API: `krun_payload_load_external`): Boots a kernel from a host path. `format` is a `KernelFormat` and `initrd_path` is an `Option<&Path>`.
 - **`Payload::load_firmware(path, cmdline)`** (C API: `krun_payload_load_firmware`): Boots UEFI firmware (e.g. OVMF / EDK2).
 - **`Payload::nitro_enclave(...)`**: Boots an AWS Nitro Enclave image.
 

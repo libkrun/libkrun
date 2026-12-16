@@ -31,7 +31,7 @@ mod host {
             let root_dir = setup_rootfs(&test_setup)?;
             fs::write(root_dir.join(HOST_FILE), b"from the host")?;
 
-            let root_path = root_dir.to_str().unwrap();
+            let root_path = root_dir.as_path();
             let mut complete = krun::FsDevice::new("/dev/root", root_path)
                 .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
             complete

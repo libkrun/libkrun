@@ -62,6 +62,13 @@ typedef struct {
     size_t len;
 } KrunBytesMut;
 
+/* OS path, passed as OsStr's internal byte representation;
+ * UTF-8 is valid everywhere and is not re-validated.
+ * Windows: WTF-8 (a superset of UTF-8).
+ * macOS: UTF-8, which is what the OS resolves.
+ * Linux and other Unixes: arbitrary bytes except NUL. */
+typedef KrunBytes KrunPath;
+
 #define KRUN_STR(s) ((KrunStr){ .data = (s), .len = (s) ? strlen(s) : 0 })
 #if defined(__GNUC__)
 #define KRUN_BYTES(arr) ({ \
@@ -74,6 +81,11 @@ typedef struct {
 #define KRUN_BYTES(arr) \
     ((KrunBytes){ .data = (const uint8_t*)(arr), .len = sizeof(arr) })
 #endif
+
+/* Build a KrunPath from a NUL-terminated C string.
+ * Use a compound literal for a path that is not NUL-terminated or
+ * contains embedded NULs. */
+#define KRUN_PATH(s) ((KrunPath){ .data = (const uint8_t*)(s), .len = (s) ? strlen(s) : 0 })
 
 /* Count virtual method slots in the caller's vtable type, including gaps, excluding drop. */
 #define KRUN_VTABLE_LEN(T) \
@@ -126,6 +138,11 @@ typedef void* (*krun_init_vtable_handle_new_fn)(uint32_t type_tag, const void* v
  * a function of this library instead hands it over. NULL is a no-op. */
 void krun_init_str_free(KrunStr s);
 typedef void (*krun_init_str_free_fn)(KrunStr s);
+
+/* Free an owned path this library returned. Passing one back into
+ * a function of this library instead hands it over. NULL is a no-op. */
+void krun_init_path_free(KrunPath p);
+typedef void (*krun_init_path_free_fn)(KrunPath p);
 
 /* ========================================================================
  * Resource
@@ -310,8 +327,8 @@ typedef void (*krun_init_builder_workload_as_pid1_fn)(KrunInitBuilder handle, bo
  * the vsock device it is given. A detached guest helper runs the server
  * when the workload runs as PID 1.
  */
-void krun_init_builder_control_socket(KrunInitBuilder handle, KrunStr path);
-typedef void (*krun_init_builder_control_socket_fn)(KrunInitBuilder handle, KrunStr path);
+void krun_init_builder_control_socket(KrunInitBuilder handle, KrunPath path);
+typedef void (*krun_init_builder_control_socket_fn)(KrunInitBuilder handle, KrunPath path);
 
 /** Override the guest vsock port of the control server. */
 void krun_init_builder_control_vsock_port(KrunInitBuilder handle, uint32_t port);
@@ -342,8 +359,8 @@ typedef void (*krun_init_builder_destroy_fn)(KrunInitBuilder handle);
  * to `timeout_ms` for the guest to start listening, and every later
  * operation waits the same way.
  */
-KrunInitController krun_init_controller_open(KrunStr socket_path, uint32_t timeout_ms, KrunInitError* err_out);
-typedef KrunInitController (*krun_init_controller_open_fn)(KrunStr socket_path, uint32_t timeout_ms, KrunInitError* err_out);
+KrunInitController krun_init_controller_open(KrunPath socket_path, uint32_t timeout_ms, KrunInitError* err_out);
+typedef KrunInitController (*krun_init_controller_open_fn)(KrunPath socket_path, uint32_t timeout_ms, KrunInitError* err_out);
 
 /** Deliver `signal` to the guest's main workload. */
 KrunResult krun_init_controller_signal_entrypoint(KrunInitController handle, int32_t signal, KrunInitError* err_out);

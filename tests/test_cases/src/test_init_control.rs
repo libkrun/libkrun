@@ -52,9 +52,8 @@ mod host {
     /// Run the guest agent as a child through the control socket and report
     /// its exit code and output on one stdout line for `check`.
     fn exec_child(control_sock: &Path, test_case: &str) -> anyhow::Result<String> {
-        let controller =
-            krun_init::Controller::open(control_sock.to_str().unwrap(), CONTROL_TIMEOUT_MS)
-                .map_err(|e| anyhow::anyhow!("Controller::open: {e}"))?;
+        let controller = krun_init::Controller::open(control_sock, CONTROL_TIMEOUT_MS)
+            .map_err(|e| anyhow::anyhow!("Controller::open: {e}"))?;
 
         let mut request = krun_init::ExecRequest::new("/guest-agent");
         request
@@ -95,9 +94,8 @@ mod host {
         stdout.flush().unwrap();
 
         // Printed before the signal: once the workload exits the VM is gone.
-        let result =
-            krun_init::Controller::open(control_sock.to_str().unwrap(), CONTROL_TIMEOUT_MS)
-                .and_then(|controller| controller.signal_entrypoint(nix::libc::SIGTERM));
+        let result = krun_init::Controller::open(control_sock, CONTROL_TIMEOUT_MS)
+            .and_then(|controller| controller.signal_entrypoint(nix::libc::SIGTERM));
         if let Err(e) = result {
             stdout
                 .write_all(format!("SIGNAL error {e}\n").as_bytes())
@@ -122,7 +120,7 @@ mod host {
             let mut init_builder = init_config_builder(&test_setup, &[]);
             init_builder
                 .workload_as_pid1(self.pid1)
-                .control_socket(control_sock.to_str().unwrap());
+                .control_socket(&control_sock);
             let init_config = init_builder.build();
 
             let stdin = std::io::stdin();

@@ -88,8 +88,8 @@ mod host {
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
                 .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
-            vsock.add_unix_port(CONTROL_PORT, control_sock.to_str().unwrap(), false);
-            vsock.add_unix_port(SERVICE_PORT, service_sock.to_str().unwrap(), false);
+            vsock.add_unix_port(CONTROL_PORT, &control_sock, false);
+            vsock.add_unix_port(SERVICE_PORT, &service_sock, false);
             devices.add(vsock);
 
             let mut builder = krun::VmmBuilder::new();

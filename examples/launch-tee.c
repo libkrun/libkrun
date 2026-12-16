@@ -85,13 +85,13 @@ int main(int argc, char *const argv[])
     // Use the first positional argument as the disk image containing the root fs.
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("root"),
-            KRUN_STR(argv[optind]), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(argv[optind]), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
 
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("data"),
-            KRUN_STR(argv[optind + 2]), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(argv[optind + 2]), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
 
@@ -103,8 +103,8 @@ int main(int argc, char *const argv[])
     }
 
     // Load the TEE payload from the config file.
-    CHECK(KrunPayload payload = krun_payload_load_krunfw_tee(KRUN_STR(argv[optind + 1]),
-        KRUN_STR(td_shim_path), &krun_err));
+    CHECK(KrunPayload payload = krun_payload_load_krunfw_tee(KRUN_PATH(argv[optind + 1]),
+        KRUN_PATH(td_shim_path), &krun_err));
     krun_payload_append_cmdline(payload, KRUN_STR("init=/init.krun KRUN_RLIMITS=6=4096:8192 KRUN_WORKDIR=/"));
 
     // Build the VM.

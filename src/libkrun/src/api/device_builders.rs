@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::windows::io::OwnedHandle;
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex};
 
@@ -695,13 +695,13 @@ impl<'vmm> FsDevice<'vmm> {
     ///
     /// - `tag`: the filesystem tag visible to the guest (e.g. `"/dev/root"`).
     /// - `host_path`: the host directory to share.
-    pub fn new(tag: &str, host_path: &str) -> Result<Self, ConfigurationError> {
-        Self::new_inner(tag, Some(host_path.to_string()), false)
+    pub fn new(tag: &str, host_path: &Path) -> Result<Self, ConfigurationError> {
+        Self::new_inner(tag, Some(host_path.to_path_buf()), false)
     }
 
     /// Create a read-only virtiofs device sharing a host directory.
-    pub fn new_read_only(tag: &str, host_path: &str) -> Result<Self, ConfigurationError> {
-        Self::new_inner(tag, Some(host_path.to_string()), true)
+    pub fn new_read_only(tag: &str, host_path: &Path) -> Result<Self, ConfigurationError> {
+        Self::new_inner(tag, Some(host_path.to_path_buf()), true)
     }
 
     /// Create a virtiofs device with no host directory (NullFs).
@@ -829,7 +829,7 @@ impl<'vmm> FsDevice<'vmm> {
 impl<'vmm> FsDevice<'vmm> {
     fn new_inner(
         tag: &str,
-        host_path: Option<String>,
+        host_path: Option<PathBuf>,
         read_only: bool,
     ) -> Result<Self, ConfigurationError> {
         let exit_code = Arc::new(AtomicI32::new(i32::MAX));
@@ -1666,7 +1666,8 @@ impl VsockDevice {
     }
 
     /// Add a Unix socket port mapping.
-    pub fn add_unix_port(&mut self, port: u32, path: &str, listen: bool) {
+    /// Replaces any existing mapping for `port`.
+    pub fn add_unix_port(&mut self, port: u32, path: &Path, listen: bool) {
         self.unix_ipc_port_map
             .insert(port, (PathBuf::from(path), listen));
     }
@@ -1748,7 +1749,7 @@ impl<'vmm> AttachDevice<'vmm> for VsockDevice {
 #[cfg(feature = "blk")]
 pub struct BlockDevice {
     id: String,
-    disk_image_path: String,
+    disk_image_path: PathBuf,
     format: DiskFormat,
     is_read_only: bool,
     direct_io: bool,
@@ -1766,12 +1767,12 @@ impl BlockDevice {
     /// [`SyncMode::Relaxed`], and serialized reads (`parallel_reads = false`).
     pub fn new(
         id: &str,
-        disk_image_path: &str,
+        disk_image_path: &Path,
         format: DiskFormat,
     ) -> Result<Self, ConfigurationError> {
         Ok(Self {
             id: id.to_string(),
-            disk_image_path: disk_image_path.to_string(),
+            disk_image_path: disk_image_path.to_path_buf(),
             format,
             is_read_only: false,
             direct_io: false,
@@ -1890,7 +1891,7 @@ impl NetDevice {
     /// Fails with `ConfigurationError::InvalidArg` if `flags` combines `VNET_HDR` and `VFKIT`.
     pub fn new_unixgram_path(
         id: &str,
-        path: &str,
+        path: &Path,
         mac: [u8; 6],
         features: u32,
         flags: NetFlags,
@@ -1944,7 +1945,7 @@ impl NetDevice {
     /// Fails with `ConfigurationError::InvalidArg` if `flags` contains `VNET_HDR`.
     pub fn new_unixstream_path(
         id: &str,
-        path: &str,
+        path: &Path,
         mac: [u8; 6],
         features: u32,
         flags: NetFlags,
@@ -2023,7 +2024,7 @@ impl NetDevice {
     /// Create a net device backed by a Unix stream socket path.
     pub fn new_unixstream_path(
         id: &str,
-        path: &str,
+        path: &Path,
         mac: [u8; 6],
         features: u32,
         flags: NetFlags,
@@ -2365,17 +2366,16 @@ impl GpuDevice {
         self.shm_size = bytes as usize;
     }
 
-    // TODO: Replace &str with &Path in both path setters in a follow-up ffier upgrade PR.
     /// Set or clear one host socket path. Setting a path requires `CROSS_DOMAIN`.
-    /// Pass `None` (`KRUN_STR(NULL)` in C) to clear the path.
+    /// Pass `None` (`KRUN_PATH(NULL)` in C) to clear the path.
     #[cfg(target_os = "linux")]
     pub fn set_cross_domain_channel_path(
         &mut self,
         channel: CrossDomainChannel,
-        path: Option<&str>,
+        path: Option<&Path>,
     ) -> Result<(), ConfigurationError> {
         self.backend_config
-            .set_cross_domain_channel_path(channel, path.map(PathBuf::from))
+            .set_cross_domain_channel_path(channel, path.map(Path::to_path_buf))
             .map_err(|_| {
                 ConfigurationError::invalid_arg("path", "cross-domain channels need CROSS_DOMAIN")
             })
@@ -2404,9 +2404,9 @@ impl GpuDevice {
     /// Set or clear the DRM render node for virglrenderer EGL.
     /// Setting a path requires a capset mask without `CROSS_DOMAIN`.
     #[cfg(target_os = "linux")]
-    pub fn set_drm_render_node(&mut self, path: Option<&str>) -> Result<(), ConfigurationError> {
+    pub fn set_drm_render_node(&mut self, path: Option<&Path>) -> Result<(), ConfigurationError> {
         self.backend_config
-            .set_drm_render_node(path.map(PathBuf::from))
+            .set_drm_render_node(path.map(Path::to_path_buf))
             .map_err(|_| {
                 ConfigurationError::invalid_arg(
                     "path",
@@ -2468,7 +2468,7 @@ impl<'vmm> AttachDevice<'vmm> for GpuDevice {
 #[cfg(all(feature = "vhost-user", target_os = "linux"))]
 pub struct VhostUserDevice {
     device_type: u32,
-    socket_path: String,
+    socket_path: PathBuf,
     name: String,
     num_queues: u16,
     queue_sizes: Vec<u16>,
@@ -2496,7 +2496,7 @@ impl VhostUserDevice {
     /// - `queue_sizes`: size for each queue (empty slice = use default of 256).
     pub fn new(
         device_type: u32,
-        socket_path: &str,
+        socket_path: &Path,
         name: &str,
         num_queues: u16,
         queue_sizes: &[u16],
@@ -2508,7 +2508,7 @@ impl VhostUserDevice {
         };
         Ok(Self {
             device_type,
-            socket_path: socket_path.to_string(),
+            socket_path: socket_path.to_path_buf(),
             name,
             num_queues,
             queue_sizes: queue_sizes.to_vec(),
@@ -2827,6 +2827,7 @@ mod net_flags_tests {
     use crate::api::error::ConfigurationError;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::{UnixDatagram, UnixStream};
+    use std::path::Path;
 
     const MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
 
@@ -2859,8 +2860,13 @@ mod net_flags_tests {
         let res =
             NetDevice::new_unixstream_fd("net0", OwnedFd::from(fd), MAC, 0, NetFlags::VNET_HDR);
         assert!(matches!(res, Err(ConfigurationError::InvalidArg(_))));
-        let res =
-            NetDevice::new_unixstream_path("net0", "/nonexistent", MAC, 0, NetFlags::VNET_HDR);
+        let res = NetDevice::new_unixstream_path(
+            "net0",
+            Path::new("/nonexistent"),
+            MAC,
+            0,
+            NetFlags::VNET_HDR,
+        );
         assert!(matches!(res, Err(ConfigurationError::InvalidArg(_))));
     }
 
@@ -2868,7 +2874,7 @@ mod net_flags_tests {
     fn unixgram_path_rejects_vnet_hdr_with_vfkit() {
         let res = NetDevice::new_unixgram_path(
             "net0",
-            "/nonexistent",
+            Path::new("/nonexistent"),
             MAC,
             0,
             NetFlags::VNET_HDR | NetFlags::VFKIT,

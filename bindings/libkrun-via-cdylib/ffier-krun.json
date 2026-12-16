@@ -335,6 +335,14 @@
       },
       "bless": "owned_fd"
     },
+    "Path": {
+      "kind": {
+        "bytes": {
+          "c_name": "KrunPath"
+        }
+      },
+      "bless": "path"
+    },
     "Payload": {
       "kind": {
         "handle": {
@@ -667,7 +675,7 @@
             {
               "name": "host_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             }
           ],
@@ -700,7 +708,7 @@
             {
               "name": "host_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             }
           ],
@@ -1430,13 +1438,13 @@
             {
               "name": "tee_config_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
               "name": "firmware_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared",
               "optional": true
             }
@@ -1458,7 +1466,7 @@
             {
               "name": "kernel_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
@@ -1469,7 +1477,7 @@
             {
               "name": "initrd_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared",
               "optional": true
             },
@@ -1497,7 +1505,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
@@ -1591,7 +1599,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             }
           ],
@@ -1699,7 +1707,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             }
           ],
@@ -2476,7 +2484,8 @@
         {
           "name": "add_unix_port",
           "doc": [
-            " Add a Unix socket port mapping."
+            " Add a Unix socket port mapping.",
+            " Replaces any existing mapping for `port`."
           ],
           "receiver": "mut",
           "params": [
@@ -2488,7 +2497,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
@@ -2580,7 +2589,7 @@
             {
               "name": "disk_image_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
@@ -2730,7 +2739,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
@@ -2837,7 +2846,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
@@ -3143,7 +3152,7 @@
             {
               "name": "socket_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {
@@ -3473,7 +3482,7 @@
           "name": "set_cross_domain_channel_path",
           "doc": [
             " Set or clear one host socket path. Setting a path requires `CROSS_DOMAIN`.",
-            " Pass `None` (`KRUN_STR(NULL)` in C) to clear the path."
+            " Pass `None` (`KRUN_PATH(NULL)` in C) to clear the path."
           ],
           "receiver": "mut",
           "params": [
@@ -3485,7 +3494,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared",
               "optional": true
             }
@@ -3539,7 +3548,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared",
               "optional": true
             }
@@ -4277,6 +4286,46 @@
     }
   ],
   "free_functions": [
+    {
+      "name": "path_from_wide",
+      "ffi_name": "krun_path_from_wide",
+      "doc": [
+        " Build an owned path from UTF-16 code units: a Windows `wchar_t` string.",
+        "",
+        " A `&Path` parameter takes the path's encoded `OsStr` bytes, which a C caller",
+        " on Windows cannot produce from a wide string itself. A library registers",
+        " this function (`fn ffier::builtins::path_from_wide`) so its C callers can",
+        " convert one; the returned path is passed to the library's functions taking",
+        " `&Path` and freed with `{prefix}_path_free`."
+      ],
+      "params": [
+        {
+          "name": "units",
+          "param_kind": "slice",
+          "element": {
+            "type": "u16"
+          },
+          "c_params": [
+            {
+              "name": "units",
+              "c_type": "const uint16_t*"
+            },
+            {
+              "name": "units_len",
+              "c_type": "size_t"
+            }
+          ]
+        }
+      ],
+      "ret": {
+        "return_kind": "value",
+        "type": "Path",
+        "owned": true
+      },
+      "cfg": {
+        "kind": "windows"
+      }
+    },
     {
       "name": "init_log",
       "ffi_name": "krun_init_log",

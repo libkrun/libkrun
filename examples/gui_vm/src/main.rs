@@ -87,7 +87,7 @@ fn parse_display(display_string: &str) -> Result<DisplayArg, String> {
 #[derive(Parser, Debug)]
 struct Args {
     #[arg(long)]
-    root_dir: CString,
+    root_dir: PathBuf,
 
     executable: Option<CString>,
     argv: Vec<CString>,
@@ -136,10 +136,6 @@ fn krun_thread(
     krun::init_log(target, level, style, krun::LogOptions::empty())
         .map_err(|e| anyhow::anyhow!("init_log: {e}"))?;
 
-    let root_dir = args
-        .root_dir
-        .to_str()
-        .context("root_dir must be valid UTF-8")?;
     // The overlay borrows this config, so it must outlive the FsDevice.
     let exec = args.executable.as_ref().unwrap().to_str().unwrap();
     let argv_strs: Vec<&str> = args.argv.iter().map(|a| a.to_str().unwrap()).collect();
@@ -149,7 +145,7 @@ fn krun_thread(
     init_builder.args(&full_argv);
     let init_config = init_builder.build();
 
-    let mut rootfs = krun::FsDevice::new("/dev/root", root_dir)
+    let mut rootfs = krun::FsDevice::new("/dev/root", &args.root_dir)
         .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
 
     let mut payload =
@@ -216,9 +212,7 @@ fn krun_thread(
         let queue_sizes = [1024u16; 2];
         let mut vhost_gpu = krun::VhostUserDevice::new(
             VIRTIO_ID_GPU,
-            socket_path
-                .to_str()
-                .context("socket path must be valid UTF-8")?,
+            socket_path,
             "vhost-user-gpu",
             2,
             &queue_sizes,

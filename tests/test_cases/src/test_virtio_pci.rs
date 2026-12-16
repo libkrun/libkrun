@@ -16,7 +16,7 @@ mod host {
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
             let root_dir = setup_rootfs(&test_setup)?;
             let init_config = build_init_config(&test_setup.test_case, &[]);
-            let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
+            let mut rootfs = krun::FsDevice::new("/dev/root", &root_dir)
                 .map_err(|err| anyhow::anyhow!("FsDevice::new: {err}"))?;
             let mut payload = krun::Payload::load_krunfw()
                 .map_err(|err| anyhow::anyhow!("load_krunfw: {err}"))?;
