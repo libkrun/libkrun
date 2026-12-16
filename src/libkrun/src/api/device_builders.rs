@@ -572,6 +572,7 @@ impl sealed::Sealed for PciDeviceManager<'_> {
 #[derive(Default)]
 pub struct FsOverlay<'vmm> {
     entries: Vec<VirtualDirEntry<'vmm>>,
+    exit_code_ioctl: bool,
 }
 
 #[cfg_attr(
@@ -623,6 +624,16 @@ impl<'vmm> FsOverlay<'vmm> {
             content: VirtualEntryContent::File { data },
         };
         self.add_at_path(path, entry)
+    }
+
+    /// Enable or disable the virtiofs exit-code ioctl (`0x7602`) on this overlay.
+    ///
+    /// Disabled by default. When enabled, the ioctl reports the VM's exit status
+    /// from the mount's root directory (`/`). It accepts guest UID 0, or guest
+    /// PID 1 when FUSE omits the UID because idmapped mounts are enabled.
+    /// `krun-init`'s `Config::apply` enables this automatically.
+    pub fn set_exit_code_ioctl(&mut self, enabled: bool) {
+        self.exit_code_ioctl = enabled;
     }
 }
 
@@ -886,10 +897,11 @@ impl<'vmm> AttachDevice<'vmm> for FsDevice<'vmm> {
                     "LinuxSimplifiedFixedOwner permission semantics need an owner from set_fixed_owner",
                 ));
             }
-            // Wire exit code from VMM into the fs device
-            fs.set_exit_code(ctx.exit_code().clone());
-            // Resolve overlay entries
+            // Resolve overlay entries and opt-in exit-code ioctl
             if let Some(overlay) = self.overlay {
+                if overlay.exit_code_ioctl {
+                    fs.set_exit_code(ctx.exit_code().clone());
+                }
                 // FIXME: The VMM terminates the process on VM exit, so the
                 // borrowed overlay data remains valid for the worker lifetime.
                 let entries: Vec<VirtualDirEntry<'static>> =

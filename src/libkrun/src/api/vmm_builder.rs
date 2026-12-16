@@ -482,6 +482,13 @@ impl<'vmm> Vmm<'vmm> {
     /// exits the host process with status 1.
     ///
     /// Guest termination exits the host process with the guest's exit status.
+    /// The first applicable source determines that status.
+    /// - The virtiofs exit-code ioctl (`0x7602` on `/`), when enabled on an
+    ///   overlay via `FsOverlay::set_exit_code_ioctl(true)`
+    ///   (enabled automatically by `krun-init`'s `Config::apply`).
+    /// - [`VmmBuilder::reset_exit_code`], when the guest resets instead of
+    ///   powering off.
+    /// - The vCPU exit code (`0` for a normal shutdown, non-zero on error).
     pub fn run_and_exit(self) -> Result<Never, StartError> {
         match self.inner {
             VmmInner::Vmm {
