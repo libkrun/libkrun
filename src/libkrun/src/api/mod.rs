@@ -1,5 +1,6 @@
 pub(crate) mod device_builders;
 pub(crate) mod error;
+#[cfg(feature = "ffi")]
 pub(crate) mod logging;
 pub(crate) mod payload;
 pub(crate) mod vmm_builder;
@@ -60,6 +61,7 @@ pub use devices::virtio::balloon::FreePageReportingMode;
 #[cfg(feature = "blk")]
 pub use devices::virtio::block::{DiskFormat, SyncMode};
 pub use error::VmmError;
+#[cfg(feature = "ffi")]
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
 pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
