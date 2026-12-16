@@ -223,9 +223,9 @@ typedef KrunBytes (*krun_init_config_config_bytes_fn)(KrunInitConfig handle);
  * Apply this init configuration to a VM's filesystem overlay and payload.
  *
  * Adds the init binary and associated configuration file(s) as overlay
- * files, and appends the init kernel command line argument to the payload.
- * On Unix, a configured control socket needs a vsock device; use
- * `apply_with_vsock` in that case.
+ * files, enables the exit-code ioctl on the overlay, and appends the init
+ * kernel command line argument to the payload. On Unix, a configured
+ * control socket needs a vsock device; use `apply_with_vsock` in that case.
  *
  * The caller must keep this `Config` (or `KrunInitConfig`) alive for the
  * entire lifetime of the VM; `apply` borrows data pointers that remain

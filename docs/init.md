@@ -33,7 +33,7 @@ While the virtio-fs root is available, init reports exit code 127 if the command
 `init-blob` is the host-side manager and configuration builder:
 
 - **Host Payload Ownership**: The host `init-blob` crate owns the embedded guest binary data and the serialized configuration buffer (`Config`).
-- **Filesystem Overlay Injection (`Config::apply`)**: When `config.apply(&mut overlay, &mut payload)` is invoked, it writes the embedded init binary (at `/init.krun`) and the configuration file (`/.krun_config`) as in-memory files into `FsOverlay` (the virtio-fs overlay), and appends `init=/init.krun` to the kernel command line in `Payload`.
+- **Filesystem Overlay Injection (`Config::apply`)**: When `config.apply(&mut overlay, &mut payload)` is invoked, it writes the embedded init binary (at `/init.krun`) and the configuration file (`/.krun_config`) as in-memory files into `FsOverlay` (the virtio-fs overlay), enables the overlay's exit-code ioctl (`set_exit_code_ioctl(true)`), and appends `init=/init.krun` to the kernel command line in `Payload`.
 - **Lifetime Requirement**: Because `apply` passes borrowed memory pointers into `FsOverlay` that are read when the guest boots and executes `/init.krun`, the Rust `Config` (or C `KrunInitConfig` handle) **must remain allocated for the entire lifetime of the VM**.
 - **OCI Spec Ingestion**: Provides `Builder::from_oci_json()` to convert standard container `config.json` specifications into guest initialization structures.
 - **FFI Bridge**: Exports the `libkrun_init` C ABI using ffier (`ffier::library_definition!("krun_init", ...)`).

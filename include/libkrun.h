@@ -583,6 +583,17 @@ typedef KrunResult (*krun_fs_overlay_add_dir_fn)(KrunFsOverlay handle, KrunBytes
 KrunResult krun_fs_overlay_add_file(KrunFsOverlay handle, KrunBytes path, KrunBytes data, uint32_t mode, bool one_shot, KrunError* err_out);
 typedef KrunResult (*krun_fs_overlay_add_file_fn)(KrunFsOverlay handle, KrunBytes path, KrunBytes data, uint32_t mode, bool one_shot, KrunError* err_out);
 
+/**
+ * Enable or disable the virtiofs exit-code ioctl (`0x7602`) on this overlay.
+ *
+ * Disabled by default. When enabled, the ioctl reports the VM's exit status
+ * from the mount's root directory (`/`). It accepts guest UID 0, or guest
+ * PID 1 when FUSE omits the UID because idmapped mounts are enabled.
+ * `krun-init`'s `Config::apply` enables this automatically.
+ */
+void krun_fs_overlay_set_exit_code_ioctl(KrunFsOverlay handle, bool enabled);
+typedef void (*krun_fs_overlay_set_exit_code_ioctl_fn)(KrunFsOverlay handle, bool enabled);
+
 void krun_fs_overlay_destroy(KrunFsOverlay handle);
 typedef void (*krun_fs_overlay_destroy_fn)(KrunFsOverlay handle);
 #endif
@@ -805,6 +816,13 @@ typedef KrunVmmHandle (*krun_vmm_handle_fn)(KrunVmm handle, KrunError* err_out);
  * exits the host process with status 1.
  *
  * Guest termination exits the host process with the guest's exit status.
+ * The first applicable source determines that status.
+ * - The virtiofs exit-code ioctl (`0x7602` on `/`), when enabled on an
+ *   overlay via `FsOverlay::set_exit_code_ioctl(true)`
+ *   (enabled automatically by `krun-init`'s `Config::apply`).
+ * - [`VmmBuilder::reset_exit_code`], when the guest resets instead of
+ *   powering off.
+ * - The vCPU exit code (`0` for a normal shutdown, non-zero on error).
  * Never returns unless an error has occurred.
  */
 KrunResult krun_vmm_run_and_exit(KrunVmm handle /* consumed, also on failure */, KrunError* err_out);

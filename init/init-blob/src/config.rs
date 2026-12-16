@@ -175,9 +175,9 @@ impl Config {
     /// Apply this init configuration to a VM's filesystem overlay and payload.
     ///
     /// Adds the init binary and associated configuration file(s) as overlay
-    /// files, and appends the init kernel command line argument to the payload.
-    /// On Unix, a configured control socket needs a vsock device; use
-    /// `apply_with_vsock` in that case.
+    /// files, enables the exit-code ioctl on the overlay, and appends the init
+    /// kernel command line argument to the payload. On Unix, a configured
+    /// control socket needs a vsock device; use `apply_with_vsock` in that case.
     ///
     /// The caller must keep this `Config` (or `KrunInitConfig`) alive for the
     /// entire lifetime of the VM; `apply` borrows data pointers that remain
@@ -231,6 +231,7 @@ impl Config {
     ) -> Result<(), ApplyError> {
         libkrun_via_cdylib::ffier::require(&[
             libkrun_via_cdylib::ffier::Symbol::KrunFsOverlayAddFile,
+            libkrun_via_cdylib::ffier::Symbol::KrunFsOverlaySetExitCodeIoctl,
             libkrun_via_cdylib::ffier::Symbol::KrunPayloadAppendCmdline,
         ])
         .map_err(|e| ApplyError::SymbolNotFound(e.to_string().into()))?;
@@ -240,6 +241,7 @@ impl Config {
                 .add_file(file.path, &file.data, file.mode, file.one_shot)
                 .map_err(ApplyError::OverlayError)?;
         }
+        overlay.set_exit_code_ioctl(true);
         payload.append_cmdline(KERNEL_INIT_ARG);
         Ok(())
     }
@@ -303,6 +305,7 @@ impl Config {
                 .add_file(file.path, &file.data, file.mode, file.one_shot)
                 .map_err(ApplyError::OverlayError)?;
         }
+        overlay.set_exit_code_ioctl(true);
         payload.append_cmdline(KERNEL_INIT_ARG);
         Ok(())
     }
