@@ -212,7 +212,7 @@ int main(int argc, char *const argv[])
     // Build the NitroConfig with rootfs, exec path, args, env, console_output, and debug.
     KrunNitroConfig nc = krun_nitro_config_new();
     krun_nitro_config_rootfs(nc, KRUN_PATH(cmdline.new_root));
-    krun_nitro_config_exec_path(nc, KRUN_STR(default_argv[0]));
+    krun_nitro_config_exec_path(nc, KRUN_PATH(default_argv[0]));
     krun_nitro_config_args(nc, KRUN_STR("cat /etc/os-release"));
     krun_nitro_config_env(nc, KRUN_STR(DEFAULT_PATH_ENV));
     krun_nitro_config_console_output(nc, KRUN_PATH("/dev/stdout"));

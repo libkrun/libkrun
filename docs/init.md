@@ -95,3 +95,5 @@ Provides a Rust client for `libkrun_init.so`, generated at build time from `bind
 ### 5. `init/aws-nitro` (AWS Nitro Enclaves Init)
 
 > **Important**: `init/aws-nitro` is an entirely separate, standalone init implementation. It is **unrelated** to the `init-binary` / `init-blob` architecture described above.
+
+`NitroConfig` accepts host paths as `&Path` and guest paths as `&[u8]`. The current Nitro backend requires UTF-8 for `rootfs` and `exec_path`. Guest init launches the first argument in `args` and measures `exec_path` separately. The backend ignores `workdir` and `rlimits`.
