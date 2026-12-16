@@ -1753,6 +1753,7 @@ pub struct BlockDevice {
     is_read_only: bool,
     direct_io: bool,
     sync_mode: SyncMode,
+    num_queues: usize,
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "feature = \"blk\""))]
@@ -1774,6 +1775,7 @@ impl BlockDevice {
             is_read_only: false,
             direct_io: false,
             sync_mode: SyncMode::default(),
+            num_queues: 1,
         })
     }
 
@@ -1795,13 +1797,27 @@ impl BlockDevice {
         self.sync_mode = sync_mode;
     }
 
-    /// No-op: the read pool was removed, and reads now run on the device's
-    /// per-queue worker threads.
-    pub fn set_parallel_reads(&mut self, _enabled: bool) {}
+    /// Set the number of virtio request queues (VIRTIO_BLK_F_MQ).
+    ///
+    /// Values are clamped to 1..=63. Queues only take effect for guests whose
+    /// drivers negotiate multiqueue; other guests use the first queue.
+    pub fn set_num_queues(&mut self, num_queues: usize) {
+        self.num_queues = num_queues;
+    }
 
     /// No-op: the read pool was removed, and reads now run on the device's
-    /// per-queue worker threads.
-    pub fn set_read_pool_size(&mut self, _size: u32) {}
+    /// per-queue worker threads. Use [`set_num_queues`](Self::set_num_queues)
+    /// to configure parallelism.
+    pub fn set_parallel_reads(&mut self, enabled: bool) {
+        let _ = enabled;
+    }
+
+    /// No-op: the read pool was removed, and reads now run on the device's
+    /// per-queue worker threads. Use [`set_num_queues`](Self::set_num_queues)
+    /// to configure parallelism.
+    pub fn set_read_pool_size(&mut self, size: u32) {
+        let _ = size;
+    }
 }
 
 #[cfg(feature = "blk")]
@@ -1826,7 +1842,7 @@ impl<'vmm> AttachDevice<'vmm> for BlockDevice {
             self.is_read_only,
             self.direct_io,
             self.sync_mode,
-            1,
+            self.num_queues,
         )
         .map_err(os_error("create the block device"))?;
 
