@@ -646,6 +646,7 @@ typedef void (*krun_nitro_config_rlimits_fn)(KrunNitroConfig handle, KrunStr rli
 void krun_nitro_config_console_output(KrunNitroConfig handle, KrunPath path);
 typedef void (*krun_nitro_config_console_output_fn)(KrunNitroConfig handle, KrunPath path);
 
+#if (defined(__unix__) || defined(__APPLE__))
 /**
  * Set or clear the network proxy socket descriptor.
  *
@@ -654,6 +655,7 @@ typedef void (*krun_nitro_config_console_output_fn)(KrunNitroConfig handle, Krun
  */
 void krun_nitro_config_net_fd(KrunNitroConfig handle, int fd /* ownership moves to the callee, also on failure */);
 typedef void (*krun_nitro_config_net_fd_fn)(KrunNitroConfig handle, int fd /* ownership moves to the callee, also on failure */);
+#endif
 
 void krun_nitro_config_debug(KrunNitroConfig handle, bool enable);
 typedef void (*krun_nitro_config_debug_fn)(KrunNitroConfig handle, bool enable);
@@ -1015,6 +1017,7 @@ typedef void (*krun_block_device_destroy_fn)(KrunBlockDevice handle);
  * NetDevice
  * ======================================================================== */
 
+#if (defined(__unix__) || defined(__APPLE__))
 /**
  * Create a net device backed by a Unix datagram socket path.
  *
@@ -1023,7 +1026,6 @@ typedef void (*krun_block_device_destroy_fn)(KrunBlockDevice handle);
 KrunNetDevice krun_net_device_new_unixgram_path(KrunStr id, KrunPath path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 typedef KrunNetDevice (*krun_net_device_new_unixgram_path_fn)(KrunStr id, KrunPath path, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 
-#if (defined(__unix__) || defined(__APPLE__))
 /**
  * Create a net device backed by a Unix datagram socket fd.
  *
@@ -1056,10 +1058,19 @@ typedef KrunNetDevice (*krun_net_device_new_unixstream_path_fn)(KrunStr id, Krun
  */
 KrunNetDevice krun_net_device_new_unixstream_fd(KrunStr id, int fd /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 typedef KrunNetDevice (*krun_net_device_new_unixstream_fd_fn)(KrunStr id, int fd /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
-#endif
 
 KrunNetDevice krun_net_device_new_tap(KrunStr id, KrunStr tap_name, const uint8_t mac[6], uint32_t features, KrunError* err_out);
 typedef KrunNetDevice (*krun_net_device_new_tap_fn)(KrunStr id, KrunStr tap_name, const uint8_t mac[6], uint32_t features, KrunError* err_out);
+#endif
+
+#if defined(_WIN32)
+/**
+ * Create a net device from a connected Winsock socket. Ownership transfers
+ * to the device even if configuration fails.
+ */
+KrunNetDevice krun_net_device_new_unixstream_handle(KrunStr id, HANDLE handle /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+typedef KrunNetDevice (*krun_net_device_new_unixstream_handle_fn)(KrunStr id, HANDLE handle /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+#endif
 
 void krun_net_device_destroy(KrunNetDevice handle);
 typedef void (*krun_net_device_destroy_fn)(KrunNetDevice handle);

@@ -1884,11 +1884,11 @@ pub struct NetDevice {
 
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "feature = \"net\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "net"))]
-#[cfg(not(target_os = "windows"))]
 impl NetDevice {
     /// Create a net device backed by a Unix datagram socket path.
     ///
     /// Fails with `ConfigurationError::InvalidArg` if `flags` combines `VNET_HDR` and `VFKIT`.
+    #[cfg(unix)]
     pub fn new_unixgram_path(
         id: &str,
         path: &Path,
@@ -1951,12 +1951,7 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
-        if flags.contains(NetFlags::VNET_HDR) {
-            return Err(ConfigurationError::invalid_arg(
-                "flags",
-                "a Unix stream backend does not support the VNET_HDR flag",
-            ));
-        }
+        Self::check_stream_flags(flags)?;
         Self::new_inner(
             id,
             VirtioNetBackend::UnixstreamPath(PathBuf::from(path)),
@@ -1979,18 +1974,14 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
-        if flags.contains(NetFlags::VNET_HDR) {
-            return Err(ConfigurationError::invalid_arg(
-                "flags",
-                "a Unix stream backend does not support the VNET_HDR flag",
-            ));
-        }
+        Self::check_stream_flags(flags)?;
         Self::new_inner(id, VirtioNetBackend::UnixstreamFd(fd), mac, features)
     }
 
     // FIXME: use #[cfg(target_os = "linux")] on the method once the TAP test
     // backend is Linux-gated too; it still calls this on macOS and relies on
     // the runtime stub below.
+    #[cfg(unix)]
     pub fn new_tap(
         id: &str,
         tap_name: &str,
@@ -2015,30 +2006,10 @@ impl NetDevice {
             ))
         }
     }
-}
 
-#[cfg(target_os = "windows")]
-#[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"net\""))]
-#[cfg_attr(not(feature = "ffi"), cfg(feature = "net"))]
-impl NetDevice {
-    /// Create a net device backed by a Unix stream socket path.
-    pub fn new_unixstream_path(
-        id: &str,
-        path: &Path,
-        mac: [u8; 6],
-        features: u32,
-        flags: NetFlags,
-    ) -> Result<Self, ConfigurationError> {
-        use devices::virtio::net::device::VirtioNetBackend;
-        let _ = flags;
-        Self::new_inner(
-            id,
-            VirtioNetBackend::UnixstreamPath(PathBuf::from(path)),
-            mac,
-            features,
-        )
-    }
-
+    /// Create a net device from a connected Winsock socket. Ownership transfers
+    /// to the device even if configuration fails.
+    #[cfg(windows)]
     pub fn new_unixstream_handle(
         id: &str,
         handle: OwnedHandle,
@@ -2048,15 +2019,25 @@ impl NetDevice {
     ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
         use std::os::windows::io::{FromRawSocket, IntoRawHandle, OwnedSocket, RawSocket};
-        let _ = flags;
         // The FFI transfers the socket as an owned handle, but Winsock requires closesocket.
         let socket = unsafe { OwnedSocket::from_raw_socket(handle.into_raw_handle() as RawSocket) };
+        Self::check_stream_flags(flags)?;
         Self::new_inner(id, VirtioNetBackend::UnixstreamFd(socket), mac, features)
     }
 }
 
 #[cfg(feature = "net")]
 impl NetDevice {
+    fn check_stream_flags(flags: NetFlags) -> Result<(), ConfigurationError> {
+        if flags.contains(NetFlags::VNET_HDR) {
+            return Err(ConfigurationError::invalid_arg(
+                "flags",
+                "a Unix stream backend does not support the VNET_HDR flag",
+            ));
+        }
+        Ok(())
+    }
+
     fn new_inner(
         id: &str,
         backend: devices::virtio::net::device::VirtioNetBackend,
