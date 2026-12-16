@@ -1,8 +1,8 @@
-pub mod device_builders;
-pub mod error;
-pub mod logging;
-pub mod payload;
-pub mod vmm_builder;
+pub(crate) mod device_builders;
+pub(crate) mod error;
+pub(crate) mod logging;
+pub(crate) mod payload;
+pub(crate) mod vmm_builder;
 
 #[cfg(feature = "ffi")]
 pub(crate) use ffier::export_bitflags;
@@ -18,8 +18,6 @@ macro_rules! export_bitflags {
 #[cfg(not(feature = "ffi"))]
 pub(crate) use export_bitflags;
 
-#[cfg(feature = "aws-nitro")]
-pub use crate::NitroConfig;
 #[cfg(not(feature = "tee"))]
 pub use device_builders::BalloonDevice;
 #[cfg(feature = "blk")]
@@ -49,10 +47,7 @@ pub use device_builders::RngDevice;
 pub use device_builders::RtcDevice;
 #[cfg(all(feature = "vhost-user", target_os = "linux"))]
 pub use device_builders::VhostUserDevice;
-pub use device_builders::{
-    AttachContext, AttachDevice, DeviceManager, DeviceRequirements, MmioDeviceManager,
-    ResolvedShmRegion, TsiFlags, VsockDevice,
-};
+pub use device_builders::{AttachDevice, DeviceManager, MmioDeviceManager, TsiFlags, VsockDevice};
 pub use device_builders::{ConsoleBuilder, ConsoleDevice, TermSize};
 #[cfg(any(feature = "gpu", feature = "vhost-user"))]
 pub use device_builders::{DisplayBackend, DisplayInfoBuilder};
@@ -68,10 +63,6 @@ pub use error::VmmError;
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
 pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
-
-#[cfg(feature = "net")]
-pub use devices::virtio::net::device::VirtioNetBackend;
-pub use devices::virtio::port_io;
 
 #[cfg(feature = "ffi")]
 ffier::library_definition!("krun", library_tag = 1,

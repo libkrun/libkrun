@@ -3,7 +3,7 @@
 #[macro_use]
 extern crate log;
 
-pub mod api;
+mod api;
 pub use api::*;
 
 pub(crate) mod vmm;
