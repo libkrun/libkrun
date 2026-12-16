@@ -77,7 +77,7 @@ mod host {
             let mut overlay = krun::FsOverlay::new();
             for dir in ["dev", "proc", "sys", "newroot"] {
                 overlay
-                    .add_dir(dir, 0o040_755)
+                    .add_dir(dir.as_bytes(), 0o040_755)
                     .map_err(|e| anyhow::anyhow!("overlay.add_dir: {e}"))?;
             }
             init_config

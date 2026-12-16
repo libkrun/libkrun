@@ -123,14 +123,14 @@ pub enum ApplyError {
 }
 
 /// Guest-side path of the init binary (e.g. for `init=` kernel arg).
-pub const INIT_PATH: &str = "/init.krun";
+pub const INIT_PATH: &[u8] = b"/init.krun";
 
 /// Kernel cmdline argument to boot with the embedded init.
 pub const KERNEL_INIT_ARG: &str = "init=/init.krun";
 
 /// A file that the init process expects to find on the guest root filesystem.
 pub(crate) struct GuestFile {
-    pub path: &'static str,
+    pub path: &'static [u8],
     pub data: Cow<'static, [u8]>,
     pub mode: u32,
     pub one_shot: bool,
@@ -507,7 +507,7 @@ impl Builder {
                 one_shot: true,
             },
             config: GuestFile {
-                path: "/.krun_config",
+                path: b"/.krun_config",
                 data: Cow::Owned(config),
                 mode: 0o644,
                 one_shot: true,
@@ -620,7 +620,7 @@ mod tests {
         let cfg = builder.build();
         assert_eq!(cfg.init.path, INIT_PATH);
         assert!(!cfg.init.data.is_empty());
-        assert_eq!(cfg.config.path, "/.krun_config");
+        assert_eq!(cfg.config.path, b"/.krun_config");
     }
 
     #[test]

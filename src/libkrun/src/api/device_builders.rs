@@ -548,7 +548,7 @@ impl sealed::Sealed for PciDeviceManager<'_> {
 ///     data: &'vmm [u8],
 /// ) -> Result<(), ConfigurationError> {
 ///     let mut overlay = FsOverlay::new();
-///     overlay.add_file("data", data, 0o644, false)?;
+///     overlay.add_file(b"data", data, 0o644, false)?;
 ///     let mut fs = FsDevice::new_null("share")?;
 ///     fs.set_overlay(overlay);
 ///     devices.add(fs);
@@ -563,7 +563,7 @@ impl sealed::Sealed for PciDeviceManager<'_> {
 /// fn add_file<'vmm>(devices: &mut MmioDeviceManager<'vmm>) -> Result<(), ConfigurationError> {
 ///     let data = vec![1; 100];
 ///     let mut overlay = FsOverlay::new();
-///     overlay.add_file("data", &data, 0o644, false)?;
+///     overlay.add_file(b"data", &data, 0o644, false)?;
 ///     let mut fs = FsDevice::new_null("share")?;
 ///     fs.set_overlay(overlay);
 ///     devices.add(fs);
@@ -597,7 +597,7 @@ impl<'vmm> FsOverlay<'vmm> {
     ///
     /// `path` may contain `/` separators for nested entries (e.g. `"etc/nested"`).
     /// Intermediate directories must already exist in the overlay.
-    pub fn add_dir(&mut self, path: &str, mode: u32) -> Result<(), ConfigurationError> {
+    pub fn add_dir(&mut self, path: &[u8], mode: u32) -> Result<(), ConfigurationError> {
         let entry = VirtualEntry {
             mode,
             one_shot: false,
@@ -614,7 +614,7 @@ impl<'vmm> FsOverlay<'vmm> {
     /// Intermediate directories must already exist in the overlay.
     pub fn add_file(
         &mut self,
-        path: &str,
+        path: &[u8],
         data: &'vmm [u8],
         mode: u32,
         one_shot: bool,
@@ -637,11 +637,11 @@ impl<'vmm> FsOverlay<'vmm> {
 
     fn add_at_path(
         &mut self,
-        path: &str,
+        path: &[u8],
         entry: VirtualEntry<'vmm>,
     ) -> Result<(), ConfigurationError> {
-        let path = path.strip_prefix('/').unwrap_or(path);
-        let components: Vec<&str> = path.split('/').collect();
+        let path = path.strip_prefix(b"/").unwrap_or(path);
+        let components: Vec<_> = path.split(|&byte| byte == b'/').collect();
         let invalid = |why: &str| {
             ConfigurationError::invalid_arg("path", format!("overlay path {path:?} {why}"))
         };
@@ -2700,10 +2700,10 @@ impl<'vmm> AttachDevice<'vmm> for InputDevice<'vmm> {
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
 fn resolve_parent_dirs<'vmm, 'b>(
     entries: &'b mut Vec<VirtualDirEntry<'vmm>>,
-    parents: &[&str],
+    parents: &[&[u8]],
 ) -> Result<&'b mut Vec<VirtualDirEntry<'vmm>>, ConfigurationError> {
     let mut current = entries;
-    for component in parents {
+    for &component in parents {
         if component.is_empty() {
             return Err(ConfigurationError::invalid_arg(
                 "path",
@@ -2712,7 +2712,7 @@ fn resolve_parent_dirs<'vmm, 'b>(
         }
         let dir = current
             .iter_mut()
-            .find(|e| e.name.as_c_str().to_bytes() == component.as_bytes())
+            .find(|e| e.name.as_c_str().to_bytes() == component)
             .ok_or_else(|| {
                 ConfigurationError::invalid_arg(
                     "path",
@@ -2735,6 +2735,31 @@ fn resolve_parent_dirs<'vmm, 'b>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
+    #[test]
+    fn overlay_preserves_non_utf8_names_and_rejects_invalid_paths_atomically() {
+        let mut overlay = FsOverlay::new();
+        overlay.add_dir(b"/etc-\xff", 0o755).unwrap();
+        for path in [
+            b"etc-\xff/bad\0name".as_slice(),
+            b"etc-\xff//file",
+            b"etc-\xff/",
+        ] {
+            assert!(overlay.add_file(path, b"", 0o644, false).is_err());
+        }
+        overlay
+            .add_file(b"etc-\xff/\xfe", b"contents", 0o644, false)
+            .unwrap();
+        let entries = overlay.into_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name.as_bytes(), b"etc-\xff");
+        let VirtualEntryContent::Dir { children } = &entries[0].entry.content else {
+            panic!()
+        };
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name.as_bytes(), b"\xfe");
+    }
 
     #[test]
     fn test_vsock_accepts_inet_and_disabled_tsi() {

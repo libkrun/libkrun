@@ -39,7 +39,7 @@ mod host {
             // Mount point dirs needed by init.
             for dir in ["dev", "proc", "sys"] {
                 overlay
-                    .add_dir(dir, 0o040_755)
+                    .add_dir(dir.as_bytes(), 0o040_755)
                     .map_err(|e| anyhow::anyhow!("overlay.add_dir: {e}"))?;
             }
 
@@ -51,25 +51,25 @@ mod host {
 
             // Guest-agent (one-shot, executable).
             overlay
-                .add_file("guest-agent", guest_agent_bytes, 0o100_755, true)
+                .add_file(b"guest-agent", guest_agent_bytes, 0o100_755, true)
                 .map_err(|e| anyhow::anyhow!("overlay.add_file guest-agent: {e}"))?;
             // Persistent marker file.
             overlay
-                .add_file("marker.txt", marker, 0o100_644, false)
+                .add_file(b"marker.txt", marker, 0o100_644, false)
                 .map_err(|e| anyhow::anyhow!("overlay.add_file marker: {e}"))?;
             // Deterministic 8 KiB payload for range-read tests.
             overlay
-                .add_file("testdata.bin", test_payload, 0o100_444, false)
+                .add_file(b"testdata.bin", test_payload, 0o100_444, false)
                 .map_err(|e| anyhow::anyhow!("overlay.add_file testdata: {e}"))?;
             // Nested path test: etc/nested/deep.txt
             overlay
-                .add_dir("etc", 0o040_755)
+                .add_dir(b"etc", 0o040_755)
                 .map_err(|e| anyhow::anyhow!("overlay.add_dir etc: {e}"))?;
             overlay
-                .add_dir("etc/nested", 0o040_755)
+                .add_dir(b"etc/nested", 0o040_755)
                 .map_err(|e| anyhow::anyhow!("overlay.add_dir etc/nested: {e}"))?;
             overlay
-                .add_file("etc/nested/deep.txt", nested_content, 0o100_644, false)
+                .add_file(b"etc/nested/deep.txt", nested_content, 0o100_644, false)
                 .map_err(|e| anyhow::anyhow!("overlay.add_file deep.txt: {e}"))?;
 
             rootfs.set_overlay(overlay);
