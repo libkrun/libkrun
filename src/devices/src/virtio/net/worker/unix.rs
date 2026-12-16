@@ -1,5 +1,5 @@
 use std::cmp;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::result;
 use std::thread;
 
@@ -44,31 +44,23 @@ impl NetWorker {
         interrupt: InterruptTransport,
         mem: GuestMemoryMmap,
         _vnet_features: u64,
-        cfg_backend: VirtioNetBackend,
+        cfg_backend: &VirtioNetBackend,
     ) -> Result<Self, ConnectError> {
-        let backend = match cfg_backend {
-            VirtioNetBackend::UnixstreamFd(fd) => {
-                // SAFETY: we need to trust that the library user has configured
-                // the backend with a healthy file descriptor.
-                let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
-                Box::new(Unixstream::new(owned_fd)) as Box<dyn NetBackend + Send>
-            }
-            VirtioNetBackend::UnixstreamPath(path) => {
-                Box::new(Unixstream::open(path)?) as Box<dyn NetBackend + Send>
-            }
-            VirtioNetBackend::UnixgramFd(fd, vnet_hdr) => {
-                // SAFETY: we need to trust that the library user has configured
-                // the backend with a healthy file descriptor.
-                let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
-                Box::new(Unixgram::new(owned_fd).with_vnet_hdr(vnet_hdr))
-                    as Box<dyn NetBackend + Send>
-            }
+        let backend: Box<dyn NetBackend + Send> = match cfg_backend {
+            VirtioNetBackend::UnixstreamFd(fd) => Box::new(Unixstream::new(
+                fd.try_clone().map_err(ConnectError::DuplicateSocket)?,
+            )),
+            VirtioNetBackend::UnixstreamPath(path) => Box::new(Unixstream::open(path.clone())?),
+            VirtioNetBackend::UnixgramFd(fd, vnet_hdr) => Box::new(
+                Unixgram::new(fd.try_clone().map_err(ConnectError::DuplicateSocket)?)
+                    .with_vnet_hdr(*vnet_hdr),
+            ),
             VirtioNetBackend::UnixgramPath(path, vfkit_magic, vnet_hdr) => {
-                Box::new(Unixgram::open(path, vfkit_magic, vnet_hdr)?) as Box<dyn NetBackend + Send>
+                Box::new(Unixgram::open(path.clone(), *vfkit_magic, *vnet_hdr)?)
             }
             #[cfg(target_os = "linux")]
             VirtioNetBackend::Tap(tap_name) => {
-                Box::new(Tap::new(tap_name, _vnet_features)?) as Box<dyn NetBackend + Send>
+                Box::new(Tap::new(tap_name.clone(), _vnet_features)?)
             }
         };
 
