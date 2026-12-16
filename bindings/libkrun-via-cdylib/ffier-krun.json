@@ -1617,7 +1617,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             }
           ],
@@ -1671,7 +1671,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             }
           ],

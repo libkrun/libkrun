@@ -33,8 +33,8 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "aws-nitro")]
 #[derive(Default)]
 pub struct NitroConfig {
-    workdir: Option<String>,
-    exec_path: Option<String>,
+    workdir: Option<Vec<u8>>,
+    exec_path: Option<Vec<u8>>,
     env: Option<String>,
     args: Option<String>,
     rlimits: Option<String>,
@@ -58,8 +58,8 @@ impl NitroConfig {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn exec_path(&mut self, path: &str) -> &mut Self {
-        self.exec_path = Some(path.to_string());
+    pub fn exec_path(&mut self, path: &[u8]) -> &mut Self {
+        self.exec_path = Some(path.to_vec());
         self
     }
 
@@ -76,8 +76,8 @@ impl NitroConfig {
     }
 
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn workdir(&mut self, path: &str) -> &mut Self {
-        self.workdir = Some(path.to_string());
+    pub fn workdir(&mut self, path: &[u8]) -> &mut Self {
+        self.workdir = Some(path.to_vec());
         self
     }
 
@@ -126,6 +126,8 @@ impl NitroConfig {
         let exec_path = self
             .exec_path
             .ok_or_else(|| ConfigurationError::invalid_arg("exec_path", "not specified"))?;
+        let exec_path = String::from_utf8(exec_path)
+            .map_err(|_| ConfigurationError::invalid_arg("exec_path", "Nitro requires UTF-8"))?;
         let exec_env = self
             .env
             .ok_or_else(|| ConfigurationError::invalid_arg("env", "not specified"))?;
@@ -146,5 +148,28 @@ impl NitroConfig {
             output_path,
             debug: self.debug,
         })
+    }
+}
+
+#[cfg(all(test, feature = "aws-nitro"))]
+mod nitro_tests {
+    use super::*;
+
+    #[test]
+    fn nitro_config_preserves_path_bytes() {
+        let mut config = NitroConfig::new();
+        config
+            .rootfs(Path::new("root"))
+            .console_output(Path::new("out"))
+            .exec_path(b"/bin/\xff")
+            .workdir(b"/work/\xfe")
+            .args("custom-argv0")
+            .env("PATH=/bin");
+        assert_eq!(config.exec_path.as_deref().unwrap(), b"/bin/\xff");
+        assert_eq!(config.workdir.as_deref().unwrap(), b"/work/\xfe");
+        assert!(matches!(
+            config.into_enclave(2, 256),
+            Err(ConfigurationError::InvalidArg(_))
+        ));
     }
 }
