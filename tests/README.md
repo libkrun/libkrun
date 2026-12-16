@@ -286,7 +286,7 @@ FreeBSD guest tests run on Linux (amd64, arm64) and macOS (arm64) hosts. They re
 ### Running FreeBSD tests
 
 With the sysroot/init assets built, `run.sh` (or `make test`) will automatically:
-- Cache the x86_64 kernel at `target/freebsd-kernel/freebsd-kern.bin` or the aarch64 kernel at `target/freebsd-kernel/boot/kernel/kernel.bin`
+- Cache the x86_64 kernel at `target/freebsd-kernel/freebsd-kern-v0.10.1.bin` or the aarch64 kernel at `target/freebsd-kernel/boot/kernel/kernel.bin`
 - Cross-compile the `guest-agent` for FreeBSD
 - Build `target/freebsd-test-rootfs.iso` from `init-freebsd` + the FreeBSD `guest-agent`
 - Set `KRUN_TEST_FREEBSD_KERNEL_PATH` and `KRUN_TEST_FREEBSD_ISO_PATH` for the runner
