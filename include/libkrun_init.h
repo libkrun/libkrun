@@ -159,6 +159,7 @@ typedef void (*krun_init_str_free_fn)(KrunStr s);
  * ======================================================================== */
 
 #define KRUN_INIT_ERROR_CONFIG_INVALID_JSON ((uint64_t)33554435 << 32 | 1)
+#define KRUN_INIT_ERROR_CONFIG_INTERNAL ((uint64_t)33554435 << 32 | 2)
 
 /* ========================================================================
  * ApplyError
@@ -167,6 +168,7 @@ typedef void (*krun_init_str_free_fn)(KrunStr s);
 #define KRUN_INIT_ERROR_APPLY_SYMBOL_NOT_FOUND ((uint64_t)33554438 << 32 | 1)
 #define KRUN_INIT_ERROR_APPLY_OVERLAY_ERROR ((uint64_t)33554438 << 32 | 2)
 #define KRUN_INIT_ERROR_APPLY_CONTROL_SOCKET_WITHOUT_VSOCK ((uint64_t)33554438 << 32 | 3)
+#define KRUN_INIT_ERROR_APPLY_INTERNAL ((uint64_t)33554438 << 32 | 4)
 
 /* ========================================================================
  * ControlError
@@ -174,12 +176,12 @@ typedef void (*krun_init_str_free_fn)(KrunStr s);
 
 #define KRUN_INIT_ERROR_CONTROL_IO ((uint64_t)33554439 << 32 | 1)
 #define KRUN_INIT_ERROR_CONTROL_TIMEOUT ((uint64_t)33554439 << 32 | 2)
-#define KRUN_INIT_ERROR_CONTROL_PROTOCOL ((uint64_t)33554439 << 32 | 3)
-#define KRUN_INIT_ERROR_CONTROL_EXECUTABLE_NOT_FOUND ((uint64_t)33554439 << 32 | 4)
-#define KRUN_INIT_ERROR_CONTROL_SPAWN_FAILED ((uint64_t)33554439 << 32 | 5)
-#define KRUN_INIT_ERROR_CONTROL_REJECTED ((uint64_t)33554439 << 32 | 6)
-#define KRUN_INIT_ERROR_CONTROL_DISCONNECTED ((uint64_t)33554439 << 32 | 7)
-#define KRUN_INIT_ERROR_CONTROL_ALREADY_WAITED ((uint64_t)33554439 << 32 | 8)
+#define KRUN_INIT_ERROR_CONTROL_EXECUTABLE_NOT_FOUND ((uint64_t)33554439 << 32 | 3)
+#define KRUN_INIT_ERROR_CONTROL_SPAWN_FAILED ((uint64_t)33554439 << 32 | 4)
+#define KRUN_INIT_ERROR_CONTROL_REJECTED ((uint64_t)33554439 << 32 | 5)
+#define KRUN_INIT_ERROR_CONTROL_DISCONNECTED ((uint64_t)33554439 << 32 | 6)
+#define KRUN_INIT_ERROR_CONTROL_ALREADY_WAITED ((uint64_t)33554439 << 32 | 7)
+#define KRUN_INIT_ERROR_CONTROL_INTERNAL ((uint64_t)33554439 << 32 | 8)
 
 /* ========================================================================
  * Config

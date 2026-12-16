@@ -7,6 +7,7 @@
 //! format is an implementation detail — callers should not rely on it.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use crate::oci_schema::OciSchema;
 #[cfg(unix)]
@@ -21,6 +22,56 @@ pub type ConfigurationError = krun::ConfigurationError;
 #[cfg(feature = "ffi")]
 pub type ConfigurationError = libkrun_via_cdylib::ConfigurationError;
 
+/// Opaque diagnostic message attached to an error variant.
+#[derive(Clone, Debug)]
+pub struct ErrorDetails(Box<str>);
+
+impl fmt::Display for ErrorDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<String> for ErrorDetails {
+    fn from(message: String) -> Self {
+        Self(message.into_boxed_str())
+    }
+}
+
+impl From<&str> for ErrorDetails {
+    fn from(message: &str) -> Self {
+        Self(message.into())
+    }
+}
+
+/// Diagnostic details for a missing dynamically loaded libkrun symbol.
+#[derive(Debug)]
+pub struct SymbolNotFoundDetails {
+    message: Box<str>,
+}
+
+impl fmt::Display for SymbolNotFoundDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for SymbolNotFoundDetails {
+    fn from(message: String) -> Self {
+        Self {
+            message: message.into_boxed_str(),
+        }
+    }
+}
+
+impl From<&str> for SymbolNotFoundDetails {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
 /// Error type for init configuration operations.
 #[derive(Clone, Debug, thiserror::Error)]
 #[cfg_attr(feature = "ffi", derive(ffier::FfiError))]
@@ -28,8 +79,16 @@ pub type ConfigurationError = libkrun_via_cdylib::ConfigurationError;
 pub enum ConfigError {
     /// The JSON string could not be parsed.
     #[error("invalid config JSON: {0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
-    InvalidJson(Box<str>),
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
+    InvalidJson(ErrorDetails),
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 2, opaque, unknown, message = "internal error")
+    )]
+    Internal(ErrorDetails),
 }
 
 /// Error returned by [`Config::apply`].
@@ -40,8 +99,8 @@ pub enum ConfigError {
 pub enum ApplyError {
     /// A required libkrun symbol could not be loaded.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
-    SymbolNotFound(Box<str>),
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
+    SymbolNotFound(SymbolNotFoundDetails),
     /// An error occurred while adding an overlay file.
     #[error("overlay error: {0}")]
     #[cfg_attr(feature = "ffi", ffier(code = 2, opaque))]
@@ -50,7 +109,15 @@ pub enum ApplyError {
     #[cfg(unix)]
     #[error("the control socket needs a vsock device, use apply_with_vsock")]
     #[cfg_attr(feature = "ffi", ffier(code = 3))]
-    ControlSocketWithoutVsock(),
+    ControlSocketWithoutVsock,
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 4, opaque, unknown, message = "internal error")
+    )]
+    Internal(ErrorDetails),
 }
 
 /// Guest-side path of the init binary (e.g. for `init=` kernel arg).
@@ -122,7 +189,7 @@ impl Config {
     ) -> Result<(), ApplyError> {
         #[cfg(unix)]
         if self.control.is_some() {
-            return Err(ApplyError::ControlSocketWithoutVsock());
+            return Err(ApplyError::ControlSocketWithoutVsock);
         }
         self.apply_files(overlay, payload)
     }
@@ -200,7 +267,7 @@ impl Config {
     ) -> Result<(), ApplyError> {
         #[cfg(unix)]
         if self.control.is_some() {
-            return Err(ApplyError::ControlSocketWithoutVsock());
+            return Err(ApplyError::ControlSocketWithoutVsock);
         }
         self.apply_files(overlay, payload)
     }

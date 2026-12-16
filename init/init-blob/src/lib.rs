@@ -15,7 +15,7 @@ pub(crate) mod control;
 pub(crate) mod oci_schema;
 pub use config::{ApplyError, Builder, Config, ConfigError, INIT_PATH, KERNEL_INIT_ARG};
 #[cfg(unix)]
-pub use control::{ControlError, Controller, ExecRequest, Process};
+pub use control::{ControlError, Controller, ExecRequest, GuestFailureDetails, Process};
 pub use krun_init_common::init_schema::{Mount, Resource};
 
 #[cfg(all(feature = "ffi", unix))]

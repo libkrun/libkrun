@@ -6,12 +6,43 @@
 //! wire protocol stays private to libkrun; callers only see processes, exit
 //! codes and errors.
 
+use std::fmt;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::config::ErrorDetails;
 use krun_init_common::client::{self, ClientError, Connection, Session, SessionIo};
-use krun_init_common::control::{ExecSpec, WindowSize};
+use krun_init_common::control::{ExecSpec, Failure, WindowSize};
+
+/// Details of a failure reported by the guest control server.
+#[derive(Debug)]
+pub struct GuestFailureDetails {
+    errno: i32,
+    message: Box<str>,
+}
+
+impl GuestFailureDetails {
+    /// Guest `errno` value reported for this failure.
+    pub fn errno(&self) -> i32 {
+        self.errno
+    }
+}
+
+impl fmt::Display for GuestFailureDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<Failure> for GuestFailureDetails {
+    fn from(failure: Failure) -> Self {
+        Self {
+            errno: failure.errno,
+            message: failure.message.into_boxed_str(),
+        }
+    }
+}
 
 /// Error type for control server operations.
 #[derive(Debug, thiserror::Error)]
@@ -20,51 +51,55 @@ use krun_init_common::control::{ExecSpec, WindowSize};
 pub enum ControlError {
     /// I/O error talking to the control socket.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 1))]
-    Io(Box<str>),
+    #[cfg_attr(feature = "ffi", ffier(code = 1, opaque))]
+    Io(ErrorDetails),
     /// The guest did not answer before the timeout expired.
     #[error("the guest control server did not answer in time")]
     #[cfg_attr(feature = "ffi", ffier(code = 2))]
-    Timeout(),
-    /// The guest answered something unexpected.
-    #[error("control protocol error: {0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 3))]
-    Protocol(Box<str>),
+    Timeout,
     /// The executable does not exist in the guest.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 4))]
-    ExecutableNotFound(Box<str>),
+    #[cfg_attr(feature = "ffi", ffier(code = 3, opaque))]
+    ExecutableNotFound(GuestFailureDetails),
     /// The guest could not start the process for another reason.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 5))]
-    SpawnFailed(Box<str>),
+    #[cfg_attr(feature = "ffi", ffier(code = 4, opaque))]
+    SpawnFailed(GuestFailureDetails),
     /// The guest refused the request.
     #[error("{0}")]
-    #[cfg_attr(feature = "ffi", ffier(code = 6))]
-    Rejected(Box<str>),
+    #[cfg_attr(feature = "ffi", ffier(code = 5, opaque))]
+    Rejected(GuestFailureDetails),
     /// The connection ended before the process did.
     #[error("connection to the guest lost")]
-    #[cfg_attr(feature = "ffi", ffier(code = 7))]
-    Disconnected(),
+    #[cfg_attr(feature = "ffi", ffier(code = 6))]
+    Disconnected,
     /// The process was already waited for.
     #[error("the process has already been waited for")]
-    #[cfg_attr(feature = "ffi", ffier(code = 8))]
-    AlreadyWaited(),
+    #[cfg_attr(feature = "ffi", ffier(code = 7))]
+    AlreadyWaited,
+    /// An unexpected failure. Generated clients also map codes they do not
+    /// know here.
+    #[error("{0}")]
+    #[cfg_attr(
+        feature = "ffi",
+        ffier(code = 8, opaque, unknown, message = "internal error")
+    )]
+    Internal(ErrorDetails),
 }
 
 impl From<ClientError> for ControlError {
     fn from(e: ClientError) -> Self {
         match e {
             ClientError::Io(e) => ControlError::Io(e.to_string().into()),
-            ClientError::Timeout => ControlError::Timeout(),
-            ClientError::Protocol(what) => ControlError::Protocol(what.into()),
-            ClientError::VersionMismatch { .. } => ControlError::Protocol(e.to_string().into()),
-            ClientError::ExecutableNotFound(f) => {
-                ControlError::ExecutableNotFound(f.message.into())
+            ClientError::Timeout => ControlError::Timeout,
+            ClientError::Protocol(what) => {
+                ControlError::Internal(format!("control protocol error: {what}").into())
             }
-            ClientError::SpawnFailed(f) => ControlError::SpawnFailed(f.message.into()),
-            ClientError::Rejected(f) => ControlError::Rejected(f.message.into()),
-            ClientError::Disconnected => ControlError::Disconnected(),
+            ClientError::VersionMismatch { .. } => ControlError::Internal(e.to_string().into()),
+            ClientError::ExecutableNotFound(f) => ControlError::ExecutableNotFound(f.into()),
+            ClientError::SpawnFailed(f) => ControlError::SpawnFailed(f.into()),
+            ClientError::Rejected(f) => ControlError::Rejected(f.into()),
+            ClientError::Disconnected => ControlError::Disconnected,
         }
     }
 }
@@ -248,7 +283,7 @@ impl Process {
     /// to the process. C callers pass `-1` for no `signals` descriptor.
     pub fn wait(&mut self, signals: Option<BorrowedFd<'_>>) -> Result<i32, ControlError> {
         let signals = signals.map(dup).transpose()?;
-        let (session, io) = self.session.take().ok_or(ControlError::AlreadyWaited())?;
+        let (session, io) = self.session.take().ok_or(ControlError::AlreadyWaited)?;
         Ok(session.run(io, signals)?.shell_code())
     }
 }

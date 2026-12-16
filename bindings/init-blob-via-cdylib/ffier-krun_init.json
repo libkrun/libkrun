@@ -1150,14 +1150,25 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_CONFIG_INTERNAL",
+          "code": 2,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     },
@@ -1173,11 +1184,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1202,9 +1209,23 @@
           "code": 3,
           "message": "ControlSocketWithoutVsock",
           "data": {
-            "kind": "tuple",
-            "fields": []
+            "kind": "fieldless"
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_APPLY_INTERNAL",
+          "code": 4,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     },
@@ -1220,11 +1241,7 @@
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1235,42 +1252,19 @@
           "code": 2,
           "message": "Timeout",
           "data": {
-            "kind": "tuple",
-            "fields": []
-          }
-        },
-        {
-          "name": "Protocol",
-          "c_name": "KRUN_INIT_ERROR_CONTROL_PROTOCOL",
-          "code": 3,
-          "message": "Protocol",
-          "data": {
-            "kind": "tuple",
-            "fields": [
-              {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
-              }
-            ]
+            "kind": "fieldless"
           }
         },
         {
           "name": "ExecutableNotFound",
           "c_name": "KRUN_INIT_ERROR_CONTROL_EXECUTABLE_NOT_FOUND",
-          "code": 4,
+          "code": 3,
           "message": "ExecutableNotFound",
           "data": {
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1278,17 +1272,13 @@
         {
           "name": "SpawnFailed",
           "c_name": "KRUN_INIT_ERROR_CONTROL_SPAWN_FAILED",
-          "code": 5,
+          "code": 4,
           "message": "SpawnFailed",
           "data": {
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1296,17 +1286,13 @@
         {
           "name": "Rejected",
           "c_name": "KRUN_INIT_ERROR_CONTROL_REJECTED",
-          "code": 6,
+          "code": 5,
           "message": "Rejected",
           "data": {
             "kind": "tuple",
             "fields": [
               {
-                "kind": "typed",
-                "type_ref": {
-                  "type": "str",
-                  "owned": true
-                }
+                "kind": "opaque"
               }
             ]
           }
@@ -1314,22 +1300,35 @@
         {
           "name": "Disconnected",
           "c_name": "KRUN_INIT_ERROR_CONTROL_DISCONNECTED",
-          "code": 7,
+          "code": 6,
           "message": "Disconnected",
           "data": {
-            "kind": "tuple",
-            "fields": []
+            "kind": "fieldless"
           }
         },
         {
           "name": "AlreadyWaited",
           "c_name": "KRUN_INIT_ERROR_CONTROL_ALREADY_WAITED",
-          "code": 8,
+          "code": 7,
           "message": "AlreadyWaited",
           "data": {
-            "kind": "tuple",
-            "fields": []
+            "kind": "fieldless"
           }
+        },
+        {
+          "name": "Internal",
+          "c_name": "KRUN_INIT_ERROR_CONTROL_INTERNAL",
+          "code": 8,
+          "message": "internal error",
+          "data": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "kind": "opaque"
+              }
+            ]
+          },
+          "unknown": true
         }
       ]
     }
