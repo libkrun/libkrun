@@ -486,13 +486,9 @@ typedef void (*krun_console_device_destroy_fn)(KrunConsoleDevice handle);
  * - `name`: the port name visible to the guest (e.g. `"tty0"`).
  * - `tty_fd`: borrowed fd for the host TTY. It must remain open and valid
  *   until the VMM exits.
- *
- * # Returns
- *
- * The zero-based port index.
  */
-KrunResult krun_console_builder_add_tty_port(KrunConsoleBuilder handle, KrunStr name, int tty_fd, uint32_t* result, KrunError* err_out);
-typedef KrunResult (*krun_console_builder_add_tty_port_fn)(KrunConsoleBuilder handle, KrunStr name, int tty_fd, uint32_t* result, KrunError* err_out);
+KrunResult krun_console_builder_add_tty_port(KrunConsoleBuilder handle, KrunStr name, int tty_fd, KrunError* err_out);
+typedef KrunResult (*krun_console_builder_add_tty_port_fn)(KrunConsoleBuilder handle, KrunStr name, int tty_fd, KrunError* err_out);
 
 /**
  * Add a port with separate input/output fds; pass `None` to disable a direction.
@@ -504,8 +500,8 @@ typedef KrunResult (*krun_console_builder_add_tty_port_fn)(KrunConsoleBuilder ha
  *
  * The descriptors are borrowed and must remain open and valid until the VMM exits.
  */
-KrunResult krun_console_builder_add_inout_port(KrunConsoleBuilder handle, KrunStr name, int input_fd, int output_fd, const KrunTermSize* term_size, uint32_t* result, KrunError* err_out);
-typedef KrunResult (*krun_console_builder_add_inout_port_fn)(KrunConsoleBuilder handle, KrunStr name, int input_fd, int output_fd, const KrunTermSize* term_size, uint32_t* result, KrunError* err_out);
+KrunResult krun_console_builder_add_inout_port(KrunConsoleBuilder handle, KrunStr name, int input_fd, int output_fd, const KrunTermSize* term_size, KrunError* err_out);
+typedef KrunResult (*krun_console_builder_add_inout_port_fn)(KrunConsoleBuilder handle, KrunStr name, int input_fd, int output_fd, const KrunTermSize* term_size, KrunError* err_out);
 #endif
 
 /** Build the console device. At least one port must have been added. */
@@ -533,8 +529,8 @@ typedef KrunResult (*krun_console_builder_add_default_console_fn)(KrunConsoleBui
 #endif
 
 #if defined(_WIN32)
-KrunResult krun_console_builder_add_tty_port(KrunConsoleBuilder handle, KrunStr name, HANDLE tty_fd, uint32_t* result, KrunError* err_out);
-typedef KrunResult (*krun_console_builder_add_tty_port_fn)(KrunConsoleBuilder handle, KrunStr name, HANDLE tty_fd, uint32_t* result, KrunError* err_out);
+KrunResult krun_console_builder_add_tty_port(KrunConsoleBuilder handle, KrunStr name, HANDLE tty_fd, KrunError* err_out);
+typedef KrunResult (*krun_console_builder_add_tty_port_fn)(KrunConsoleBuilder handle, KrunStr name, HANDLE tty_fd, KrunError* err_out);
 
 /**
  * Add a port with separate input/output fds; pass `None` to disable a direction.
@@ -546,8 +542,8 @@ typedef KrunResult (*krun_console_builder_add_tty_port_fn)(KrunConsoleBuilder ha
  *
  * The descriptors are borrowed and must remain open and valid until the VMM exits.
  */
-KrunResult krun_console_builder_add_inout_port(KrunConsoleBuilder handle, KrunStr name, HANDLE input_fd, HANDLE output_fd, const KrunTermSize* term_size, uint32_t* result, KrunError* err_out);
-typedef KrunResult (*krun_console_builder_add_inout_port_fn)(KrunConsoleBuilder handle, KrunStr name, HANDLE input_fd, HANDLE output_fd, const KrunTermSize* term_size, uint32_t* result, KrunError* err_out);
+KrunResult krun_console_builder_add_inout_port(KrunConsoleBuilder handle, KrunStr name, HANDLE input_fd, HANDLE output_fd, const KrunTermSize* term_size, KrunError* err_out);
+typedef KrunResult (*krun_console_builder_add_inout_port_fn)(KrunConsoleBuilder handle, KrunStr name, HANDLE input_fd, HANDLE output_fd, const KrunTermSize* term_size, KrunError* err_out);
 
 KrunResult krun_console_builder_add_default_console(KrunConsoleBuilder handle, HANDLE stdin_, HANDLE stdout_, HANDLE stderr_, KrunError* err_out);
 typedef KrunResult (*krun_console_builder_add_default_console_fn)(KrunConsoleBuilder handle, HANDLE stdin_, HANDLE stdout_, HANDLE stderr_, KrunError* err_out);

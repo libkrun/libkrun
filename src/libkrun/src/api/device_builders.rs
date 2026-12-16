@@ -1000,19 +1000,15 @@ impl<'vmm> ConsoleBuilder<'vmm> {
     /// - `name`: the port name visible to the guest (e.g. `"tty0"`).
     /// - `tty_fd`: borrowed fd for the host TTY. It must remain open and valid
     ///   until the VMM exits.
-    ///
-    /// # Returns
-    ///
-    /// The zero-based port index.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_tty_port(
         &mut self,
         name: &str,
         tty_fd: BorrowedFd<'vmm>,
-    ) -> Result<u32, ConfigurationError> {
-        let index = self.ports.len() as u32;
+    ) -> Result<&mut Self, ConfigurationError> {
         self.add_tty_port_inner(name, tty_fd)?;
-        Ok(index)
+        Ok(self)
     }
 
     /// Add a port with separate input/output fds; pass `None` to disable a direction.
@@ -1024,17 +1020,17 @@ impl<'vmm> ConsoleBuilder<'vmm> {
     ///
     /// The descriptors are borrowed and must remain open and valid until the VMM exits.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_inout_port(
         &mut self,
         name: &str,
         input_fd: Option<BorrowedFd<'vmm>>,
         output_fd: Option<BorrowedFd<'vmm>>,
         term_size: Option<&TermSize>,
-    ) -> Result<u32, ConfigurationError> {
-        let index = self.ports.len() as u32;
+    ) -> Result<&mut Self, ConfigurationError> {
         let port = Self::build_inout_port(name, input_fd, output_fd, term_size)?;
         self.ports.push(port);
-        Ok(index)
+        Ok(self)
     }
 
     /// Build the console device. At least one port must have been added.
@@ -1151,14 +1147,14 @@ impl<'vmm> ConsoleBuilder<'vmm> {
     }
 
     #[cfg(windows)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_tty_port(
         &mut self,
         name: &str,
         tty_fd: BorrowedHandle<'vmm>,
-    ) -> Result<u32, ConfigurationError> {
-        let index = self.ports.len() as u32;
+    ) -> Result<&mut Self, ConfigurationError> {
         self.add_tty_port_inner(name, tty_fd)?;
-        Ok(index)
+        Ok(self)
     }
 
     /// Add a port with separate input/output fds; pass `None` to disable a direction.
@@ -1170,17 +1166,17 @@ impl<'vmm> ConsoleBuilder<'vmm> {
     ///
     /// The descriptors are borrowed and must remain open and valid until the VMM exits.
     #[cfg(windows)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_inout_port(
         &mut self,
         name: &str,
         input_fd: Option<BorrowedHandle<'vmm>>,
         output_fd: Option<BorrowedHandle<'vmm>>,
         term_size: Option<&TermSize>,
-    ) -> Result<u32, ConfigurationError> {
-        let index = self.ports.len() as u32;
+    ) -> Result<&mut Self, ConfigurationError> {
         let port = Self::build_inout_port(name, input_fd, output_fd, term_size)?;
         self.ports.push(port);
-        Ok(index)
+        Ok(self)
     }
 
     #[cfg(windows)]
@@ -1270,7 +1266,6 @@ impl<'vmm> ConsoleBuilder<'vmm> {
     }
 }
 
-#[allow(dead_code)]
 impl<'vmm> ConsoleBuilder<'vmm> {
     #[cfg(unix)]
     fn build_inout_port(
@@ -1328,22 +1323,6 @@ impl<'vmm> ConsoleBuilder<'vmm> {
                 port_io::term_fixed_size(s.cols, s.rows)
             }),
         })
-    }
-
-    /// Add an output-only port (no input, no terminal).
-    pub(crate) fn add_output_port(
-        &mut self,
-        name: &str,
-        output: Box<dyn devices::virtio::port_io::PortOutput + Send>,
-    ) -> u32 {
-        let index = self.ports.len() as u32;
-        self.ports.push(PortDescription {
-            name: name.to_string().into(),
-            input: None,
-            output: Some(output),
-            terminal: None,
-        });
-        index
     }
 
     #[cfg(not(target_os = "windows"))]
