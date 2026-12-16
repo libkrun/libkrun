@@ -996,11 +996,7 @@
             "",
             " - `name`: the port name visible to the guest (e.g. `\"tty0\"`).",
             " - `tty_fd`: borrowed fd for the host TTY. It must remain open and valid",
-            "   until the VMM exits.",
-            "",
-            " # Returns",
-            "",
-            " The zero-based port index."
+            "   until the VMM exits."
           ],
           "receiver": "mut",
           "params": [
@@ -1022,7 +1018,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "u32"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -1081,7 +1078,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "u32"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -1194,7 +1192,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "u32"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
@@ -1253,7 +1252,8 @@
           "ret": {
             "return_kind": "result",
             "ok": {
-              "type": "u32"
+              "type": "Self",
+              "ref_kind": "mut"
             },
             "err_type": "ConfigurationError",
             "c_convention": "out_param"
