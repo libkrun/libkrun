@@ -208,10 +208,10 @@ fn run_vm(setup: &TestSetup, environment: &[&str], vsock: VsockDevice) -> anyhow
     let config = build_init_config(&setup.test_case, environment);
     let mut overlay = FsOverlay::new();
     for dir in ["dev", "proc", "sys"] {
-        overlay.add_dir(dir, 0o040755)?;
+        overlay.add_dir(dir.as_bytes(), 0o040755)?;
     }
     config.apply(&mut overlay, &mut payload)?;
-    overlay.add_file("guest-agent", &guest, 0o100755, true)?;
+    overlay.add_file(b"guest-agent", &guest, 0o100755, true)?;
     let mut root = FsDevice::new_null("/dev/root")?;
     root.set_overlay(overlay);
     let mut console = ConsoleDevice::builder();

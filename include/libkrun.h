@@ -571,8 +571,8 @@ typedef KrunFsOverlay (*krun_fs_overlay_new_fn)(void);
  * `path` may contain `/` separators for nested entries (e.g. `"etc/nested"`).
  * Intermediate directories must already exist in the overlay.
  */
-KrunResult krun_fs_overlay_add_dir(KrunFsOverlay handle, KrunStr path, uint32_t mode, KrunError* err_out);
-typedef KrunResult (*krun_fs_overlay_add_dir_fn)(KrunFsOverlay handle, KrunStr path, uint32_t mode, KrunError* err_out);
+KrunResult krun_fs_overlay_add_dir(KrunFsOverlay handle, KrunBytes path, uint32_t mode, KrunError* err_out);
+typedef KrunResult (*krun_fs_overlay_add_dir_fn)(KrunFsOverlay handle, KrunBytes path, uint32_t mode, KrunError* err_out);
 
 /**
  * Add a virtual file entry.
@@ -580,8 +580,8 @@ typedef KrunResult (*krun_fs_overlay_add_dir_fn)(KrunFsOverlay handle, KrunStr p
  * `path` may contain `/` separators for nested entries (e.g. `"etc/nested/file.txt"`).
  * Intermediate directories must already exist in the overlay.
  */
-KrunResult krun_fs_overlay_add_file(KrunFsOverlay handle, KrunStr path, KrunBytes data, uint32_t mode, bool one_shot, KrunError* err_out);
-typedef KrunResult (*krun_fs_overlay_add_file_fn)(KrunFsOverlay handle, KrunStr path, KrunBytes data, uint32_t mode, bool one_shot, KrunError* err_out);
+KrunResult krun_fs_overlay_add_file(KrunFsOverlay handle, KrunBytes path, KrunBytes data, uint32_t mode, bool one_shot, KrunError* err_out);
+typedef KrunResult (*krun_fs_overlay_add_file_fn)(KrunFsOverlay handle, KrunBytes path, KrunBytes data, uint32_t mode, bool one_shot, KrunError* err_out);
 
 void krun_fs_overlay_destroy(KrunFsOverlay handle);
 typedef void (*krun_fs_overlay_destroy_fn)(KrunFsOverlay handle);
