@@ -589,7 +589,7 @@ impl<'vmm> FsOverlay<'vmm> {
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
 impl<'vmm> FsOverlay<'vmm> {
     /// Consume the overlay and return the raw virtual directory entries.
-    pub fn into_entries(self) -> Vec<VirtualDirEntry<'vmm>> {
+    pub(crate) fn into_entries(self) -> Vec<VirtualDirEntry<'vmm>> {
         self.entries
     }
 

@@ -34,7 +34,7 @@ use super::VcpuRunState;
 use super::{Error, Vmm};
 
 #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
-use crate::api::{AttachContext, AttachDevice, RtcDevice};
+use crate::api::device_builders::{AttachContext, AttachDevice, RtcDevice};
 use crate::vmm::device_manager::irq::IrqAllocator;
 #[cfg(target_arch = "x86_64")]
 use crate::vmm::device_manager::legacy::PortIODeviceManager;
