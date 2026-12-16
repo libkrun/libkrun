@@ -318,7 +318,14 @@ impl VirtioDevice for Fs {
             self.map_sender.clone(),
         )
         .map_err(|e| {
-            error!("virtio_fs: failed to create worker: {}", e);
+            error!(
+                "virtio_fs: failed to create worker for root {}: {}",
+                self.passthrough_cfg
+                    .as_ref()
+                    .map(|cfg| cfg.root_dir.as_str())
+                    .unwrap_or_default(),
+                e
+            );
             ActivateError::BadActivate
         })?;
         self.worker_thread = Some(worker.run());

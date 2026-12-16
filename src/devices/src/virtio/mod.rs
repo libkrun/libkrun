@@ -118,6 +118,10 @@ pub enum ActivateError {
 
 pub type ActivateResult = std::result::Result<(), ActivateError>;
 
+/// Exit code the VMM reports when a device fails to activate. Mirrors
+/// FC_EXIT_CODE_GENERIC_ERROR in the vmm crate.
+pub(crate) const ACTIVATION_ERROR_EXIT_CODE: i32 = 1;
+
 /// Trait that helps in upcasting an object to Any
 pub trait AsAny {
     fn as_any(&self) -> &dyn Any;

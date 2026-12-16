@@ -2744,7 +2744,17 @@ pub(crate) fn attach_mmio_device(
     intc: IrqChip,
     device: Arc<Mutex<dyn VirtioDevice>>,
 ) -> std::result::Result<(), device_manager::mmio::Error> {
-    let mmio_device = MmioTransport::new(vmm.guest_memory().clone(), intc, device)?;
+    let exit_evt = vmm
+        .exit_evt
+        .try_clone()
+        .map_err(device_manager::mmio::Error::EventFd)?;
+    let mmio_device = MmioTransport::new(
+        vmm.guest_memory().clone(),
+        intc,
+        device,
+        exit_evt,
+        vmm.exit_code.clone(),
+    )?;
 
     let type_id = mmio_device.locked_device().device_type();
 
@@ -2775,9 +2785,15 @@ pub(crate) fn attach_pci_device(
         .as_mut()
         .expect("PCI device manager must exist when attaching PCI devices");
     #[cfg(target_os = "linux")]
-    pci.register_virtio_device(vmm.vm.fd_shared(), guest_memory, device)?;
+    pci.register_virtio_device(
+        vmm.vm.fd_shared(),
+        guest_memory,
+        device,
+        &vmm.exit_evt,
+        &vmm.exit_code,
+    )?;
     #[cfg(target_os = "windows")]
-    pci.register_virtio_device(_intc, guest_memory, device)?;
+    pci.register_virtio_device(_intc, guest_memory, device, &vmm.exit_evt, &vmm.exit_code)?;
     Ok(())
 }
 

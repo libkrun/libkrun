@@ -293,6 +293,7 @@ mod tests {
         ActivateResult, DeviceQueue, InterruptTransport, QueueConfig, VirtioDevice,
     };
     use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
     use vm_memory::{GuestAddress, GuestMemoryMmap};
 
     const QUEUE_SIZES: &[u16] = &[64];
@@ -305,9 +306,14 @@ mod tests {
             _cmdline: &mut kernel_cmdline::Cmdline,
             type_id: u32,
         ) -> Result<u64> {
-            let mmio_device =
-                devices::virtio::MmioTransport::new(guest_mem, DummyIrqChip::new().into(), device)
-                    .unwrap();
+            let mmio_device = devices::virtio::MmioTransport::new(
+                guest_mem,
+                DummyIrqChip::new().into(),
+                device,
+                EventFd::new(0).unwrap(),
+                Arc::new(AtomicI32::new(i32::MAX)),
+            )
+            .unwrap();
             let (mmio_base, _irq) = self.register_mmio_device(mmio_device, type_id)?;
             Ok(mmio_base)
         }

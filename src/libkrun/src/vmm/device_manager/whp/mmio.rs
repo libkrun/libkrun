@@ -12,6 +12,7 @@ use std::{fmt, io};
 
 use devices::DeviceType;
 use kernel::cmdline as kernel_cmdline;
+use utils::eventfd::EventFd;
 
 use crate::vmm::device_manager::irq::{IrqAllocator, IrqsExhausted};
 
@@ -193,6 +194,7 @@ mod tests {
         ActivateResult, DeviceQueue, InterruptTransport, QueueConfig, VirtioDevice,
     };
     use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
     use vm_memory::{GuestAddress, GuestMemoryMmap};
 
     const QUEUE_SIZES: &[u16] = &[64];
@@ -205,9 +207,14 @@ mod tests {
             cmdline: &mut kernel_cmdline::Cmdline,
             type_id: u32,
         ) -> Result<u64> {
-            let mmio_device =
-                devices::virtio::MmioTransport::new(guest_mem, DummyIrqChip::new().into(), device)
-                    .unwrap();
+            let mmio_device = devices::virtio::MmioTransport::new(
+                guest_mem,
+                DummyIrqChip::new().into(),
+                device,
+                EventFd::new(0).unwrap(),
+                Arc::new(AtomicI32::new(i32::MAX)),
+            )
+            .unwrap();
             let (mmio_base, irq) = self.register_mmio_device(mmio_device, type_id)?;
             self.add_device_to_cmdline(cmdline, mmio_base, irq)?;
             Ok(mmio_base)
