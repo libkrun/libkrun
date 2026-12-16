@@ -559,14 +559,14 @@ int main(int argc, char *const argv[])
         KrunNetDevice net;
         if (cmdline.passt_socket_path != NULL) {
             net = krun_net_device_new_unixstream_path(KRUN_STR("net0"),
-                KRUN_STR(cmdline.passt_socket_path), KRUN_BYTES(mac), COMPAT_NET_FEATURES, 0, &krun_err);
+                KRUN_STR(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES, 0, &krun_err);
         } else {
             int passt_fd = start_passt();
             if (passt_fd < 0) {
                 return -1;
             }
             net = krun_net_device_new_unixstream_fd(KRUN_STR("net0"),
-                passt_fd, KRUN_BYTES(mac), COMPAT_NET_FEATURES, 0, &krun_err);
+                passt_fd, mac, COMPAT_NET_FEATURES, 0, &krun_err);
         }
         if (krun_err) {
             fprintf(stderr, "Error configuring net mode\n");

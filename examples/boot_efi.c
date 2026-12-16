@@ -220,7 +220,7 @@ int main(int argc, char *const argv[])
     {
         uint8_t mac[] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
         CHECK(KrunNetDevice net = krun_net_device_new_unixgram_path(KRUN_STR("net0"),
-            KRUN_STR(cmdline.passt_socket_path), KRUN_BYTES(mac), COMPAT_NET_FEATURES,
+            KRUN_STR(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES,
             KRUN_NET_FLAGS_VFKIT, &krun_err));
         krun_mmio_device_manager_add(devices, net);
     }

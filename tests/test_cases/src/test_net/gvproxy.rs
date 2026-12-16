@@ -161,7 +161,7 @@ fn setup_backend_with_socket(
     krun::NetDevice::new_unixgram_path(
         "net0",
         socket_path_str,
-        &mac,
+        mac,
         crate::test_net::COMPAT_NET_FEATURES,
         krun::NetFlags::VFKIT,
     )

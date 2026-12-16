@@ -2735,9 +2735,11 @@
             },
             {
               "name": "mac",
-              "param_kind": "regular",
-              "type": "[u8]",
-              "ref_kind": "shared"
+              "param_kind": "fixed_array",
+              "element": {
+                "type": "u8",
+                "array_len": 6
+              }
             },
             {
               "name": "features",
@@ -2787,9 +2789,11 @@
             },
             {
               "name": "mac",
-              "param_kind": "regular",
-              "type": "[u8]",
-              "ref_kind": "shared"
+              "param_kind": "fixed_array",
+              "element": {
+                "type": "u8",
+                "array_len": 6
+              }
             },
             {
               "name": "features",
@@ -2838,9 +2842,11 @@
             },
             {
               "name": "mac",
-              "param_kind": "regular",
-              "type": "[u8]",
-              "ref_kind": "shared"
+              "param_kind": "fixed_array",
+              "element": {
+                "type": "u8",
+                "array_len": 6
+              }
             },
             {
               "name": "features",
@@ -2887,9 +2893,11 @@
             },
             {
               "name": "mac",
-              "param_kind": "regular",
-              "type": "[u8]",
-              "ref_kind": "shared"
+              "param_kind": "fixed_array",
+              "element": {
+                "type": "u8",
+                "array_len": 6
+              }
             },
             {
               "name": "features",
@@ -2933,9 +2941,11 @@
             },
             {
               "name": "mac",
-              "param_kind": "regular",
-              "type": "[u8]",
-              "ref_kind": "shared"
+              "param_kind": "fixed_array",
+              "element": {
+                "type": "u8",
+                "array_len": 6
+              }
             },
             {
               "name": "features",

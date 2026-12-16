@@ -146,7 +146,7 @@ pub fn setup_gvproxy_backend(test_setup: &TestSetup) -> anyhow::Result<(String, 
     let mac = random_mac_address();
 
     let net_device =
-        krun::NetDevice::new_unixgram_path("net0", vfkit_sock_str, &mac, 0, krun::NetFlags::VFKIT)
+        krun::NetDevice::new_unixgram_path("net0", vfkit_sock_str, mac, 0, krun::NetFlags::VFKIT)
             .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))?;
 
     Ok((net_sock_str, net_device))
