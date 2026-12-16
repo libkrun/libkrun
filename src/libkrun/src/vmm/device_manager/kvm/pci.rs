@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use devices::Bus;
 use devices::pci::{
-    BarWindow, ConfigMechanism1, Ecam, PciAddress, PciFunction, PciIntxLine, PciQueueNotifications,
-    PciRootError,
+    BarWindow, ConfigMechanism1, Ecam, PciAddress, PciFunction, PciIntxLine, PciMsiSender,
+    PciQueueNotifications, PciRootError,
 };
 use devices::virtio::{
     CreatePciTransportError, VIRTIO_PCI_BAR0_SIZE, VirtioDevice, VirtioPciTransport,
 };
+use kvm_bindings::kvm_msi;
 use kvm_ioctls::{IoEventAddress, NoDatamatch, VmFd};
 use utils::eventfd::EventFd;
 use vm_memory::GuestMemoryMmap;
@@ -62,6 +63,27 @@ impl PciIntxLine for KvmPciIntxLine {
         self.vm
             .set_irq_line(self.gsi, asserted)
             .map_err(|err| std::io::Error::from_raw_os_error(err.errno()))
+    }
+}
+
+/// Delivers the guest's MSI-X messages to the in-kernel interrupt controller,
+/// so each virtqueue can get its own vector.
+struct KvmPciMsiSender {
+    vm: Arc<VmFd>,
+}
+
+impl PciMsiSender for KvmPciMsiSender {
+    fn send(&self, address: u64, data: u32) -> io::Result<()> {
+        let msi = kvm_msi {
+            address_lo: (address & u64::from(u32::MAX)) as u32,
+            address_hi: (address >> u32::BITS) as u32,
+            data,
+            ..Default::default()
+        };
+        self.vm
+            .signal_msi(msi)
+            .map(|_| ())
+            .map_err(|err| io::Error::from_raw_os_error(err.errno()))
     }
 }
 
@@ -150,12 +172,13 @@ impl PciHostManager {
             vm: vm.clone(),
             gsi: irq,
         });
+        let msi_sender: Arc<dyn PciMsiSender> = Arc::new(KvmPciMsiSender { vm: vm.clone() });
         let mut transport = VirtioPciTransport::new(
             guest_memory,
             device,
             irq as u8,
             intx_line,
-            None,
+            Some(msi_sender),
             bar_base as u32,
         )
         .map_err(Error::CreateTransport)?;
