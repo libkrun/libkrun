@@ -3465,6 +3465,66 @@
           "ffi_name": "krun_gpu_device_set_display_backend"
         },
         {
+          "name": "share_cross_domain_fds",
+          "doc": [
+            " Let `fs` hand guest-exported host file descriptors to this GPU backend.",
+            "",
+            " Required for cross-domain shared memory (X11 sync fences, shared",
+            " `/dev/shm`): the guest exports a file from `fs` with the `EXPORT_FD`",
+            " ioctl and the backend resolves it by `(fsid, handle)` when it needs the",
+            " pages the guest already mapped.",
+            "",
+            " Requires `CROSS_DOMAIN` in the GPU's capset mask and a host-backed",
+            " `FsDevice` (returns `ConfigurationError::InvalidArg` for a NullFs).",
+            " The table is created on the first call and shared with every filesystem",
+            " passed here, so several filesystems can export through one GPU."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "fs",
+              "param_kind": "regular",
+              "type": "FsDevice",
+              "ref_kind": "mut",
+              "type_args": [
+                "_"
+              ]
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "ConfigurationError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_gpu_device_share_cross_domain_fds",
+          "cfg": {
+            "kind": "all",
+            "value": [
+              {
+                "kind": "target_os",
+                "value": "linux"
+              },
+              {
+                "kind": "not",
+                "value": {
+                  "kind": "any",
+                  "value": [
+                    {
+                      "kind": "feature",
+                      "value": "tee"
+                    },
+                    {
+                      "kind": "feature",
+                      "value": "aws-nitro"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
           "name": "set_use_egl",
           "doc": [
             " Use EGL for the host renderer. Defaults to off."

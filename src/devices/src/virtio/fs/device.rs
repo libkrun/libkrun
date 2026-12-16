@@ -203,19 +203,14 @@ impl Fs {
         true
     }
 
-    pub fn set_export_table(&mut self, export_table: ExportTable) -> u64 {
+    pub fn set_export_table(&mut self, export_table: ExportTable) -> Option<u64> {
         static FS_UNIQUE_ID: AtomicU64 = AtomicU64::new(0);
 
-        let Some(cfg) = self.passthrough_cfg.as_mut() else {
-            // NullFs-backed devices have no passthrough config and don't
-            // participate in cross-domain fd export. Consume (and waste) an
-            // fsid so numbering stays dense, but don't store the table.
-            return FS_UNIQUE_ID.fetch_add(1, Ordering::Relaxed);
-        };
+        let cfg = self.passthrough_cfg.as_mut()?;
         cfg.export_fsid = FS_UNIQUE_ID.fetch_add(1, Ordering::Relaxed);
         cfg.export_table = Some(export_table);
 
-        cfg.export_fsid
+        Some(cfg.export_fsid)
     }
 
     pub fn add_virtual_entry(&mut self, entry: VirtualDirEntry<'static>) {

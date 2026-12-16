@@ -2247,6 +2247,8 @@ pub struct GpuDevice {
     backend_config: GpuBackendConfig,
     backend: DisplayBackend,
     shm_size: usize,
+    #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+    export_table: Option<devices::virtio::fs::ExportTable>,
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "feature = \"gpu\""))]
@@ -2295,12 +2297,55 @@ impl GpuDevice {
             backend_config: GpuBackendConfig::new(capsets.bits()),
             backend: DisplayBackend::new_noop(),
             shm_size: Self::DEFAULT_SHM_SIZE,
+            #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+            export_table: None,
         })
     }
 
     /// Replace the display backend and its scanouts.
     pub fn set_display_backend(&mut self, backend: DisplayBackend) {
         self.backend = backend;
+    }
+
+    /// Let `fs` hand guest-exported host file descriptors to this GPU backend.
+    ///
+    /// Required for cross-domain shared memory (X11 sync fences, shared
+    /// `/dev/shm`): the guest exports a file from `fs` with the `EXPORT_FD`
+    /// ioctl and the backend resolves it by `(fsid, handle)` when it needs the
+    /// pages the guest already mapped.
+    ///
+    /// Requires `CROSS_DOMAIN` in the GPU's capset mask and a host-backed
+    /// `FsDevice` (returns `ConfigurationError::InvalidArg` for a NullFs).
+    /// The table is created on the first call and shared with every filesystem
+    /// passed here, so several filesystems can export through one GPU.
+    #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+    pub fn share_cross_domain_fds(
+        &mut self,
+        fs: &mut FsDevice<'_>,
+    ) -> Result<(), ConfigurationError> {
+        if !self.backend_config.cross_domain_enabled() {
+            return Err(ConfigurationError::invalid_arg(
+                "capsets",
+                "cross-domain fd sharing needs CROSS_DOMAIN",
+            ));
+        }
+        let table = self.export_table.as_ref().cloned().unwrap_or_default();
+        if fs
+            .inner
+            .lock()
+            .unwrap()
+            .set_export_table(table.clone())
+            .is_none()
+        {
+            return Err(ConfigurationError::invalid_arg(
+                "fs",
+                "null filesystems cannot export host file descriptors",
+            ));
+        }
+        if self.export_table.is_none() {
+            self.export_table = Some(table);
+        }
+        Ok(())
     }
 
     /// Use EGL for the host renderer. Defaults to off.
@@ -2420,6 +2465,11 @@ impl<'vmm> AttachDevice<'vmm> for GpuDevice {
 
         if let Some(region) = ctx.gpu_shm_mapping() {
             inner.lock().unwrap().set_shm_mapping(Arc::clone(region));
+        }
+
+        #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+        if let Some(table) = self.export_table {
+            inner.lock().unwrap().set_export_table(table);
         }
 
         ctx.register(inner)
@@ -2811,6 +2861,49 @@ mod display_backend_tests {
     #[test]
     fn noop_display_backend_instantiates() {
         DisplayBackend::new_noop().inner.create_instance().unwrap();
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "gpu",
+    target_os = "linux",
+    not(any(feature = "tee", feature = "aws-nitro"))
+))]
+mod gpu_cross_domain_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::{FsDevice, GpuCapset, GpuDevice};
+    use crate::api::error::ConfigurationError;
+
+    #[test]
+    fn share_cross_domain_fds_validates_capset_and_fs() {
+        let mut gpu = GpuDevice::new(GpuCapset::empty()).unwrap();
+        let mut fs = FsDevice::new("/dev/root", Path::new("/")).unwrap();
+        assert!(matches!(
+            gpu.share_cross_domain_fds(&mut fs),
+            Err(ConfigurationError::InvalidArg(_))
+        ));
+        assert!(gpu.export_table.is_none());
+
+        let mut gpu = GpuDevice::new(GpuCapset::CROSS_DOMAIN).unwrap();
+        let mut null_fs = FsDevice::new_null("null").unwrap();
+        assert!(matches!(
+            gpu.share_cross_domain_fds(&mut null_fs),
+            Err(ConfigurationError::InvalidArg(_))
+        ));
+        assert!(gpu.export_table.is_none());
+
+        let mut fs1 = FsDevice::new("fs1", Path::new("/")).unwrap();
+        let mut fs2 = FsDevice::new("fs2", Path::new("/")).unwrap();
+        gpu.share_cross_domain_fds(&mut fs1).unwrap();
+        let first_table = gpu.export_table.as_ref().unwrap().clone();
+        gpu.share_cross_domain_fds(&mut fs2).unwrap();
+        assert!(Arc::ptr_eq(
+            &first_table,
+            gpu.export_table.as_ref().unwrap()
+        ));
     }
 }
 
