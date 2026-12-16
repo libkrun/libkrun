@@ -52,6 +52,8 @@ serve the port before replacing itself with the workload. A workload running
 as PID 1 must handle `SIGTERM` or wait for it explicitly to respond to a stop
 request. Windows builds do not expose the control channel API.
 
+The executable and working directory in `ExecRequest` are guest path bytes. Arguments and environment variables are UTF-8 strings.
+
 On the host, `Controller::open(path, timeout_ms)` waits for guest init to answer
 on that socket. `Controller::exec_pipes` starts a process with duplicated stdio
 descriptors; pass `None` for stdin to give the process immediate EOF.

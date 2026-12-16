@@ -940,7 +940,7 @@
             {
               "name": "program",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             }
           ],
@@ -1004,7 +1004,7 @@
             {
               "name": "dir",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             }
           ],

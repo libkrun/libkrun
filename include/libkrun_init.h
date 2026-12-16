@@ -393,8 +393,8 @@ typedef void (*krun_init_controller_destroy_fn)(KrunInitController handle);
  * Start describing a process; `program` is the path of the executable
  * inside the guest.
  */
-KrunInitExecRequest krun_init_exec_request_new(KrunStr program);
-typedef KrunInitExecRequest (*krun_init_exec_request_new_fn)(KrunStr program);
+KrunInitExecRequest krun_init_exec_request_new(KrunBytes program);
+typedef KrunInitExecRequest (*krun_init_exec_request_new_fn)(KrunBytes program);
 
 /**
  * Append an argument. The first one is `argv[0]`; without any, the
@@ -411,8 +411,8 @@ void krun_init_exec_request_env_var(KrunInitExecRequest handle, KrunStr var);
 typedef void (*krun_init_exec_request_env_var_fn)(KrunInitExecRequest handle, KrunStr var);
 
 /** Set the working directory. */
-void krun_init_exec_request_workdir(KrunInitExecRequest handle, KrunStr dir);
-typedef void (*krun_init_exec_request_workdir_fn)(KrunInitExecRequest handle, KrunStr dir);
+void krun_init_exec_request_workdir(KrunInitExecRequest handle, KrunBytes dir);
+typedef void (*krun_init_exec_request_workdir_fn)(KrunInitExecRequest handle, KrunBytes dir);
 
 void krun_init_exec_request_uid(KrunInitExecRequest handle, uint32_t uid);
 typedef void (*krun_init_exec_request_uid_fn)(KrunInitExecRequest handle, uint32_t uid);

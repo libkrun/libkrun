@@ -46,10 +46,10 @@ pub struct WindowSize {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecSpec {
     /// Path of the executable; `args[0]` is only what the process sees as argv[0].
-    pub program: String,
+    pub program: Vec<u8>,
     pub args: Vec<String>,
     pub env: Vec<String>,
-    pub cwd: Option<String>,
+    pub cwd: Option<Vec<u8>>,
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub additional_gids: Vec<u32>,
@@ -126,10 +126,10 @@ mod tests {
     #[test]
     fn roundtrip_through_a_stream() {
         let spec = ExecSpec {
-            program: "/bin/sh".into(),
+            program: b"/bin/\xff".to_vec(),
             args: vec!["sh".into(), "-c".into(), "exit 7".into()],
             env: vec!["FOO=bar".into()],
-            cwd: Some("/tmp".into()),
+            cwd: Some(b"/tmp/\xfe".to_vec()),
             uid: Some(1000),
             gid: None,
             additional_gids: vec![10, 20],
