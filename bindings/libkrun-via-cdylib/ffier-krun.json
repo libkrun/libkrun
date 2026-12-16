@@ -335,6 +335,14 @@
       },
       "bless": "owned_fd"
     },
+    "OwnedHandle": {
+      "kind": {
+        "alias": {
+          "alias_of": "RawHandle"
+        }
+      },
+      "bless": "owned_handle"
+    },
     "Path": {
       "kind": {
         "bytes": {
@@ -1740,7 +1748,10 @@
             "type": "Self",
             "ref_kind": "mut"
           },
-          "ffi_name": "krun_nitro_config_net_fd"
+          "ffi_name": "krun_nitro_config_net_fd",
+          "cfg": {
+            "kind": "unix"
+          }
         },
         {
           "name": "debug",
@@ -2769,7 +2780,10 @@
             "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
-          "ffi_name": "krun_net_device_new_unixgram_path"
+          "ffi_name": "krun_net_device_new_unixgram_path",
+          "cfg": {
+            "kind": "unix"
+          }
         },
         {
           "name": "new_unixgram_fd",
@@ -2970,7 +2984,61 @@
             "err_type": "ConfigurationError",
             "c_convention": "handle_or_null"
           },
-          "ffi_name": "krun_net_device_new_tap"
+          "ffi_name": "krun_net_device_new_tap",
+          "cfg": {
+            "kind": "unix"
+          }
+        },
+        {
+          "name": "new_unixstream_handle",
+          "doc": [
+            " Create a net device from a connected Winsock socket. Ownership transfers",
+            " to the device even if configuration fails."
+          ],
+          "receiver": "none",
+          "params": [
+            {
+              "name": "id",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            },
+            {
+              "name": "handle",
+              "param_kind": "regular",
+              "type": "OwnedHandle"
+            },
+            {
+              "name": "mac",
+              "param_kind": "fixed_array",
+              "element": {
+                "type": "u8",
+                "array_len": 6
+              }
+            },
+            {
+              "name": "features",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "flags",
+              "param_kind": "regular",
+              "type": "NetFlags"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "NetDevice"
+            },
+            "err_type": "ConfigurationError",
+            "c_convention": "handle_or_null"
+          },
+          "ffi_name": "krun_net_device_new_unixstream_handle",
+          "cfg": {
+            "kind": "windows"
+          }
         }
       ],
       "cfg": {

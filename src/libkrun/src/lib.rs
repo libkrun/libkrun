@@ -98,6 +98,7 @@ impl NitroConfig {
     /// Takes ownership of `fd`; replacing or clearing it closes the previous
     /// descriptor. Pass `None` (`-1` in C) to clear it.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    #[cfg(unix)]
     pub fn net_fd(&mut self, fd: Option<OwnedFd>) -> &mut Self {
         self.net_unixfd = fd;
         self
