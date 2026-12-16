@@ -1891,7 +1891,7 @@ impl NetDevice {
     pub fn new_unixgram_path(
         id: &str,
         path: &str,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
@@ -1926,7 +1926,7 @@ impl NetDevice {
     pub fn new_unixgram_fd(
         id: &str,
         fd: OwnedFd,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
@@ -1945,7 +1945,7 @@ impl NetDevice {
     pub fn new_unixstream_path(
         id: &str,
         path: &str,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
@@ -1973,7 +1973,7 @@ impl NetDevice {
     pub fn new_unixstream_fd(
         id: &str,
         fd: OwnedFd,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
@@ -1993,7 +1993,7 @@ impl NetDevice {
     pub fn new_tap(
         id: &str,
         tap_name: &str,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
     ) -> Result<Self, ConfigurationError> {
         #[cfg(target_os = "linux")]
@@ -2024,7 +2024,7 @@ impl NetDevice {
     pub fn new_unixstream_path(
         id: &str,
         path: &str,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
@@ -2041,7 +2041,7 @@ impl NetDevice {
     pub fn new_unixstream_handle(
         id: &str,
         handle: OwnedHandle,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
@@ -2059,15 +2059,9 @@ impl NetDevice {
     fn new_inner(
         id: &str,
         backend: devices::virtio::net::device::VirtioNetBackend,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
     ) -> Result<Self, ConfigurationError> {
-        let mac: [u8; 6] = mac.try_into().map_err(|_| {
-            ConfigurationError::invalid_arg(
-                "mac",
-                format!("a MAC address has 6 bytes, not {}", mac.len()),
-            )
-        })?;
         let net =
             devices::virtio::Net::new(id.to_string(), backend, mac, features).map_err(|e| {
                 ConfigurationError::Internal(format!("cannot create the net device: {e:?}").into())
@@ -2843,7 +2837,7 @@ mod net_flags_tests {
         let (fd, mut peer) = UnixStream::pair().unwrap();
         peer.set_nonblocking(true).unwrap();
         let device =
-            NetDevice::new_unixstream_fd("stream", fd.into(), &MAC, 0, NetFlags::empty()).unwrap();
+            NetDevice::new_unixstream_fd("stream", fd.into(), MAC, 0, NetFlags::empty()).unwrap();
         assert_eq!(
             peer.read(&mut [0]).unwrap_err().kind(),
             ErrorKind::WouldBlock
@@ -2853,7 +2847,7 @@ mod net_flags_tests {
 
         let (fd, peer) = UnixDatagram::pair().unwrap();
         let device =
-            NetDevice::new_unixgram_fd("gram", fd.into(), &MAC, 0, NetFlags::empty()).unwrap();
+            NetDevice::new_unixgram_fd("gram", fd.into(), MAC, 0, NetFlags::empty()).unwrap();
         peer.send(b"x").unwrap();
         drop(device);
         assert!(peer.send(b"x").is_err());
@@ -2863,10 +2857,10 @@ mod net_flags_tests {
     fn unixstream_rejects_vnet_hdr() {
         let (fd, _peer) = UnixStream::pair().unwrap();
         let res =
-            NetDevice::new_unixstream_fd("net0", OwnedFd::from(fd), &MAC, 0, NetFlags::VNET_HDR);
+            NetDevice::new_unixstream_fd("net0", OwnedFd::from(fd), MAC, 0, NetFlags::VNET_HDR);
         assert!(matches!(res, Err(ConfigurationError::InvalidArg(_))));
         let res =
-            NetDevice::new_unixstream_path("net0", "/nonexistent", &MAC, 0, NetFlags::VNET_HDR);
+            NetDevice::new_unixstream_path("net0", "/nonexistent", MAC, 0, NetFlags::VNET_HDR);
         assert!(matches!(res, Err(ConfigurationError::InvalidArg(_))));
     }
 
@@ -2875,7 +2869,7 @@ mod net_flags_tests {
         let res = NetDevice::new_unixgram_path(
             "net0",
             "/nonexistent",
-            &MAC,
+            MAC,
             0,
             NetFlags::VNET_HDR | NetFlags::VFKIT,
         );
@@ -2885,8 +2879,7 @@ mod net_flags_tests {
     #[test]
     fn unixgram_fd_accepts_vnet_hdr() {
         let (fd, _peer) = UnixDatagram::pair().unwrap();
-        let res =
-            NetDevice::new_unixgram_fd("net0", OwnedFd::from(fd), &MAC, 0, NetFlags::VNET_HDR);
+        let res = NetDevice::new_unixgram_fd("net0", OwnedFd::from(fd), MAC, 0, NetFlags::VNET_HDR);
         assert!(res.is_ok());
     }
 }
