@@ -1200,6 +1200,24 @@ typedef KrunGpuDevice (*krun_gpu_device_new_fn)(uint64_t capsets, KrunError* err
 void krun_gpu_device_set_display_backend(KrunGpuDevice handle, KrunDisplayBackend backend /* consumed, also on failure */);
 typedef void (*krun_gpu_device_set_display_backend_fn)(KrunGpuDevice handle, KrunDisplayBackend backend /* consumed, also on failure */);
 
+#if ((defined(__linux__) && !defined(__ANDROID__)) && !((defined(KRUN_CFG_FEATURE_TEE) || defined(KRUN_CFG_FEATURE_AWS_NITRO))))
+/**
+ * Let `fs` hand guest-exported host file descriptors to this GPU backend.
+ *
+ * Required for cross-domain shared memory (X11 sync fences, shared
+ * `/dev/shm`): the guest exports a file from `fs` with the `EXPORT_FD`
+ * ioctl and the backend resolves it by `(fsid, handle)` when it needs the
+ * pages the guest already mapped.
+ *
+ * Requires `CROSS_DOMAIN` in the GPU's capset mask and a host-backed
+ * `FsDevice` (returns `ConfigurationError::InvalidArg` for a NullFs).
+ * The table is created on the first call and shared with every filesystem
+ * passed here, so several filesystems can export through one GPU.
+ */
+KrunResult krun_gpu_device_share_cross_domain_fds(KrunGpuDevice handle, KrunFsDevice fs, KrunError* err_out);
+typedef KrunResult (*krun_gpu_device_share_cross_domain_fds_fn)(KrunGpuDevice handle, KrunFsDevice fs, KrunError* err_out);
+#endif
+
 /** Use EGL for the host renderer. Defaults to off. */
 void krun_gpu_device_set_use_egl(KrunGpuDevice handle, bool enable);
 typedef void (*krun_gpu_device_set_use_egl_fn)(KrunGpuDevice handle, bool enable);
