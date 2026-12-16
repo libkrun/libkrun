@@ -15,6 +15,20 @@ pub struct ProcessConfig {
     pub args: Vec<String>,
     pub env: Vec<String>,
     pub cwd: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<User>,
+}
+
+/// OCI runtime-spec "user" object.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub uid: u32,
+    pub gid: u32,
+    #[serde(default)]
+    pub additional_gids: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub umask: Option<u32>,
 }
 
 /// A mount specification.
@@ -143,6 +157,7 @@ mod tests {
                 args: vec!["/bin/sh".into()],
                 env: vec!["A=1".into()],
                 cwd: Some("/".into()),
+                user: None,
             },
             mounts: vec![Mount {
                 destination: "/tmp".into(),
