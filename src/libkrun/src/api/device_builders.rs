@@ -1933,10 +1933,7 @@ impl NetDevice {
         use devices::virtio::net::device::VirtioNetBackend;
         Self::new_inner(
             id,
-            VirtioNetBackend::UnixgramFd(
-                std::os::fd::IntoRawFd::into_raw_fd(fd),
-                flags.contains(NetFlags::VNET_HDR),
-            ),
+            VirtioNetBackend::UnixgramFd(fd, flags.contains(NetFlags::VNET_HDR)),
             mac,
             features,
         )
@@ -1987,12 +1984,7 @@ impl NetDevice {
                 "a Unix stream backend does not support the VNET_HDR flag",
             ));
         }
-        Self::new_inner(
-            id,
-            VirtioNetBackend::UnixstreamFd(std::os::fd::IntoRawFd::into_raw_fd(fd)),
-            mac,
-            features,
-        )
+        Self::new_inner(id, VirtioNetBackend::UnixstreamFd(fd), mac, features)
     }
 
     // FIXME: use #[cfg(target_os = "linux")] on the method once the TAP test
@@ -2054,14 +2046,11 @@ impl NetDevice {
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
-        use std::os::windows::io::RawSocket;
+        use std::os::windows::io::{FromRawSocket, IntoRawHandle, OwnedSocket, RawSocket};
         let _ = flags;
-        Self::new_inner(
-            id,
-            VirtioNetBackend::UnixstreamFd(handle.as_raw_handle() as RawSocket),
-            mac,
-            features,
-        )
+        // The FFI transfers the socket as an owned handle, but Winsock requires closesocket.
+        let socket = unsafe { OwnedSocket::from_raw_socket(handle.into_raw_handle() as RawSocket) };
+        Self::new_inner(id, VirtioNetBackend::UnixstreamFd(socket), mac, features)
     }
 }
 
@@ -2846,6 +2835,29 @@ mod net_flags_tests {
     use std::os::unix::net::{UnixDatagram, UnixStream};
 
     const MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
+
+    #[test]
+    fn dropping_inactive_devices_closes_their_sockets() {
+        use std::io::{ErrorKind, Read};
+
+        let (fd, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let device =
+            NetDevice::new_unixstream_fd("stream", fd.into(), &MAC, 0, NetFlags::empty()).unwrap();
+        assert_eq!(
+            peer.read(&mut [0]).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(device);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+        let (fd, peer) = UnixDatagram::pair().unwrap();
+        let device =
+            NetDevice::new_unixgram_fd("gram", fd.into(), &MAC, 0, NetFlags::empty()).unwrap();
+        peer.send(b"x").unwrap();
+        drop(device);
+        assert!(peer.send(b"x").is_err());
+    }
 
     #[test]
     fn unixstream_rejects_vnet_hdr() {
