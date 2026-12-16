@@ -166,6 +166,7 @@ pub fn setup_and_run(num_cpus: u8, ram_mib: u32, test_setup: TestSetup) -> anyho
 
 /// Initialize libkrun logging.
 pub fn init_krun() -> anyhow::Result<()> {
+    #[cfg(feature = "dynamic-linking")]
     krun::init_log(
         None,
         krun::LogLevel::Trace,
@@ -173,6 +174,11 @@ pub fn init_krun() -> anyhow::Result<()> {
         krun::LogOptions::empty(),
     )
     .map_err(|e| anyhow::anyhow!("init_log: {e:?}"))?;
+
+    #[cfg(feature = "static-linking")]
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("trace"))
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("init_log: {e}"))?;
     Ok(())
 }
 

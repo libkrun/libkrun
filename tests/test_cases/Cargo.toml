@@ -10,6 +10,7 @@ static-linking = [
     "krun/blk",
     "krun/net",
     "krun-init-blob",
+    "dep:env_logger",
     "dep:windows-sys",
 ]
 # The generated client only exposes feature-gated API when the matching crate
@@ -37,6 +38,7 @@ krun-init-cdylib = { path = "../../bindings/init-blob-via-cdylib", package = "kr
 libloading = { version = "0.8", optional = true }
 macros = { path = "../macros" }
 anyhow = "1.0.95"
+env_logger = { version = "0.11", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 
