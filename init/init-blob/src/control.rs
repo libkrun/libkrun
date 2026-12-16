@@ -110,7 +110,7 @@ pub struct ExecRequest {
     spec: ExecSpec,
 }
 
-#[cfg_attr(feature = "ffi", ffier::export)]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
 impl ExecRequest {
     /// Start describing a process; `program` is the path of the executable
     /// inside the guest.
@@ -192,7 +192,7 @@ fn dup(fd: BorrowedFd<'_>) -> Result<OwnedFd, ControlError> {
         .map_err(|e| ControlError::Io(e.to_string().into()))
 }
 
-#[cfg_attr(feature = "ffi", ffier::export)]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
 impl Controller {
     /// Reach the control server behind `socket_path`, the path given to
     /// [`Builder::control_socket`](crate::Builder::control_socket). Waits up
@@ -267,7 +267,7 @@ pub struct Process {
     session: Option<(Session, SessionIo)>,
 }
 
-#[cfg_attr(feature = "ffi", ffier::export)]
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "unix"))]
 impl Process {
     /// Pid of the process inside the guest.
     pub fn pid(&self) -> i32 {
