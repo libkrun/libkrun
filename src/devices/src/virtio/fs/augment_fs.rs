@@ -747,7 +747,13 @@ impl<T: FileSystem<Inode = Inode, Handle = Handle>> FileSystem for AugmentFs<T> 
         const VIRTIO_IOC_EXIT_CODE_REQ: u32 = 0x7602;
 
         match cmd {
-            VIRTIO_IOC_EXIT_CODE_REQ => {
+            VIRTIO_IOC_EXIT_CODE_REQ if inode == fuse::ROOT_ID => {
+                // FUSE omits the UID for ioctl requests when idmapped mounts are
+                // enabled, but still sends the PID of the caller.
+                let init_without_uid = ctx.uid == u32::MAX && ctx.pid == 1;
+                if ctx.uid != 0 && !init_without_uid {
+                    return Err(linux_errno::eperm());
+                }
                 exit_code.store(arg as i32, Ordering::SeqCst);
                 Ok(Vec::new())
             }
@@ -900,5 +906,54 @@ mod tests {
         })
         .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn exit_code_ioctl_checks_caller() {
+        let fs = overlay_fs(false);
+        let exit_code = Arc::new(AtomicI32::new(i32::MAX));
+
+        for (uid, pid) in [(1000, 10), (1000, 1), (u32::MAX, 10)] {
+            let ctx = Context { uid, pid, ..CTX };
+            let err = fs
+                .ioctl(ctx, fuse::ROOT_ID, 0, 0, 0x7602, 42, 0, 0, &exit_code)
+                .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(linux_errno::LINUX_EPERM));
+            assert_eq!(exit_code.load(Ordering::SeqCst), i32::MAX);
+        }
+
+        fs.ioctl(CTX, fuse::ROOT_ID, 0, 0, 0x7602, 42, 0, 0, &exit_code)
+            .unwrap();
+        assert_eq!(exit_code.load(Ordering::SeqCst), 42);
+
+        let init_without_uid = Context {
+            uid: u32::MAX,
+            gid: u32::MAX,
+            pid: 1,
+        };
+        fs.ioctl(
+            init_without_uid,
+            fuse::ROOT_ID,
+            0,
+            0,
+            0x7602,
+            127,
+            0,
+            0,
+            &exit_code,
+        )
+        .unwrap();
+        assert_eq!(exit_code.load(Ordering::SeqCst), 127);
+    }
+
+    #[test]
+    fn exit_code_ioctl_requires_root_inode() {
+        let fs = overlay_fs(false);
+        let exit_code = Arc::new(AtomicI32::new(i32::MAX));
+        let err = fs
+            .ioctl(CTX, HOST_INODE, 0, 0, 0x7602, 42, 0, 0, &exit_code)
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(bindings::LINUX_ENOSYS));
+        assert_eq!(exit_code.load(Ordering::SeqCst), i32::MAX);
     }
 }
