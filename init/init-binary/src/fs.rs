@@ -78,21 +78,17 @@ pub fn mount_filesystems() -> anyhow::Result<()> {
 ///
 /// Uses /proc/mounts instead of stat() because Podman arranges tmpfs
 /// auto-mounts that would be triggered by a stat call.
-pub fn is_mount_point(path: &str) -> bool {
+pub fn is_mount_point(path: &[u8]) -> bool {
     let Ok(f) = File::open("/proc/mounts") else {
         return false;
     };
-    for line in BufReader::new(f).lines().map_while(Result::ok) {
-        let mut parts = line.split_whitespace();
-        let _ = parts.next(); // device
-        if parts.next() == Some(path) {
-            return true;
-        }
-    }
-    false
+    BufReader::new(f)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .any(|line| line.split(|&b| b == b' ').nth(1) == Some(path))
 }
 
-pub fn mount_tmpfs(path: &str) -> anyhow::Result<()> {
+pub fn mount_tmpfs(path: &[u8]) -> anyhow::Result<()> {
     mount::mount(
         Some("tmpfs"),
         path,
@@ -100,7 +96,7 @@ pub fn mount_tmpfs(path: &str) -> anyhow::Result<()> {
         MsFlags::MS_NOEXEC | MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_RELATIME,
         None::<&str>,
     )
-    .with_context(|| format!("mount tmpfs at {path}"))
+    .with_context(|| format!("mount tmpfs at {path:?}"))
 }
 
 /// Mount /dev/vda as ext4, then pivot root into it.
@@ -123,7 +119,7 @@ pub fn mount_tee_block_device() -> anyhow::Result<()> {
 /// Mount source onto target, trying each non-virtual filesystem listed in
 /// /proc/filesystems when fstype is None.
 pub fn try_mount(
-    source: &str,
+    source: &[u8],
     target: &str,
     fstype: Option<&str>,
     flags: MsFlags,
@@ -131,7 +127,7 @@ pub fn try_mount(
 ) -> anyhow::Result<()> {
     if let Some(fs) = fstype {
         return mount::mount(Some(source), target, Some(fs), flags, data)
-            .with_context(|| format!("mount {source} -> {target} as {fs}"));
+            .with_context(|| format!("mount {source:?} -> {target} as {fs}"));
     }
 
     let f = File::open("/proc/filesystems").context("open /proc/filesystems")?;
@@ -144,7 +140,7 @@ pub fn try_mount(
             return Ok(());
         }
     }
-    bail!("no supported filesystem found for {source}")
+    bail!("no supported filesystem found for {source:?}")
 }
 
 /// Mount the configured root disk at /newroot, ask the virtiofs device to

@@ -66,8 +66,8 @@ mod host {
             let mut init_builder = krun_init::Config::builder();
             init_builder
                 .args(&["/guest-agent", &test_setup.test_case])
-                .workdir("/")
-                .root_disk_remount("/dev/vda", Some("ext4"), None);
+                .workdir(b"/")
+                .root_disk_remount(b"/dev/vda", Some("ext4"), None);
             let init_config = init_builder.build();
 
             let mut rootfs = krun::FsDevice::new_null("/dev/root")

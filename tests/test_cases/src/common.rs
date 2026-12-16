@@ -153,7 +153,7 @@ pub fn build_init_config(test_case: &str, guest_env: &[&str]) -> krun_init::Conf
     let mut builder = krun_init::Config::builder();
     builder
         .args(&["/guest-agent", test_case])
-        .workdir("/")
+        .workdir(b"/")
         .env_vars(guest_env);
     builder.build()
 }
@@ -231,7 +231,7 @@ pub fn init_config_builder(test_setup: &TestSetup, guest_env: &[&str]) -> krun_i
     let mut builder = krun_init::Config::builder();
     builder
         .args(&["/guest-agent", &test_setup.test_case])
-        .workdir("/")
+        .workdir(b"/")
         .env_vars(guest_env);
     builder
 }

@@ -434,7 +434,7 @@ int main(int argc, char *const argv[])
         for (int i = 0; envp[i]; i++)
             krun_init_builder_env_var(builder, KRUN_STR(envp[i]));
         krun_init_builder_rlimit(builder, KRUN_INIT_RESOURCE_NPROC, 4096, 8192);
-        krun_init_builder_workdir(builder, KRUN_STR("/"));
+        krun_init_builder_workdir(builder, KRUN_PATH("/"));
 
         KrunInitConfig config = krun_init_builder_build(builder);
         CHECK_INIT(krun_init_config_apply(config, overlay, payload, &err));

@@ -277,16 +277,16 @@ void krun_init_builder_env_vars(KrunInitBuilder handle, const KrunStr* vars, siz
 typedef void (*krun_init_builder_env_vars_fn)(KrunInitBuilder handle, const KrunStr* vars, size_t vars_len);
 
 /** Set the guest working directory. */
-void krun_init_builder_workdir(KrunInitBuilder handle, KrunStr dir);
-typedef void (*krun_init_builder_workdir_fn)(KrunInitBuilder handle, KrunStr dir);
+void krun_init_builder_workdir(KrunInitBuilder handle, KrunBytes dir);
+typedef void (*krun_init_builder_workdir_fn)(KrunInitBuilder handle, KrunBytes dir);
 
 /** Set the guest hostname. Defaults to `localhost`. */
 void krun_init_builder_hostname(KrunInitBuilder handle, KrunStr hostname);
 typedef void (*krun_init_builder_hostname_fn)(KrunInitBuilder handle, KrunStr hostname);
 
 /** Add a mount specification. */
-void krun_init_builder_mount(KrunInitBuilder handle, KrunStr destination, KrunStr fs_type, KrunStr source);
-typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder handle, KrunStr destination, KrunStr fs_type, KrunStr source);
+void krun_init_builder_mount(KrunInitBuilder handle, KrunBytes destination, KrunStr fs_type, KrunBytes source);
+typedef void (*krun_init_builder_mount_fn)(KrunInitBuilder handle, KrunBytes destination, KrunStr fs_type, KrunBytes source);
 
 /**
  * Append a resource limit. Use `u64::MAX` for an unlimited value.
@@ -336,8 +336,8 @@ typedef void (*krun_init_builder_control_vsock_port_fn)(KrunInitBuilder handle, 
 #endif
 
 /** Set the root disk to remount on boot. */
-void krun_init_builder_root_disk_remount(KrunInitBuilder handle, KrunStr device, KrunStr fstype, KrunStr options);
-typedef void (*krun_init_builder_root_disk_remount_fn)(KrunInitBuilder handle, KrunStr device, KrunStr fstype, KrunStr options);
+void krun_init_builder_root_disk_remount(KrunInitBuilder handle, KrunBytes device, KrunStr fstype, KrunStr options);
+typedef void (*krun_init_builder_root_disk_remount_fn)(KrunInitBuilder handle, KrunBytes device, KrunStr fstype, KrunStr options);
 
 /**
  * Consume the builder, serialize the config, and return the
