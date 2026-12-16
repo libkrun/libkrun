@@ -85,7 +85,7 @@ mod host {
                 .map_err(|e| anyhow::anyhow!("Config::apply: {e}"))?;
             rootfs.set_overlay(overlay);
 
-            let block = krun::BlockDevice::new("vda", &disk_path, krun::DiskFormat::Raw)
+            let block = krun::BlockDevice::new("vda", disk_path.as_ref(), krun::DiskFormat::Raw)
                 .map_err(|e| anyhow::anyhow!("BlockDevice: {e}"))?;
 
             let stdin = std::io::stdin();

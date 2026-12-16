@@ -121,6 +121,14 @@
         }
       ]
     },
+    "Path": {
+      "kind": {
+        "bytes": {
+          "c_name": "KrunPath"
+        }
+      },
+      "bless": "path"
+    },
     "Payload": {
       "kind": {
         "foreign_handle": {
@@ -685,7 +693,7 @@
             {
               "name": "path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             }
           ],
@@ -790,7 +798,7 @@
             {
               "name": "socket_path",
               "param_kind": "regular",
-              "type": "str",
+              "type": "Path",
               "ref_kind": "shared"
             },
             {

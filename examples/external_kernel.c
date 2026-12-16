@@ -259,13 +259,13 @@ int main(int argc, char *const argv[])
     if (cmdline.boot_disk)
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("boot"),
-            KRUN_STR(cmdline.boot_disk), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(cmdline.boot_disk), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
     if (cmdline.data_disk)
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("data"),
-            KRUN_STR(cmdline.data_disk), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(cmdline.data_disk), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
 
@@ -275,7 +275,7 @@ int main(int argc, char *const argv[])
         KrunNetDevice net;
         if (cmdline.passt_socket_path != NULL) {
             net = krun_net_device_new_unixstream_path(KRUN_STR("net0"),
-                KRUN_STR(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES, 0, &krun_err);
+                KRUN_PATH(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES, 0, &krun_err);
         } else {
             int passt_fd = start_passt();
             if (passt_fd < 0) {
@@ -297,8 +297,8 @@ int main(int argc, char *const argv[])
     fflush(stderr);
 
     // Load the external kernel as the payload.
-    CHECK(KrunPayload payload = krun_payload_load_external(KRUN_STR(cmdline.kernel_path),
-        KERNEL_FORMAT, KRUN_STR(cmdline.initrd_path), KRUN_STR(cmdline.kernel_cmdline), &krun_err));
+    CHECK(KrunPayload payload = krun_payload_load_external(KRUN_PATH(cmdline.kernel_path),
+        KERNEL_FORMAT, KRUN_PATH(cmdline.initrd_path), KRUN_STR(cmdline.kernel_cmdline), &krun_err));
 
     {
         CHECK(KrunRngDevice rng = krun_rng_device_new(&krun_err));

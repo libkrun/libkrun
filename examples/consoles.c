@@ -241,7 +241,7 @@ int main(int argc, char *const argv[])
 
     // Configure the root filesystem via virtiofs.
     {
-        CHECK(KrunFsDevice rootfs = krun_fs_device_new(KRUN_STR("/dev/root"), KRUN_STR(root_dir), &krun_err));
+        CHECK(KrunFsDevice rootfs = krun_fs_device_new(KRUN_STR("/dev/root"), KRUN_PATH(root_dir), &krun_err));
         krun_fs_device_set_overlay(rootfs, overlay);
         krun_mmio_device_manager_add(devices, rootfs);
     }

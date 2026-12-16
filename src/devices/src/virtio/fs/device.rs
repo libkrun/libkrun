@@ -3,6 +3,7 @@ use crossbeam_channel::Sender;
 use std::cmp;
 use std::io::Write;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
@@ -69,7 +70,7 @@ impl Fs {
     pub fn new(
         fs_id: String,
         semantics: PermissionSemantics,
-        shared_dir: Option<String>,
+        shared_dir: Option<PathBuf>,
         exit_code: Arc<AtomicI32>,
         read_only: bool,
         virtual_entries: Vec<VirtualDirEntry<'static>>,
@@ -351,7 +352,7 @@ impl VirtioDevice for Fs {
 mod tests {
     use super::*;
 
-    fn filesystem(shared_dir: Option<String>) -> Fs {
+    fn filesystem(shared_dir: Option<PathBuf>) -> Fs {
         Fs::new(
             "shared".to_owned(),
             PermissionSemantics::LinuxComplete,
@@ -366,7 +367,7 @@ mod tests {
     #[test]
     #[cfg(not(target_os = "linux"))]
     fn permission_changes_update_ownership_caching_and_idmap_support() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         for semantics in [
             PermissionSemantics::LinuxSimplified,
             PermissionSemantics::LinuxComplete,
@@ -393,7 +394,7 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn fixed_owner_semantics_keep_attributes_cacheable() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         assert!(fs.set_permission_semantics(PermissionSemantics::LinuxSimplifiedFixedOwner));
         assert!(fs.lacks_fixed_owner());
         assert!(fs.set_fixed_owner(1234, 5678));
@@ -408,7 +409,7 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn fixed_owner_is_rejected_in_other_semantics() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         let other_semantics: &[PermissionSemantics] = if cfg!(target_os = "linux") {
             &[PermissionSemantics::LinuxComplete]
         } else {
@@ -428,7 +429,7 @@ mod tests {
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn changing_semantics_clears_the_fixed_owner() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         assert!(fs.set_permission_semantics(PermissionSemantics::LinuxSimplifiedFixedOwner));
         assert!(fs.set_fixed_owner(1234, 5678));
         assert!(fs.set_permission_semantics(PermissionSemantics::LinuxComplete));
@@ -439,7 +440,7 @@ mod tests {
     #[test]
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn fixed_owner_semantics_are_rejected_off_macos_and_linux() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         assert!(!fs.set_permission_semantics(PermissionSemantics::LinuxSimplifiedFixedOwner));
         assert!(!fs.set_fixed_owner(1234, 5678));
         assert!(!fs.lacks_fixed_owner());
@@ -455,7 +456,7 @@ mod tests {
 
     #[test]
     fn cache_policy_changes_preserve_permission_options() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         assert_eq!(
             fs.passthrough_cfg.as_ref().unwrap().cache_policy,
             CachePolicy::Auto
@@ -477,7 +478,7 @@ mod tests {
     #[test]
     #[cfg(not(target_os = "linux"))]
     fn permission_changes_preserve_cache_policy() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         assert!(fs.set_cache_policy(CachePolicy::Always));
 
         for semantics in [
@@ -494,7 +495,7 @@ mod tests {
 
     #[test]
     fn cache_timeouts_apply_and_survive_permission_changes() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         let entry_timeout = Duration::from_millis(250);
         let attr_timeout = Duration::ZERO;
         assert!(fs.set_cache_timeouts(entry_timeout, attr_timeout));
@@ -513,7 +514,7 @@ mod tests {
     #[test]
     #[cfg(not(target_os = "linux"))]
     fn simplified_semantics_keep_attributes_uncached() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         assert!(fs.set_permission_semantics(PermissionSemantics::LinuxSimplified));
         let attr_timeout = Duration::from_millis(123);
         assert!(fs.set_cache_timeouts(Duration::from_secs(1), attr_timeout));
@@ -532,7 +533,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn fixed_owner_semantics_use_the_cache_timeouts() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         let attr_timeout = Duration::from_millis(123);
         assert!(fs.set_cache_timeouts(Duration::from_secs(1), attr_timeout));
         assert!(fs.set_permission_semantics(PermissionSemantics::LinuxSimplifiedFixedOwner));
@@ -565,7 +566,7 @@ mod tests {
         let fs = Fs::new(
             "shared".to_owned(),
             PermissionSemantics::LinuxSimplified,
-            Some("/".to_owned()),
+            Some("/".into()),
             Arc::new(AtomicI32::new(0)),
             false,
             Vec::new(),
@@ -584,7 +585,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn unsupported_permission_changes_preserve_configuration() {
-        let mut fs = filesystem(Some("/".to_owned()));
+        let mut fs = filesystem(Some("/".into()));
         let attr_timeout = Duration::from_millis(123);
         fs.passthrough_cfg.as_mut().unwrap().attr_timeout = attr_timeout;
 
@@ -604,7 +605,7 @@ mod tests {
         let result = Fs::new(
             "shared".to_owned(),
             PermissionSemantics::LinuxSimplified,
-            Some("/".to_owned()),
+            Some("/".into()),
             Arc::new(AtomicI32::new(0)),
             false,
             Vec::new(),

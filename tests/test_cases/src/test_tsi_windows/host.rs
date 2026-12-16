@@ -192,11 +192,7 @@ fn run_vsock(setup: &TestSetup) -> anyhow::Result<()> {
         read_token(&mut stream, b"done");
     });
     let mut vsock = VsockDevice::new(3, TsiFlags::empty()).unwrap();
-    vsock.add_unix_port(
-        VSOCK_PORT,
-        path.to_str().context("UTF-8 AF_UNIX test path")?,
-        false,
-    );
+    vsock.add_unix_port(VSOCK_PORT, &path, false);
     run_vm(setup, &[], vsock)
 }
 

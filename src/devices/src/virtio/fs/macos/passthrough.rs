@@ -11,7 +11,7 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -581,7 +581,7 @@ pub struct Config {
     /// The path of the root directory.
     ///
     /// The default is `/`.
-    pub root_dir: String,
+    pub root_dir: PathBuf,
 
     /// Whether the file system should support Extended Attributes (xattr). Enabling this feature may
     /// have a significant impact on performance, especially on write parallelism. This is the result
@@ -630,7 +630,7 @@ impl Default for Config {
             attr_timeout: Duration::from_secs(5),
             cache_policy: Default::default(),
             writeback: false,
-            root_dir: String::from("/"),
+            root_dir: PathBuf::from("/"),
             xattr: true,
             proc_sfd_rawfd: None,
             export_fsid: 0,
@@ -674,7 +674,7 @@ fn not_writable(err: &io::Error) -> bool {
 
 impl PassthroughFs {
     pub fn new(cfg: Config, inode_alloc: Arc<InodeAllocator>) -> io::Result<PassthroughFs> {
-        let root = CString::new(cfg.root_dir.as_str()).expect("CString::new failed");
+        let root = CString::new(cfg.root_dir.as_os_str().as_encoded_bytes())?;
 
         // Safe because this doesn't modify any memory and we check the return value.
         let fd = unsafe {
@@ -1369,7 +1369,7 @@ impl FileSystem for PassthroughFs {
     type Handle = Handle;
 
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
-        let root = CString::new(self.cfg.root_dir.as_str()).expect("CString::new failed");
+        let root = CString::new(self.cfg.root_dir.as_os_str().as_encoded_bytes())?;
 
         // Safe because this doesn't modify any memory and we check the return value.
         // We use `O_PATH` because we just want this for traversing the directory tree
@@ -2965,7 +2965,7 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(name), b"contents").unwrap();
             let cfg = Config {
-                root_dir: dir.to_str().unwrap().to_string(),
+                root_dir: dir.clone(),
                 cache_policy,
                 ..Default::default()
             };

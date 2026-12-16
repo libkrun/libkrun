@@ -209,18 +209,18 @@ int main(int argc, char *const argv[])
     }
 
     // Load the EFI firmware as the payload.
-    CHECK(KrunPayload payload = krun_payload_load_firmware(KRUN_STR(cmdline.efi_fw), KRUN_STR(""), &krun_err));
+    CHECK(KrunPayload payload = krun_payload_load_firmware(KRUN_PATH(cmdline.efi_fw), KRUN_STR(""), &krun_err));
 
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("root"),
-            KRUN_STR(cmdline.disk_image), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(cmdline.disk_image), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
 
     {
         uint8_t mac[] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
         CHECK(KrunNetDevice net = krun_net_device_new_unixgram_path(KRUN_STR("net0"),
-            KRUN_STR(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES,
+            KRUN_PATH(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES,
             KRUN_NET_FLAGS_VFKIT, &krun_err));
         krun_mmio_device_manager_add(devices, net);
     }

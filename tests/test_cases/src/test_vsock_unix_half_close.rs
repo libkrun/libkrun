@@ -125,9 +125,9 @@ mod host {
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
                 .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
-            vsock.add_unix_port(CONTROL_PORT, control_sock.to_str().unwrap(), false);
-            vsock.add_unix_port(ACCEPT_PORT, accept_sock.to_str().unwrap(), true);
-            vsock.add_unix_port(CONNECT_PORT, connect_sock.to_str().unwrap(), false);
+            vsock.add_unix_port(CONTROL_PORT, &control_sock, false);
+            vsock.add_unix_port(ACCEPT_PORT, &accept_sock, true);
+            vsock.add_unix_port(CONNECT_PORT, &connect_sock, false);
             devices.add(vsock);
 
             let mut builder = krun::VmmBuilder::new();

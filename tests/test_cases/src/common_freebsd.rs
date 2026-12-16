@@ -146,7 +146,7 @@ pub fn setup_gvproxy_backend(test_setup: &TestSetup) -> anyhow::Result<(String, 
     let mac = random_mac_address();
 
     let net_device =
-        krun::NetDevice::new_unixgram_path("net0", vfkit_sock_str, mac, 0, krun::NetFlags::VFKIT)
+        krun::NetDevice::new_unixgram_path("net0", &vfkit_sock, mac, 0, krun::NetFlags::VFKIT)
             .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))?;
 
     Ok((net_sock_str, net_device))
@@ -205,13 +205,8 @@ fn do_setup_and_enter(
         "FreeBSD:vfs.root.mountfrom=cd9660:/dev/vtbd0 -mq init_path=/init-freebsd KRUN_CONFIG_MOUNTFROM=cd9660:/dev/iso9660/KRUN_CONFIG".to_string(),
     );
 
-    let payload = krun::Payload::load_external(
-        kernel_path.to_str().context("kernel path not UTF-8")?,
-        kernel_format,
-        None,
-        &cmdline,
-    )
-    .map_err(|e| anyhow::anyhow!("Payload::load_external: {e}"))?;
+    let payload = krun::Payload::load_external(kernel_path, kernel_format, None, &cmdline)
+        .map_err(|e| anyhow::anyhow!("Payload::load_external: {e}"))?;
 
     let stdout = std::io::stdout();
     let mut console_builder = krun::ConsoleDevice::builder();
@@ -224,21 +219,13 @@ fn do_setup_and_enter(
         .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
     // vtbd0: rootfs ISO (init-freebsd + guest-agent)
-    let mut rootfs_block = krun::BlockDevice::new(
-        "vtbd0",
-        rootfs_path.to_str().context("rootfs path not UTF-8")?,
-        krun::DiskFormat::Raw,
-    )
-    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd0: {e}"))?;
+    let mut rootfs_block = krun::BlockDevice::new("vtbd0", rootfs_path, krun::DiskFormat::Raw)
+        .map_err(|e| anyhow::anyhow!("BlockDevice vtbd0: {e}"))?;
     rootfs_block.set_read_only(true);
 
     // vtbd1: config ISO (named by KRUN_CONFIG_MOUNTFROM on the kernel command line)
-    let mut config_block = krun::BlockDevice::new(
-        "vtbd1",
-        config_iso.to_str().context("config iso path not UTF-8")?,
-        krun::DiskFormat::Raw,
-    )
-    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd1: {e}"))?;
+    let mut config_block = krun::BlockDevice::new("vtbd1", config_iso, krun::DiskFormat::Raw)
+        .map_err(|e| anyhow::anyhow!("BlockDevice vtbd1: {e}"))?;
     config_block.set_read_only(true);
 
     let mut devices = krun::MmioDeviceManager::new();

@@ -769,6 +769,8 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_arch = "x86_64", target_os = "linux", not(feature = "tee")))]
+    use std::path::Path;
 
     #[cfg(all(target_arch = "x86_64", target_os = "linux", not(feature = "tee")))]
     #[test]
@@ -781,7 +783,7 @@ mod tests {
             .unwrap()
             .ram_mib(1)
             .unwrap()
-            .payload(Payload::load_firmware("unused", "").unwrap())
+            .payload(Payload::load_firmware(Path::new("unused"), "").unwrap())
             .devices(PciDeviceManager::new());
         let result = builder.build();
 
@@ -802,7 +804,7 @@ mod tests {
 
         let mut builder = VmmBuilder::new();
         builder
-            .payload(Payload::load_firmware("unused", "").unwrap())
+            .payload(Payload::load_firmware(Path::new("unused"), "").unwrap())
             .devices(PciDeviceManager::new())
             .ram_mib(1)
             .unwrap();
@@ -828,7 +830,7 @@ mod tests {
             .unwrap()
             .ram_mib(1)
             .unwrap()
-            .payload(Payload::load_firmware("unused", "").unwrap())
+            .payload(Payload::load_firmware(Path::new("unused"), "").unwrap())
             .devices(PciDeviceManager::new())
             .devices(MmioDeviceManager::new());
 

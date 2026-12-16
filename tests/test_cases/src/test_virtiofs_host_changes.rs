@@ -83,7 +83,7 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
 
-            let mut fs_dev = krun::FsDevice::new(TAG, shared.to_str().unwrap())
+            let mut fs_dev = krun::FsDevice::new(TAG, &shared)
                 .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
             fs_dev
                 .set_cache_timeouts(0, 0)
@@ -92,7 +92,7 @@ mod host {
 
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
                 .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
-            vsock.add_unix_port(CONTROL_PORT, control_sock.to_str().unwrap(), false);
+            vsock.add_unix_port(CONTROL_PORT, &control_sock, false);
             devices.add(vsock);
 
             let mut builder = krun::VmmBuilder::new();

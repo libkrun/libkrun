@@ -8,6 +8,8 @@
 
 use std::borrow::Cow;
 use std::fmt;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 
 use crate::oci_schema::OciSchema;
 #[cfg(unix)]
@@ -137,7 +139,7 @@ pub(crate) struct GuestFile {
 /// Host endpoint of the guest control server.
 #[cfg(unix)]
 pub(crate) struct ControlEndpoint {
-    pub socket_path: String,
+    pub socket_path: PathBuf,
     pub vsock_port: u32,
 }
 
@@ -308,7 +310,7 @@ impl Config {
 pub struct Builder {
     inner: ConfigSchema,
     #[cfg(unix)]
-    control_socket: Option<String>,
+    control_socket: Option<PathBuf>,
     #[cfg(unix)]
     control_vsock_port: u32,
 }
@@ -448,8 +450,8 @@ impl Builder {
     /// when the workload runs as PID 1.
     #[cfg(unix)]
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn control_socket(&mut self, path: &str) -> &mut Self {
-        self.control_socket = Some(path.to_string());
+    pub fn control_socket(&mut self, path: &Path) -> &mut Self {
+        self.control_socket = Some(path.to_path_buf());
         self
     }
 
@@ -562,18 +564,18 @@ mod tests {
         let mut builder = Config::builder();
         builder
             .args(&["/bin/sh"])
-            .control_socket("/run/krun-init.sock");
+            .control_socket(Path::new("/run/krun-init.sock"));
         let cfg = builder.build();
         assert_eq!(
             parse_config_json(&cfg)["control_server"],
             serde_json::json!({"vsock_port": DEFAULT_VSOCK_PORT})
         );
         let control = cfg.control.as_ref().unwrap();
-        assert_eq!(control.socket_path, "/run/krun-init.sock");
+        assert_eq!(control.socket_path, Path::new("/run/krun-init.sock"));
 
         let mut builder = Config::builder();
         builder
-            .control_socket("/run/krun-init.sock")
+            .control_socket(Path::new("/run/krun-init.sock"))
             .control_vsock_port(1024);
         let cfg = builder.build();
         assert_eq!(
