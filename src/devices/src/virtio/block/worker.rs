@@ -9,6 +9,7 @@ use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::result;
+use std::sync::Arc;
 use std::thread;
 use utils::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
 use utils::eventfd::EventFd;
@@ -59,23 +60,26 @@ pub struct DiscardWriteData {
 // Safe because DiscardWriteData only contains plain data.
 unsafe impl ByteValued for DiscardWriteData {}
 
-pub struct BlockWorker {
+pub struct BlockQueueWorker {
+    queue_index: u16,
     device_queue: DeviceQueue,
     interrupt: InterruptTransport,
     mem: GuestMemoryMmap,
-    disk: DiskProperties,
+    disk: Arc<DiskProperties>,
     stop_fd: EventFd,
 }
 
-impl BlockWorker {
+impl BlockQueueWorker {
     pub fn new(
+        queue_index: u16,
         device_queue: DeviceQueue,
         interrupt: InterruptTransport,
         mem: GuestMemoryMmap,
-        disk: DiskProperties,
+        disk: Arc<DiskProperties>,
         stop_fd: EventFd,
     ) -> Self {
         Self {
+            queue_index,
             device_queue,
             interrupt,
             mem,
@@ -86,7 +90,7 @@ impl BlockWorker {
 
     pub fn run(self) -> thread::JoinHandle<()> {
         thread::Builder::new()
-            .name("block worker".into())
+            .name(format!("block worker {}", self.queue_index))
             .spawn(|| self.work())
             .unwrap()
     }
@@ -155,7 +159,7 @@ impl BlockWorker {
             .queue
             .needs_notification(&self.mem)
             .unwrap()
-            && let Err(e) = self.interrupt.try_signal_used_queue()
+            && let Err(e) = self.interrupt.try_signal_used_queue_on(self.queue_index)
         {
             error!("error signalling queue: {e:?}");
         }
@@ -163,14 +167,19 @@ impl BlockWorker {
 
     fn process_virtio_queues(&mut self) {
         let mem = self.mem.clone();
+        let mut completions = 0;
         loop {
             self.device_queue.queue.disable_notification(&mem).unwrap();
             while let Some(head) = self.device_queue.queue.pop(&mem) {
                 self.dispatch_request(&mem, head);
+                completions += 1;
             }
             if !self.device_queue.queue.enable_notification(&mem).unwrap() {
                 break;
             }
+        }
+        if completions > 0 {
+            self.signal_used_queue();
         }
     }
 
@@ -181,13 +190,11 @@ impl BlockWorker {
             Err(e) => {
                 error!("invalid descriptor chain: {e:?}");
                 self.add_used(head_index, 0);
-                self.signal_used_queue();
                 return;
             }
         };
         let Some(data_len) = writer.available_bytes().checked_sub(1) else {
             self.add_used(head_index, 0);
-            self.signal_used_queue();
             return;
         };
         let status_writer = writer.split_at(data_len).unwrap();
@@ -242,7 +249,6 @@ impl BlockWorker {
             }
         };
         self.add_used(head_index, (len + status_len) as u32);
-        self.signal_used_queue();
     }
 
     fn process_request(
@@ -345,12 +351,18 @@ impl BlockWorker {
 
 #[cfg(test)]
 mod tests {
+    use super::super::device::Block;
+    use super::super::{DiskFormat, SyncMode};
     use super::*;
     use crate::legacy::DummyIrqChip;
+    use crate::virtio::VirtioDevice;
     use crate::virtio::descriptor_utils::{DescriptorType, create_descriptor_chain};
+    use crate::virtio::device::{InterruptHandler, InterruptType};
     use crate::virtio::queue::tests::VirtQueue;
     use imago::{DynStorage, FormatAccess, Storage, StorageOpenOptions, file::File, raw::Raw};
-    use std::sync::{Arc, RwLock};
+    use std::fs;
+    use std::sync::{Arc, Mutex, RwLock};
+    use std::time::{Duration, Instant};
     use tempfile::NamedTempFile;
     use utils::eventfd::EFD_NONBLOCK;
     use vm_memory::{Bytes, GuestAddress};
@@ -425,9 +437,10 @@ mod tests {
                 mem.write_slice(&[0xbb; 512], data_addr).unwrap();
                 mem.write_obj(0xff_u8, status_addr).unwrap();
             }
-            let disk = test_disk(false);
+            let disk = Arc::new(test_disk(false));
             let disk_file = Arc::clone(&disk.file);
-            let mut worker = BlockWorker::new(
+            let mut worker = BlockQueueWorker::new(
+                0,
                 DeviceQueue::new(
                     queue.create_queue(),
                     Arc::new(EventFd::new(EFD_NONBLOCK).unwrap()),
@@ -501,10 +514,189 @@ mod tests {
                 ..Default::default()
             };
 
-            assert!(BlockWorker::process_request(header, &mut reader, &mut writer, &disk).is_err());
+            assert!(
+                BlockQueueWorker::process_request(header, &mut reader, &mut writer, &disk).is_err()
+            );
             let mut data = [0u8; 512];
             disk.file.read().unwrap().read(&mut data[..], 0).unwrap();
             assert_eq!(data, [0x11; 512]);
         }
+    }
+
+    #[derive(Default)]
+    struct RecordingInterrupt {
+        signalled_queues: Mutex<Vec<u16>>,
+        shared_signals: Mutex<usize>,
+    }
+
+    impl RecordingInterrupt {
+        fn signalled_queues(&self) -> Vec<u16> {
+            self.signalled_queues.lock().unwrap().clone()
+        }
+
+        fn shared_signals(&self) -> usize {
+            *self.shared_signals.lock().unwrap()
+        }
+    }
+
+    impl InterruptHandler for RecordingInterrupt {
+        fn try_signal(&self, _interrupt: InterruptType) -> Result<(), crate::Error> {
+            *self.shared_signals.lock().unwrap() += 1;
+            Ok(())
+        }
+
+        fn try_signal_queue(&self, queue_index: u16) -> Result<(), crate::Error> {
+            self.signalled_queues.lock().unwrap().push(queue_index);
+            Ok(())
+        }
+    }
+
+    fn wait_for(message: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition() {
+            assert!(Instant::now() < deadline, "{message}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn submit_read(
+        mem: &GuestMemoryMmap,
+        queue: &VirtQueue,
+        dtable_addr: GuestAddress,
+        buf_addr: GuestAddress,
+        sector: u64,
+    ) {
+        create_descriptor_chain(
+            mem,
+            dtable_addr,
+            buf_addr,
+            vec![
+                (DescriptorType::Readable, 16),
+                (DescriptorType::Writable, 513),
+            ],
+            0,
+        )
+        .unwrap();
+        mem.write_obj(
+            RequestHeader {
+                request_type: VIRTIO_BLK_T_IN,
+                sector,
+                ..Default::default()
+            },
+            buf_addr,
+        )
+        .unwrap();
+        queue.avail.ring[0].set(0);
+        queue.avail.idx.set(1);
+    }
+
+    fn submit_write(
+        mem: &GuestMemoryMmap,
+        queue: &VirtQueue,
+        dtable_addr: GuestAddress,
+        buf_addr: GuestAddress,
+        sector: u64,
+        data: u8,
+    ) {
+        create_descriptor_chain(
+            mem,
+            dtable_addr,
+            buf_addr,
+            vec![
+                (DescriptorType::Readable, 16),
+                (DescriptorType::Readable, 512),
+                (DescriptorType::Writable, 1),
+            ],
+            0,
+        )
+        .unwrap();
+        mem.write_obj(
+            RequestHeader {
+                request_type: VIRTIO_BLK_T_OUT,
+                sector,
+                ..Default::default()
+            },
+            buf_addr,
+        )
+        .unwrap();
+        mem.write_slice(&[data; 512], GuestAddress(buf_addr.0 + 16))
+            .unwrap();
+        queue.avail.ring[0].set(0);
+        queue.avail.idx.set(1);
+    }
+
+    #[test]
+    fn two_queues_complete_on_their_own_used_rings() {
+        let backing = NamedTempFile::new().unwrap();
+        backing.as_file().set_len(0x10000).unwrap();
+        backing.as_file().write_all(&[0x11; 512]).unwrap();
+
+        let mut block = Block::new(
+            "two-queues".to_string(),
+            None,
+            CacheType::Unsafe,
+            backing.path().to_path_buf(),
+            DiskFormat::Raw,
+            false,
+            false,
+            SyncMode::None,
+            2,
+        )
+        .unwrap();
+
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x100000)]).unwrap();
+        let queue0 = VirtQueue::new(GuestAddress(0), &mem, 16);
+        let queue1 = VirtQueue::new(GuestAddress(0x2000), &mem, 16);
+        let kick0 = Arc::new(EventFd::new(EFD_NONBLOCK).unwrap());
+        let kick1 = Arc::new(EventFd::new(EFD_NONBLOCK).unwrap());
+        let interrupts = Arc::new(RecordingInterrupt::default());
+        let interrupt = InterruptTransport::from_handler(interrupts.clone());
+
+        // Queue 0 reads sector 0, queue 1 overwrites sector 1.
+        submit_read(&mem, &queue0, GuestAddress(0), GuestAddress(0x1000), 0);
+        submit_write(
+            &mem,
+            &queue1,
+            GuestAddress(0x2000),
+            GuestAddress(0x3000),
+            1,
+            0xcc,
+        );
+
+        let queues = vec![
+            DeviceQueue::new(queue0.create_queue(), kick0.clone()),
+            DeviceQueue::new(queue1.create_queue(), kick1.clone()),
+        ];
+        block.activate(mem.clone(), interrupt, queues).unwrap();
+        kick0.write(1).unwrap();
+        kick1.write(1).unwrap();
+
+        wait_for("queue 0 never completed", || queue0.used.idx.get() == 1);
+        wait_for("queue 1 never completed", || queue1.used.idx.get() == 1);
+        wait_for("queues were never signalled", || {
+            interrupts.signalled_queues().len() == 2
+        });
+
+        assert_eq!(queue0.used.ring[0].get().len, 513);
+        assert_eq!(mem.read_obj::<u8>(GuestAddress(0x1010)).unwrap(), 0x11);
+        assert_eq!(
+            mem.read_obj::<u8>(GuestAddress(0x1210)).unwrap(),
+            VIRTIO_BLK_S_OK as u8
+        );
+        assert_eq!(queue1.used.ring[0].get().len, 1);
+        assert_eq!(
+            mem.read_obj::<u8>(GuestAddress(0x3210)).unwrap(),
+            VIRTIO_BLK_S_OK as u8
+        );
+        let mut signalled = interrupts.signalled_queues();
+        signalled.sort_unstable();
+        assert_eq!(signalled, [0, 1]);
+        assert_eq!(interrupts.shared_signals(), 0);
+
+        assert!(block.reset());
+        assert!(!block.is_activated());
+
+        let disk_content = fs::read(backing.path()).unwrap();
+        assert_eq!(disk_content[512..1024], [0xcc; 512]);
     }
 }
