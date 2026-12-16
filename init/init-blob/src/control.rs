@@ -114,10 +114,10 @@ pub struct ExecRequest {
 impl ExecRequest {
     /// Start describing a process; `program` is the path of the executable
     /// inside the guest.
-    pub fn new(program: &str) -> Self {
+    pub fn new(program: &[u8]) -> Self {
         Self {
             spec: ExecSpec {
-                program: program.to_string(),
+                program: program.to_vec(),
                 ..ExecSpec::default()
             },
         }
@@ -141,8 +141,8 @@ impl ExecRequest {
 
     /// Set the working directory.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn workdir(&mut self, dir: &str) -> &mut Self {
-        self.spec.cwd = Some(dir.to_string());
+    pub fn workdir(&mut self, dir: &[u8]) -> &mut Self {
+        self.spec.cwd = Some(dir.to_vec());
         self
     }
 

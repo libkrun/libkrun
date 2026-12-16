@@ -384,7 +384,7 @@ fn set_nonblocking(fd: BorrowedFd) -> io::Result<()> {
     Ok(())
 }
 
-fn cstring(s: &str, what: &'static str) -> Result<CString, Failure> {
+fn cstring(s: &[u8], what: &'static str) -> Result<CString, Failure> {
     CString::new(s).map_err(|_| failure(libc::EINVAL, what))
 }
 
@@ -402,13 +402,13 @@ fn spawn(spec: &ExecSpec, rlimits: &[ResourceLimit]) -> Result<Child, Failure> {
     } else {
         spec.args
             .iter()
-            .map(|a| cstring(a, "argument"))
+            .map(|a| cstring(a.as_bytes(), "argument"))
             .collect::<Result<_, _>>()?
     };
     let env: Vec<CString> = spec
         .env
         .iter()
-        .map(|e| cstring(e, "environment variable"))
+        .map(|e| cstring(e.as_bytes(), "environment variable"))
         .collect::<Result<_, _>>()?;
     let cwd = spec
         .cwd
@@ -1101,6 +1101,36 @@ mod tests {
         assert_eq!(status, ExitStatus::Exited(7));
         assert_eq!(out, b"/tmp\nbar\n");
         assert_eq!(err, b"err\n");
+    }
+
+    #[test]
+    fn exec_uses_non_utf8_executable_and_working_directory() {
+        use std::env;
+        use std::ffi::OsStr;
+        use std::fs;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+        use std::process;
+
+        let dir = env::temp_dir()
+            .join(format!("krun-exec-{}", process::id()))
+            .with_extension(OsStr::from_bytes(b"work-\xff"));
+        fs::create_dir(&dir).unwrap();
+        let executable = dir.join(OsStr::from_bytes(b"sh-\xfe"));
+        symlink("/bin/sh", &executable).unwrap();
+        let mut spec = sh("pwd -P");
+        spec.program = executable.as_os_str().as_bytes().to_vec();
+        spec.cwd = Some(dir.as_os_str().as_bytes().to_vec());
+        let session = connect(None).exec(&spec).unwrap();
+        let (status, out, _) = run_piped(session, None);
+        let expected = dir.canonicalize().unwrap();
+        fs::remove_file(executable).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(status, ExitStatus::Exited(0));
+        assert_eq!(
+            out.strip_suffix(b"\n").unwrap(),
+            expected.as_os_str().as_bytes()
+        );
     }
 
     #[test]
