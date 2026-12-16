@@ -80,7 +80,18 @@ impl Worker {
     pub fn run(self, backend_config: GpuBackendConfig) {
         thread::Builder::new()
             .name("gpu worker".into())
-            .spawn(|| self.work(backend_config))
+            .spawn(|| {
+                // Like the vCPUs, at the user-initiated class, so a busy host doesn't hold
+                // back the guest's rendering.
+                #[cfg(target_os = "macos")]
+                unsafe {
+                    libc::pthread_set_qos_class_self_np(
+                        libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+                        0,
+                    )
+                };
+                self.work(backend_config)
+            })
             .unwrap();
     }
 

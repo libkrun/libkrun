@@ -458,6 +458,16 @@ impl Vcpu {
         let vcpu_thread = thread::Builder::new()
             .name(format!("fc_vcpu {}", self.cpu_index()))
             .spawn(move || {
+                // A guest that waits on a vCPU waits on the host's scheduler: under CPU load
+                // the default class shares the CPU equally with every busy process. This takes
+                // effect only once the VMM process takes a task role, which lifts the default
+                // cap on a spawned process's threads.
+                unsafe {
+                    libc::pthread_set_qos_class_self_np(
+                        libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+                        0,
+                    )
+                };
                 self.init_thread_local_data()
                     .expect("Cannot cleanly initialize vcpu TLS.");
 
