@@ -1395,13 +1395,17 @@ mod stream_tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_mapped_unix_terminal_teardown() {
+    fn windows_mapped_unix_teardown_and_backpressure() {
         use crate::Error;
         use crate::virtio::device::{InterruptHandler, InterruptType};
         use std::io::{Read, Write};
         use std::net::{Shutdown, TcpStream};
+        use std::sync::atomic::Ordering;
         use std::time::Duration;
-        use windows_sys::Win32::Networking::WinSock::{SD_RECEIVE, shutdown};
+        use windows_sys::Win32::Networking::WinSock::{
+            SD_RECEIVE, SOCKET_ERROR, WSAEWOULDBLOCK, WSAGetLastError, send as winsock_send,
+            shutdown,
+        };
 
         struct NoopInterrupt;
         impl InterruptHandler for NoopInterrupt {
@@ -1428,13 +1432,14 @@ mod stream_tests {
                 .unwrap()
                 .as_nanos()
         )));
+        const SEND_BUDGET: usize = 64;
         let mut muxer = VsockMuxer::new(
             3,
             None,
             Some(HashMap::from([(host_port, (path.0.clone(), false))])),
             TsiFlags::empty(),
             None,
-            None,
+            Some(SEND_BUDGET),
         )
         .unwrap();
         let mut listener = UnixAcceptorProxy::new(0, &path.0, host_port).unwrap();
@@ -1614,6 +1619,62 @@ mod stream_tests {
             u32::from_le(mem.read_obj(GuestAddress(0x2300 + 32)).unwrap()),
             uapi::VSOCK_FLAGS_SHUTDOWN_SEND
         );
+
+        send(&mut muxer, uapi::VSOCK_OP_RST, 0, &[]);
+        let (key, mut peer) = connect(&mut muxer, &mut poll);
+        assert!(matches!(
+            muxer.rxq.lock().unwrap().pop(),
+            Some(MuxerRx::OpResponse { .. })
+        ));
+
+        let mut prefilled = 0;
+        {
+            let proxies = muxer.proxy_map.read().unwrap();
+            let proxy = proxies.get(&id).unwrap().lock().unwrap();
+            let socket = proxy.as_raw_fd() as usize;
+            let filler = [0xa5; 4096];
+            while prefilled < defs::CONN_TX_BUF_SIZE {
+                let count =
+                    unsafe { winsock_send(socket, filler.as_ptr(), filler.len() as i32, 0) };
+                if count == SOCKET_ERROR {
+                    assert_eq!(unsafe { WSAGetLastError() }, WSAEWOULDBLOCK);
+                    break;
+                }
+                assert!(count > 0);
+                prefilled += count as usize;
+            }
+            assert!(
+                prefilled < defs::CONN_TX_BUF_SIZE,
+                "host socket did not fill"
+            );
+        }
+
+        let budget = muxer.rxq.lock().unwrap().send_budget.clone();
+        send(&mut muxer, uapi::VSOCK_OP_RW, 0, b"first");
+        send(&mut muxer, uapi::VSOCK_OP_RW, 0, b"second");
+        assert_eq!(budget.load(Ordering::Relaxed), SEND_BUDGET - 11);
+        assert!(!muxer.has_pending_rx());
+
+        // The peer can free space before shutdown changes the polling mask.
+        let mut filler = vec![0; prefilled];
+        peer.read_exact(&mut filler).unwrap();
+        send(
+            &mut muxer,
+            uapi::VSOCK_OP_SHUTDOWN,
+            uapi::VSOCK_FLAGS_SHUTDOWN_SEND | uapi::VSOCK_FLAGS_SHUTDOWN_RCV,
+            &[],
+        );
+        assert_eq!(muxer.proxy_map.read().unwrap().get(&id).unwrap().key, key);
+
+        let event = dispatch(&mut poll);
+        assert_eq!(event.data(), key.token);
+        assert!(event.event_set().contains(EventSet::OUT));
+        let mut received = [0; 11];
+        peer.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"firstsecond");
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert!(muxer.proxy_map.read().unwrap().get(&id).is_none());
+        assert_eq!(budget.load(Ordering::Relaxed), SEND_BUDGET);
     }
 
     #[cfg(unix)]

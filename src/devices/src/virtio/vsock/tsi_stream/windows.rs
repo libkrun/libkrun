@@ -10,7 +10,7 @@ use windows_sys::Win32::Networking::WinSock::{
     AF_INET6, AF_UNIX, FIONBIO, INVALID_SOCKET, IPPROTO_IPV6, IPV6_V6ONLY, SD_RECEIVE, SD_SEND,
     SOCK_STREAM, SOCKADDR, SOCKET, SOCKET_ERROR, WSAEINTR, WSAESHUTDOWN, WSAEWOULDBLOCK,
     WSAGetLastError, accept, bind, closesocket, connect, getpeername, getsockname, ioctlsocket,
-    listen, recv, send, setsockopt, shutdown, socket,
+    listen, recv, setsockopt, shutdown, socket,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -137,31 +137,7 @@ fn sock(proxy: &super::TsiStreamProxy) -> SOCKET {
     proxy.fd.as_raw_socket() as SOCKET
 }
 
-pub(crate) fn try_write(fd: &OwnedSocket, buf: &[u8]) -> io::Result<usize> {
-    let sock = fd.as_raw_socket() as SOCKET;
-    let mut written = 0;
-    // A short successful send alone does not arrange another FD_WRITE wakeup.
-    while written < buf.len() {
-        let remaining = &buf[written..];
-        let res = unsafe { send(sock, remaining.as_ptr() as _, remaining.len() as i32, 0) };
-        if res == SOCKET_ERROR {
-            let error = unsafe { WSAGetLastError() };
-            if written > 0 && error == WSAEWOULDBLOCK {
-                break;
-            }
-            return Err(io::Error::from_raw_os_error(error));
-        }
-        if res == 0 {
-            return Err(io::ErrorKind::WriteZero.into());
-        }
-        written += res as usize;
-    }
-    Ok(written)
-}
-
-pub(crate) fn is_retryable_write_error(err: &io::Error) -> bool {
-    err.raw_os_error() == Some(WSAEWOULDBLOCK)
-}
+pub(super) use super::super::windows::{is_retryable_write_error, try_write};
 
 pub(super) fn shutdown_write(fd: &OwnedSocket) {
     let res = unsafe { shutdown(fd.as_raw_socket() as SOCKET, SD_SEND) };

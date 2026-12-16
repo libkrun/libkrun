@@ -11,6 +11,8 @@ use super::muxer_rxq::MuxerRxQ;
 use super::packet::{TsiAcceptReq, TsiConnectReq, TsiListenReq, VsockPacket};
 
 use super::proxy::{AsRawFd, OwnedFd, Proxy, ProxyError, ProxyStatus, ProxyUpdate, RawFd, RecvPkt};
+#[cfg(windows)]
+use super::send_queue::SendQueue;
 
 #[cfg(windows)]
 use utils::epoll::Epoll;
@@ -32,6 +34,8 @@ const READ_EVENTS: EventSet = EventSet::IN;
 #[cfg(windows)]
 use windows::READ_EVENTS;
 
+const SHUTDOWN_MASK: u32 = uapi::VSOCK_FLAGS_SHUTDOWN_RCV | uapi::VSOCK_FLAGS_SHUTDOWN_SEND;
+
 // Fields are marked pub(crate) so the OS submodules can access them
 pub struct UnixProxy {
     pub(crate) id: u64,
@@ -49,13 +53,55 @@ pub struct UnixProxy {
     pub(crate) peer_fwd_cnt: Wrapping<u32>,
     pub(crate) peer_buf_alloc: u32,
     pub(crate) tx_cnt: Wrapping<u32>,
+    #[cfg(unix)]
     pub(crate) last_tx_cnt_sent: Wrapping<u32>,
+    #[cfg(windows)]
+    send_queue: SendQueue,
     pub(crate) push_cnt: Wrapping<u32>,
     pub(crate) rx_cnt: Wrapping<u32>,
     rx_starved: bool,
 }
 
 impl UnixProxy {
+    fn has_pending_tx(&self) -> bool {
+        #[cfg(windows)]
+        {
+            !self.send_queue.is_empty()
+        }
+        #[cfg(unix)]
+        {
+            false
+        }
+    }
+
+    fn event_interest(&self) -> EventSet {
+        let mut events = EventSet::empty();
+        let receive_open = !self.host_read_closed;
+        #[cfg(windows)]
+        let receive_open = receive_open && self.peer_shutdown & uapi::VSOCK_FLAGS_SHUTDOWN_RCV == 0;
+        if self.status == ProxyStatus::Connected && receive_open && !self.rx_starved {
+            events |= READ_EVENTS;
+        }
+        #[cfg(windows)]
+        if self.has_pending_tx() {
+            events |= EventSet::OUT | EventSet::HANG_UP;
+        }
+        events
+    }
+
+    fn polling_change(&self, previous: EventSet) -> Option<(u64, RawFd, EventSet)> {
+        let events = self.event_interest();
+        (events != previous).then(|| (self.id, self.as_raw_fd(), events))
+    }
+
+    fn close(&mut self) -> ProxyUpdate {
+        self.push_reset();
+        ProxyUpdate {
+            signal_queue: true,
+            ..self.reset()
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: u64,
@@ -67,6 +113,8 @@ impl UnixProxy {
         path: PathBuf,
     ) -> Result<Self, ProxyError> {
         let fd = sys::create_socket(id)?;
+        #[cfg(windows)]
+        let send_budget = rxq.lock().unwrap().send_budget.clone();
         Ok(UnixProxy {
             id,
             cid,
@@ -83,7 +131,10 @@ impl UnixProxy {
             peer_fwd_cnt: Wrapping(0),
             peer_buf_alloc: 0,
             tx_cnt: Wrapping(0),
+            #[cfg(unix)]
             last_tx_cnt_sent: Wrapping(0),
+            #[cfg(windows)]
+            send_queue: SendQueue::new(defs::CONN_TX_BUF_SIZE, send_budget),
             push_cnt: Wrapping(0),
             rx_cnt: Wrapping(0),
             rx_starved: false,
@@ -102,6 +153,8 @@ impl UnixProxy {
         rxq: Arc<Mutex<MuxerRxQ>>,
     ) -> Self {
         debug!("new_reverse: id={id} local_port={local_port} peer_port={peer_port}");
+        #[cfg(windows)]
+        let send_budget = rxq.lock().unwrap().send_budget.clone();
         UnixProxy {
             id,
             cid,
@@ -117,7 +170,10 @@ impl UnixProxy {
             rx_cnt: Wrapping(0),
             rx_starved: false,
             tx_cnt: Wrapping(0),
+            #[cfg(unix)]
             last_tx_cnt_sent: Wrapping(0),
+            #[cfg(windows)]
+            send_queue: SendQueue::new(defs::CONN_TX_BUF_SIZE, send_budget),
             peer_buf_alloc: 0,
             peer_fwd_cnt: Wrapping(0),
             push_cnt: Wrapping(0),
@@ -318,9 +374,10 @@ impl Proxy for UnixProxy {
             return ProxyUpdate::default();
         }
 
+        let previous = self.event_interest();
         self.status = ProxyStatus::Connected;
         ProxyUpdate {
-            polling: (!self.rx_starved).then(|| (self.id, self.as_raw_fd(), READ_EVENTS)),
+            polling: self.polling_change(previous),
             ..Default::default()
         }
     }
@@ -341,26 +398,22 @@ impl Proxy for UnixProxy {
     }
 
     fn shutdown(&mut self, pkt: &VsockPacket) -> ProxyUpdate {
-        const SHUTDOWN_MASK: u32 = uapi::VSOCK_FLAGS_SHUTDOWN_RCV | uapi::VSOCK_FLAGS_SHUTDOWN_SEND;
-
         let shutdown = pkt.flags() & SHUTDOWN_MASK;
         if shutdown == 0 || self.peer_shutdown == SHUTDOWN_MASK {
             return ProxyUpdate::default();
         }
 
+        let previous = self.event_interest();
         self.peer_shutdown |= shutdown;
         sys::do_shutdown(self, pkt);
 
-        if self.peer_shutdown != SHUTDOWN_MASK {
-            return ProxyUpdate::default();
+        if self.peer_shutdown == SHUTDOWN_MASK && !self.has_pending_tx() {
+            return self.close();
         }
-
-        self.push_reset();
-        let mut update = self.release();
-        self.status = ProxyStatus::Closed;
-        update.polling = Some((self.id, self.as_raw_fd(), EventSet::empty()));
-        update.signal_queue = true;
-        update
+        ProxyUpdate {
+            polling: self.polling_change(previous),
+            ..Default::default()
+        }
     }
 
     fn release(&mut self) -> ProxyUpdate {
@@ -384,10 +437,9 @@ impl Proxy for UnixProxy {
     }
 
     fn resume_rx(&mut self) -> Option<(u64, RawFd, EventSet)> {
-        let was_starved = self.rx_starved;
+        let previous = self.event_interest();
         self.rx_starved = false;
-        (was_starved && self.status == ProxyStatus::Connected)
-            .then(|| (self.id, self.as_raw_fd(), READ_EVENTS))
+        self.polling_change(previous)
     }
 }
 
