@@ -16,11 +16,14 @@ pub fn load(path: Option<&str>) -> Result<ConfigSchema> {
 
 /// The first tmpfs mount whose destination is not already mounted.
 #[cfg(target_os = "linux")]
-pub fn tmpfs_destination(mounts: &[Mount], is_mount_point: impl Fn(&str) -> bool) -> Option<&str> {
+pub fn tmpfs_destination(
+    mounts: &[Mount],
+    is_mount_point: impl Fn(&[u8]) -> bool,
+) -> Option<&[u8]> {
     mounts
         .iter()
-        .find(|m| m.fs_type == "tmpfs" && m.source == "tmpfs" && !is_mount_point(&m.destination))
-        .map(|m| m.destination.as_str())
+        .find(|m| m.fs_type == "tmpfs" && m.source == b"tmpfs" && !is_mount_point(&m.destination))
+        .map(|m| m.destination.as_slice())
 }
 
 /// The workload's environment: the configured entries, with defaults for

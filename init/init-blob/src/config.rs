@@ -379,8 +379,8 @@ impl Builder {
 
     /// Set the guest working directory.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn workdir(&mut self, dir: &str) -> &mut Self {
-        self.inner.process.cwd = Some(dir.to_string());
+    pub fn workdir(&mut self, dir: &[u8]) -> &mut Self {
+        self.inner.process.cwd = Some(dir.to_vec());
         self
     }
 
@@ -393,11 +393,11 @@ impl Builder {
 
     /// Add a mount specification.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
-    pub fn mount(&mut self, destination: &str, fs_type: &str, source: &str) -> &mut Self {
+    pub fn mount(&mut self, destination: &[u8], fs_type: &str, source: &[u8]) -> &mut Self {
         self.inner.mounts.push(Mount {
-            destination: destination.to_string(),
+            destination: destination.to_vec(),
             fs_type: fs_type.to_string(),
-            source: source.to_string(),
+            source: source.to_vec(),
         });
         self
     }
@@ -467,12 +467,12 @@ impl Builder {
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn root_disk_remount(
         &mut self,
-        device: &str,
+        device: &[u8],
         fstype: Option<&str>,
         options: Option<&str>,
     ) -> &mut Self {
         self.inner.root_disk = Some(RootDisk {
-            device: device.to_string(),
+            device: device.to_vec(),
             fstype: fstype.map(str::to_string),
             options: options.map(str::to_string),
         });
@@ -530,8 +530,8 @@ mod tests {
         builder
             .args(&["/usr/bin/bash", "--login"])
             .env_vars(&["HOME=/root", "TERM=xterm-256color"])
-            .workdir("/home/user")
-            .mount("/tmp", "tmpfs", "tmpfs")
+            .workdir(b"/home/user")
+            .mount(b"/tmp", "tmpfs", b"tmpfs")
             .rlimit(Resource::Nofile, 0, 0);
         let cfg = builder.build();
 
@@ -540,7 +540,7 @@ mod tests {
             json["process"]["args"],
             serde_json::json!(["/usr/bin/bash", "--login"])
         );
-        assert_eq!(json["process"]["cwd"], "/home/user");
+        assert_eq!(json["process"]["cwd"], serde_json::json!(b"/home/user"));
         assert_eq!(json["mounts"][0]["type"], "tmpfs");
         assert_eq!(
             json["process"]["env"],
@@ -592,6 +592,7 @@ mod tests {
         let parsed = parse_config_json(&cfg);
         assert_eq!(parsed["process"]["args"], serde_json::json!(["/bin/sh"]));
         assert_eq!(parsed["hostname"], "box");
+        assert_eq!(parsed["process"]["cwd"], serde_json::json!(b"/"));
     }
 
     #[test]
@@ -624,16 +625,30 @@ mod tests {
     }
 
     #[test]
+    fn guest_paths_round_trip_without_utf8() {
+        let mut builder = Config::builder();
+        builder
+            .workdir(b"/work-\xff")
+            .mount(b"/mnt-\xfe", "bind", b"/src-\xfd")
+            .root_disk_remount(b"/dev/\xfc", None, None);
+        let config: ConfigSchema = serde_json::from_slice(builder.build().config_bytes()).unwrap();
+        assert_eq!(config.process.cwd.unwrap(), b"/work-\xff");
+        assert_eq!(config.mounts[0].destination, b"/mnt-\xfe");
+        assert_eq!(config.mounts[0].source, b"/src-\xfd");
+        assert_eq!(config.root_disk.unwrap().device, b"/dev/\xfc");
+    }
+
+    #[test]
     fn root_disk_is_serialized() {
         let mut builder = Config::builder();
         builder
             .env_var("FOO=bar")
-            .root_disk_remount("/dev/vda", Some("ext4"), None);
+            .root_disk_remount(b"/dev/vda", Some("ext4"), None);
         let cfg = builder.build();
         let json = parse_config_json(&cfg);
         assert_eq!(
             json["root_disk"],
-            serde_json::json!({"device": "/dev/vda", "fstype": "ext4", "options": null})
+            serde_json::json!({"device": b"/dev/vda", "fstype": "ext4", "options": null})
         );
         assert_eq!(json["process"]["env"], serde_json::json!(["FOO=bar"]));
     }

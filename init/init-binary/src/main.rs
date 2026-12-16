@@ -141,7 +141,7 @@ fn start() -> Result<()> {
 
     env::apply_hostname(cfg.hostname.as_deref());
     if let Some(workdir) = cfg.process.cwd {
-        unistd::chdir(workdir.as_str()).with_context(|| format!("chdir to {workdir}"))?;
+        unistd::chdir(workdir.as_slice()).with_context(|| format!("chdir to {workdir:?}"))?;
     }
 
     #[cfg(feature = "timesync")]

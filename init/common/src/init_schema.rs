@@ -14,17 +14,17 @@ use serde::{Deserialize, Serialize};
 pub struct ProcessConfig {
     pub args: Vec<String>,
     pub env: Vec<String>,
-    pub cwd: Option<String>,
+    pub cwd: Option<Vec<u8>>,
 }
 
 /// A mount specification.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
-    pub destination: String,
+    pub destination: Vec<u8>,
     #[serde(rename = "type")]
     pub fs_type: String,
-    pub source: String,
+    pub source: Vec<u8>,
 }
 
 /// Resources supported by Linux or FreeBSD guests. Availability depends on the guest OS.
@@ -91,7 +91,7 @@ pub struct Rlimit {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RootDisk {
-    pub device: String,
+    pub device: Vec<u8>,
     pub fstype: Option<String>,
     pub options: Option<String>,
 }
@@ -176,7 +176,7 @@ mod tests {
 
         let mut config = default_config();
         config["mounts"] = json!([{
-            "destination": "/tmp", "type": "tmpfs", "source": "tmpfs", "options": "ro",
+            "destination": b"/tmp", "type": "tmpfs", "source": b"tmpfs", "options": "ro",
         }]);
         assert!(parse(config).is_err());
 

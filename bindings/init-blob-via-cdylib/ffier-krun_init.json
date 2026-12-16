@@ -515,7 +515,7 @@
             {
               "name": "dir",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             }
           ],
@@ -557,7 +557,7 @@
             {
               "name": "destination",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             },
             {
@@ -569,7 +569,7 @@
             {
               "name": "source",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             }
           ],
@@ -740,7 +740,7 @@
             {
               "name": "device",
               "param_kind": "regular",
-              "type": "str",
+              "type": "[u8]",
               "ref_kind": "shared"
             },
             {

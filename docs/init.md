@@ -14,6 +14,8 @@ libkrun provides guest initialization through the `init/` subsystem. In a standa
 
 `init-binary` is the binary executed by the guest kernel at boot. It is statically compiled for the guest target (e.g. `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, or `x86_64-unknown-freebsd`).
 
+The Rust API accepts host filesystem paths as `&Path`. Guest overlay names, working directories, mount sources and destinations, and root disk device names use `&[u8]`. Pass the bytes without a terminating NUL. The internal configuration stores these paths as byte arrays. OCI input still uses JSON strings, which the builder converts to their UTF-8 bytes.
+
 The guest init follows these steps at startup.
 1. Ensures standard I/O descriptors (stdin, stdout, stderr) are open.
 2. On Linux, mounts the TEE root disk when applicable, then mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
