@@ -56,6 +56,8 @@ pub struct AugmentFs<T> {
     /// Maps virtual inode number → (mode, inode data). One-shot entries are
     /// removed from this map on release.
     inodes: RwLock<HashMap<Inode, VirtualEntry<'static>>>,
+    /// When set, enables the virtiofs exit-code ioctl (`0x7602`).
+    exit_code: Option<Arc<AtomicI32>>,
 }
 
 impl<T: FileSystem<Inode = Inode, Handle = Handle>> AugmentFs<T> {
@@ -68,6 +70,7 @@ impl<T: FileSystem<Inode = Inode, Handle = Handle>> AugmentFs<T> {
         inner: T,
         inode_alloc: &InodeAllocator,
         entries: Vec<VirtualDirEntry<'static>>,
+        exit_code: Option<Arc<AtomicI32>>,
     ) -> Self {
         let mut name_to_inode = HashMap::new();
         let mut inodes = HashMap::new();
@@ -84,6 +87,7 @@ impl<T: FileSystem<Inode = Inode, Handle = Handle>> AugmentFs<T> {
             inner,
             name_to_inode: RwLock::new(name_to_inode),
             inodes: RwLock::new(inodes),
+            exit_code,
         }
     }
 
@@ -758,21 +762,20 @@ impl<T: FileSystem<Inode = Inode, Handle = Handle>> FileSystem for AugmentFs<T> 
         arg: u64,
         in_size: u32,
         out_size: u32,
-        exit_code: &Arc<AtomicI32>,
     ) -> io::Result<Vec<u8>> {
         // We can't use nix::request_code_none here since it's system-dependent
         // and we need the value from Linux.
         const VIRTIO_IOC_EXIT_CODE_REQ: u32 = 0x7602;
 
-        match cmd {
-            VIRTIO_IOC_EXIT_CODE_REQ => {
-                exit_code.store(arg as i32, Ordering::SeqCst);
-                Ok(Vec::new())
-            }
-            _ => self.inner.ioctl(
-                ctx, inode, handle, flags, cmd, arg, in_size, out_size, exit_code,
-            ),
+        if cmd == VIRTIO_IOC_EXIT_CODE_REQ
+            && let Some(exit_code) = &self.exit_code
+        {
+            exit_code.store(arg as i32, Ordering::SeqCst);
+            return Ok(Vec::new());
         }
+
+        self.inner
+            .ioctl(ctx, inode, handle, flags, cmd, arg, in_size, out_size)
     }
 }
 
@@ -855,6 +858,7 @@ mod tests {
                     content: VirtualEntryContent::File { data: b"virtual" },
                 },
             }],
+            None,
         )
     }
 
@@ -918,5 +922,29 @@ mod tests {
         })
         .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn exit_code_ioctl_disabled_without_target() {
+        let fs = overlay_fs(false);
+        let err = fs
+            .ioctl(CTX, fuse::ROOT_ID, 0, 0, 0x7602, 42, 0, 0)
+            .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(bindings::LINUX_ENOSYS));
+    }
+
+    #[test]
+    fn exit_code_ioctl_stores_code_when_enabled() {
+        let exit_code = Arc::new(AtomicI32::new(i32::MAX));
+        let fs = AugmentFs::new(
+            DirectoryFs,
+            &Arc::new(InodeAllocator::new()),
+            Vec::new(),
+            Some(exit_code.clone()),
+        );
+
+        fs.ioctl(CTX, fuse::ROOT_ID, 0, 0, 0x7602, 42, 0, 0)
+            .unwrap();
+        assert_eq!(exit_code.load(Ordering::SeqCst), 42);
     }
 }

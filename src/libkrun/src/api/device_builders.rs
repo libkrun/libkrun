@@ -830,12 +830,10 @@ impl<'vmm> FsDevice<'vmm> {
         host_path: Option<PathBuf>,
         read_only: bool,
     ) -> Result<Self, ConfigurationError> {
-        let exit_code = Arc::new(AtomicI32::new(i32::MAX));
         let fs = devices::virtio::Fs::new(
             tag.to_string(),
             PermissionSemantics::LinuxComplete,
             host_path,
-            exit_code.clone(),
             read_only,
             Vec::new(),
         )
