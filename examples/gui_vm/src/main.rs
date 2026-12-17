@@ -402,18 +402,8 @@ fn krun_thread(
     }
 
     // Configure all input devices
-    for handle in &input_device_handles {
-        let config_backend = handle.get_config();
-        let event_provider_backend = handle.get_events();
-
-        let input_device = krun::InputDevice::new(
-            &raw const config_backend as *const std::ffi::c_void,
-            std::mem::size_of_val(&config_backend),
-            &raw const event_provider_backend as *const std::ffi::c_void,
-            std::mem::size_of_val(&event_provider_backend),
-        )
-        .map_err(|e| anyhow::anyhow!("InputDevice::new: {e}"))?;
-        devices.add(input_device);
+    for backend in input_device_handles {
+        devices.add(krun::InputDevice::new(backend));
     }
 
     let mut builder = krun::VmmBuilder::new();

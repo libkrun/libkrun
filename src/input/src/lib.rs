@@ -1,55 +1,30 @@
-#![cfg(not(target_os = "windows"))]
+//! The input backend vocabulary. Input devices are not supported on Windows:
+//! there the crate only provides the exported metadata, so a library that
+//! registers the vocabulary still builds, and the C header leaves it out.
 
-mod rust_to_c;
-
-use bitflags::bitflags;
-pub use rust_to_c::*;
+#[cfg(unix)]
 use std::cmp::max;
-
-mod c_to_rust;
-pub use c_to_rust::{
-    InputConfigBackend, InputConfigInstance, InputEventProviderBackend, InputEventProviderInstance,
-};
+#[cfg(unix)]
+pub use utils::event::EventRx;
 
 use thiserror::Error;
 
-#[allow(
-    non_upper_case_globals,
-    non_snake_case,
-    non_camel_case_types,
-    dead_code,
-    unused_variables
-)]
-mod header {
-    include!(concat!(env!("OUT_DIR"), "/input_header.rs"));
-}
-
-bitflags! {
-    pub struct ConfigFeatures: u64 {
-        const QUERY = header::KRUN_INPUT_EVENT_PROVIDER_FEATURE_QUEUE as u64;
-    }
-}
-
-bitflags! {
-    pub struct EventProviderFeatures: u64 {
-        const QUEUE  = header::KRUN_INPUT_EVENT_PROVIDER_FEATURE_QUEUE as u64;
-    }
-}
-
-#[derive(Error, Debug)]
-#[repr(i32)]
+#[derive(Error, Debug, ffier::FfiError)]
+#[non_exhaustive]
 pub enum InputBackendError {
-    #[error("Backend implementation error")]
-    InternalError = header::KRUN_INPUT_ERR_INTERNAL,
-    #[error("Try again later")]
-    Again = header::KRUN_INPUT_ERR_EAGAIN,
+    #[error("Unspecified backend error")]
+    #[ffier(code = 1)]
+    UnspecifiedError,
     #[error("Method not supported")]
-    MethodNotSupported = header::KRUN_INPUT_ERR_METHOD_UNSUPPORTED,
+    #[ffier(code = 2)]
+    MethodNotSupported,
     #[error("Invalid parameter")]
-    InvalidParam = header::KRUN_INPUT_ERR_INVALID_PARAM,
+    #[ffier(code = 3)]
+    InvalidParam,
 }
 
 /// Input event types matching Linux input event types
+#[ffier::export(cfg = "unix")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 pub enum InputEventType {
@@ -64,6 +39,7 @@ pub enum InputEventType {
     Rep = 0x14, // EV_REP
 }
 
+#[cfg(unix)]
 impl TryFrom<u16> for InputEventType {
     type Error = ();
 
@@ -83,18 +59,95 @@ impl TryFrom<u16> for InputEventType {
     }
 }
 
+#[cfg(unix)]
 impl From<InputEventType> for u16 {
     fn from(val: InputEventType) -> Self {
         val as u16
     }
 }
 
-pub type InputEvent = header::krun_input_event;
-pub type InputDeviceIds = header::krun_input_device_ids;
-pub type InputAbsInfo = header::krun_input_absinfo;
+#[ffier::export(cfg = "unix")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct InputEvent {
+    pub type_: u16,
+    pub code: u16,
+    pub value: i32,
+}
+
+#[ffier::export(cfg = "unix")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct InputDeviceIds {
+    pub bustype: u16,
+    pub vendor: u16,
+    pub product: u16,
+    pub version: u16,
+}
+
+#[ffier::export(cfg = "unix")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct InputAbsInfo {
+    pub min: i32,
+    pub max: i32,
+    pub fuzz: i32,
+    pub flat: i32,
+    pub res: i32,
+}
+
+/// Configuration queries are serialized but may run on different vCPU threads.
+/// Buffer queries return the number of bytes written. Bitmaps use the least
+/// significant bit of the first byte for code zero.
+#[ffier::export(cfg = "unix")]
+pub trait InputBackend: Send {
+    type EventSource: InputEventSource;
+
+    #[ffier(index = 0)]
+    fn device_name(&self, name_buf: &mut [u8]) -> Result<u8, InputBackendError>;
+
+    #[ffier(index = 1)]
+    fn serial_number(&self, name_buf: &mut [u8]) -> Result<u8, InputBackendError>;
+
+    #[ffier(index = 2)]
+    fn device_ids(&self, ids: &mut InputDeviceIds) -> Result<(), InputBackendError>;
+
+    #[ffier(index = 3)]
+    fn event_capabilities(
+        &self,
+        event_type: u8,
+        bitmap_buf: &mut [u8],
+    ) -> Result<u8, InputBackendError>;
+
+    #[ffier(index = 4)]
+    fn abs_info(&self, abs_axis: u8, abs_info: &mut InputAbsInfo) -> Result<(), InputBackendError>;
+
+    #[ffier(index = 5)]
+    fn properties(&self, properties: &mut [u8]) -> Result<u8, InputBackendError>;
+
+    /// Called on the input worker once per activation. The worker drops the
+    /// source before another activation. Configuration queries may continue
+    /// while the source is active.
+    #[ffier(index = 6)]
+    fn create_event_source(&mut self) -> Result<Self::EventSource, InputBackendError>;
+}
+
+#[ffier::export(cfg = "unix")]
+pub trait InputEventSource {
+    /// Return a readiness-only event (read_size = 0). The descriptor must
+    /// remain valid until the source is dropped. The source clears readiness
+    /// as events are consumed.
+    #[ffier(index = 0)]
+    fn notification_event(&self) -> Result<EventRx<'_>, InputBackendError>;
+
+    /// Returns immediately, with None when no events are available.
+    #[ffier(index = 1)]
+    fn next_event(&mut self) -> Result<Option<InputEvent>, InputBackendError>;
+}
 
 /// Writes the specific bits in bitmap, given the indices of the bits
 /// Return the "length" of the newly constructed bitmap
+#[cfg(unix)]
 pub fn write_bitmap(bitmap: &mut [u8], active_bits: &[u16]) -> u8 {
     let mut max_byte: u8 = 0;
     for idx in active_bits {

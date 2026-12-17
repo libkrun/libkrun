@@ -244,7 +244,7 @@ Run the Windows unit suite separately from the repository root.
 ```powershell
 $env:Path = 'C:\Program Files\LLVM\bin;' + $env:Path
 $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-cargo test --locked --workspace --features 'krun-input/bindgen_clang_runtime,krun-display/bindgen_clang_runtime'
+cargo test --locked --workspace --features 'krun-display/bindgen_clang_runtime'
 ```
 
 ## Adding tests
