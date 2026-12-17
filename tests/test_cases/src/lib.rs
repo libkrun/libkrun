@@ -94,6 +94,11 @@ mod test_init_control;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_init_control::TestInitControl;
 
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_init_oci_user;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_init_oci_user::TestInitOciUser;
+
 #[cfg(all(
     any(unix, all(windows, feature = "static-linking")),
     any(feature = "host", target_os = "linux")
@@ -416,6 +421,20 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new(
             "init-control-pid1",
             Box::new(TestInitControl { pid1: true }),
+        ),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new(
+            "init-oci-user",
+            Box::new(TestInitOciUser {
+                optional_fields: true,
+            }),
+        ),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new(
+            "init-oci-user-defaults",
+            Box::new(TestInitOciUser {
+                optional_fields: false,
+            }),
         ),
         #[cfg(feature = "host")]
         TestCase::new(
