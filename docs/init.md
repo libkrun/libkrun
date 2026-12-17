@@ -14,11 +14,13 @@ libkrun provides guest initialization through the `init/` subsystem. In a standa
 
 `init-binary` is the binary executed by the guest kernel at boot. It is statically compiled for the guest target (e.g. `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, or `x86_64-unknown-freebsd`).
 
+The Rust API accepts host filesystem paths as `&Path`. Guest overlay names, working directories, mount sources and destinations, and root disk device names use `&[u8]`. Pass the bytes without a terminating NUL. The internal configuration stores these paths as byte arrays. OCI input still uses JSON strings, which the builder converts to their UTF-8 bytes.
+
 The guest init follows these steps at startup.
 1. Ensures standard I/O descriptors (stdin, stdout, stderr) are open.
 2. On Linux, mounts the TEE root disk when applicable, then mounts essential pseudofilesystems (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/dev/shm`, `/sys/fs/cgroup`).
 3. Reads `/.krun_config` from the initial root filesystem. On FreeBSD, the `KRUN_CONFIG_MOUNTFROM=<fstype>:<device>` kernel argument names a disk that init mounts at `/mnt`, and the file is `/mnt/krun_config`. Without the argument it reads `/.krun_config` from the root filesystem.
-4. Checks that a workload command is present and resolves resource limits for the guest OS. On Linux, mounts the block device and pivots root if requested through `Builder::set_root_disk_remount`.
+4. Checks that a workload command is present and resolves resource limits for the guest OS. On Linux, mounts the block device and pivots root if requested through `Builder::root_disk_remount`.
 5. Sets up guest networking (DHCP or TSI dummy interface).
 6. Applies the hostname and changes working directory.
 7. Rewires stdio to configured virtio-console ports (`krun-stdin`, `krun-stdout`, `krun-stderr`).
@@ -31,7 +33,7 @@ While the virtio-fs root is available, init reports exit code 127 if the command
 `init-blob` is the host-side manager and configuration builder:
 
 - **Host Payload Ownership**: The host `init-blob` crate owns the embedded guest binary data and the serialized configuration buffer (`Config`).
-- **Filesystem Overlay Injection (`Config::apply`)**: When `config.apply(&mut overlay, &mut payload)` is invoked, it writes the embedded init binary (at `/init.krun`) and the configuration file (`/.krun_config`) as in-memory files into `FsOverlay` (the virtio-fs overlay), and appends `init=/init.krun` to the kernel command line in `Payload`.
+- **Filesystem Overlay Injection (`Config::apply`)**: When `config.apply(&mut overlay, &mut payload)` is invoked, it writes the embedded init binary (at `/init.krun`) and the configuration file (`/.krun_config`) as in-memory files into `FsOverlay` (the virtio-fs overlay), enables the overlay's exit-code ioctl (`set_exit_code_ioctl(true)`), and appends `init=/init.krun` to the kernel command line in `Payload`.
 - **Lifetime Requirement**: Because `apply` passes borrowed memory pointers into `FsOverlay` that are read when the guest boots and executes `/init.krun`, the Rust `Config` (or C `KrunInitConfig` handle) **must remain allocated for the entire lifetime of the VM**.
 - **OCI Spec Ingestion**: Provides `Builder::from_oci_json()` to convert standard container `config.json` specifications into guest initialization structures.
 - **FFI Bridge**: Exports the `libkrun_init` C ABI using ffier (`ffier::library_definition!("krun_init", ...)`).
@@ -49,6 +51,8 @@ for the VM's lifetime, as with other overlay files. When
 serve the port before replacing itself with the workload. A workload running
 as PID 1 must handle `SIGTERM` or wait for it explicitly to respond to a stop
 request. Windows builds do not expose the control channel API.
+
+The executable and working directory in `ExecRequest` are guest path bytes. Arguments and environment variables are UTF-8 strings.
 
 On the host, `Controller::open(path, timeout_ms)` waits for guest init to answer
 on that socket. `Controller::exec_pipes` starts a process with duplicated stdio
@@ -78,8 +82,8 @@ guest process receives SIGHUP. Pipe input is drained before EOF.
 ### 3. Cross-Crate Symbol Resolution
 
 When `krun-init-blob` is consumed as a standalone shared library (`libkrun_init.so`) or built with `feature = "ffi"`:
-- It interacts with `libkrun` without compile-time linkage by using foreign handle types (`FsOverlay`, `Payload`) from `libkrun-via-libc`.
-- In `Config::apply`, `init-blob` dynamically resolves required `libkrun` functions (such as `krun_fs_overlay_add_file` and `krun_payload_append_cmdline`) from the process's global symbol table by default using `libkrun_via_libc::ffi::require()`.
+- It interacts with `libkrun` without compile-time linkage by using foreign handle types (`FsOverlay`, `Payload`) from `libkrun-via-cdylib`.
+- In `Config::apply`, `init-blob` dynamically resolves required `libkrun` functions (such as `krun_fs_overlay_add_file` and `krun_payload_append_cmdline`) from the process's global symbol table by default using `libkrun_via_cdylib::ffi::require()`.
 - When built with `feature = "krun"` (the default, e.g. in-tree static Rust builds), `init-blob` links directly against `krun::FsOverlay` and `krun::Payload` types without dynamic symbol lookups.
 
 The `krun` and `ffi` backends are mutually exclusive; shared-library builds use `--no-default-features` to disable `krun`.
@@ -91,3 +95,5 @@ Provides a Rust client for `libkrun_init.so`, generated at build time from `bind
 ### 5. `init/aws-nitro` (AWS Nitro Enclaves Init)
 
 > **Important**: `init/aws-nitro` is an entirely separate, standalone init implementation. It is **unrelated** to the `init-binary` / `init-blob` architecture described above.
+
+`NitroConfig` accepts host paths as `&Path` and guest paths as `&[u8]`. The current Nitro backend requires UTF-8 for `rootfs` and `exec_path`. Guest init launches the first argument in `args` and measures `exec_path` separately. The backend ignores `workdir` and `rlimits`.

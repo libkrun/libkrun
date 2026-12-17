@@ -21,14 +21,14 @@ input = ["krun_input", "devices/input"]
 aws-nitro = ["devices/aws-nitro", "dep:aws-nitro", "aws-nitro/aws-nitro", "dep:nitro-enclaves"]
 vhost-user = ["devices/vhost-user", "krun_display"]
 timesync = ["devices/timesync"]
-ffi = ["serde_json", "dep:ffier", "dep:ffier-builtins", "devices/ffi"]
+ffi = ["serde_json", "dep:env_logger", "dep:ffier", "dep:ffier-builtins", "devices/ffi"]
 tsi-fault-injection = ["devices/tsi-fault-injection"]
 
 [dependencies]
 bitfield = { version = "0.19.4", optional = true }
 bitflags = "2.10.0"
 crossbeam-channel = ">=0.5.15"
-env_logger = "0.11"
+env_logger = { version = "0.11", optional = true }
 flate2 = "1.0.35"
 ffier = { workspace = true, optional = true }
 ffier-builtins = { workspace = true, optional = true }

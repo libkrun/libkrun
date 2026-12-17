@@ -102,7 +102,6 @@ mod host {
     use crate::common::{build_init_config, setup_standard_devices};
     use crate::{ShouldRun, Test, TestOutcome, TestSetup};
     use anyhow::{Context, ensure};
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
     use std::env;
     use std::fs;
@@ -121,7 +120,7 @@ mod host {
 
     #[cfg(feature = "dynamic-linking")]
     fn symbols_available() -> bool {
-        use krun::ffi::Symbol;
+        use krun::ffier::Symbol;
         [
             Symbol::KrunVsockDeviceNew,
             Symbol::KrunVsockDeviceDestroy,
@@ -833,22 +832,20 @@ mod host {
                     | Application::Dnsmasq
                     | Application::DnsmasqWildcard
             ) {
-                vsock
-                    .add_port_forward(&format!("{GUEST_PORT}:{port}"))
-                    .map_err(|e| anyhow::anyhow!("port forward: {e}"))?;
+                vsock.add_port_forward(GUEST_PORT, port);
             }
             devices.add(vsock);
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(2)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
                 .map_err(|e| anyhow::anyhow!("RAM: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("VM: {e}"))?;
-            vmm.run();
-            unreachable!()
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("VM: {e}"))?;
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _setup: TestSetup) -> TestOutcome {

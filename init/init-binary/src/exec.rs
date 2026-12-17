@@ -1,15 +1,17 @@
 use std::ffi::CString;
 #[cfg(target_os = "linux")]
+use std::fs;
+use std::io;
+#[cfg(target_os = "linux")]
 use std::mem;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process;
-#[cfg(target_os = "linux")]
-use std::{fs, io};
 
 use crate::rlimit::ResourceLimit;
+use krun_init_common::init_schema::User;
 use nix::errno::Errno;
 #[cfg(target_os = "linux")]
 use nix::fcntl::{self, OFlag};
@@ -90,11 +92,12 @@ pub fn run_workload(
     argv: &[String],
     env: &[String],
     rlimits: &[ResourceLimit],
+    user: Option<&User>,
     as_pid1: bool,
     #[cfg(target_os = "linux")] control_server: Option<crate::server::Server>,
 ) -> ! {
     if as_pid1 {
-        shutdown(exec_workload(argv, env, rlimits));
+        shutdown(exec_workload(argv, env, rlimits, user));
     }
 
     match unsafe { unistd::fork() } {
@@ -102,7 +105,7 @@ pub fn run_workload(
             eprintln!("fork: {e}");
             shutdown(125);
         }
-        Ok(ForkResult::Child) => process::exit(exec_workload(argv, env, rlimits)),
+        Ok(ForkResult::Child) => process::exit(exec_workload(argv, env, rlimits, user)),
         Ok(ForkResult::Parent { child }) => {
             #[cfg(target_os = "linux")]
             if let Some(server) = control_server
@@ -153,7 +156,12 @@ fn execve_path(path: &Path, argv: &[CString], c_env: &[CString]) -> Errno {
     errno
 }
 
-fn exec_workload(argv: &[String], env: &[String], rlimits: &[ResourceLimit]) -> i32 {
+fn exec_workload(
+    argv: &[String],
+    env: &[String],
+    rlimits: &[ResourceLimit],
+    user: Option<&User>,
+) -> i32 {
     #[cfg(target_os = "linux")]
     if let Err(e) = setup_redirects() {
         eprintln!("read virtio-ports directory: {e}");
@@ -166,6 +174,21 @@ fn exec_workload(argv: &[String], env: &[String], rlimits: &[ResourceLimit]) -> 
         if let Err(e) = limit.apply() {
             eprintln!("setrlimit {:?}: {e}", limit.name());
             return 125;
+        }
+    }
+
+    if let Some(u) = user {
+        let ok = unsafe {
+            if let Some(m) = u.umask {
+                libc::umask(m as _);
+            }
+            libc::setgroups(u.additional_gids.len() as _, u.additional_gids.as_ptr()) == 0
+                && libc::setgid(u.gid) == 0
+                && libc::setuid(u.uid) == 0
+        };
+        if !ok {
+            eprintln!("Could not switch to user: {}", io::Error::last_os_error());
+            return 126;
         }
     }
 

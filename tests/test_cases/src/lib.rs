@@ -94,6 +94,11 @@ mod test_init_control;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_init_control::TestInitControl;
 
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_init_oci_user;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_init_oci_user::TestInitOciUser;
+
 #[cfg(all(
     any(unix, all(windows, feature = "static-linking")),
     any(feature = "host", target_os = "linux")
@@ -115,6 +120,11 @@ mod test_vsock_unix_half_close;
     all(windows, feature = "static-linking")
 ))]
 use test_vsock_unix_half_close::TestVsockUnixHalfClose;
+
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_vsock_unix_slow_reader;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_vsock_unix_slow_reader::TestVsockUnixSlowReader;
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_tsi_tcp_guest_connect;
@@ -201,6 +211,11 @@ use test_pjdfstest::TestPjdfstest;
 mod test_virtiofs_misc;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_virtiofs_misc::TestVirtioFsMisc;
+
+#[cfg(target_os = "linux")]
+mod test_virtiofs_readdirplus_refs;
+#[cfg(target_os = "linux")]
+use test_virtiofs_readdirplus_refs::TestVirtiofsReaddirplusRefs;
 
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 mod test_virtiofs_fixed_owner;
@@ -401,9 +416,25 @@ fn unix_test_cases() -> Vec<TestCase> {
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("init-control", Box::new(TestInitControl { pid1: false })),
         #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new("vsock-unix-slow-reader", Box::new(TestVsockUnixSlowReader)),
+        #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new(
             "init-control-pid1",
             Box::new(TestInitControl { pid1: true }),
+        ),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new(
+            "init-oci-user",
+            Box::new(TestInitOciUser {
+                optional_fields: true,
+            }),
+        ),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new(
+            "init-oci-user-defaults",
+            Box::new(TestInitOciUser {
+                optional_fields: false,
+            }),
         ),
         #[cfg(feature = "host")]
         TestCase::new(
@@ -706,6 +737,11 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
+        #[cfg(target_os = "linux")]
+        TestCase::new(
+            "virtiofs-readdirplus-refs",
+            Box::new(TestVirtiofsReaddirplusRefs),
+        ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-fixed-owner", Box::new(TestVirtiofsFixedOwner)),
         #[cfg(any(feature = "host", target_os = "linux"))]

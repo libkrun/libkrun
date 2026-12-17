@@ -14,17 +14,31 @@ use serde::{Deserialize, Serialize};
 pub struct ProcessConfig {
     pub args: Vec<String>,
     pub env: Vec<String>,
-    pub cwd: Option<String>,
+    pub cwd: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<User>,
+}
+
+/// OCI runtime-spec "user" object.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub uid: u32,
+    pub gid: u32,
+    #[serde(default)]
+    pub additional_gids: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub umask: Option<u32>,
 }
 
 /// A mount specification.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
-    pub destination: String,
+    pub destination: Vec<u8>,
     #[serde(rename = "type")]
     pub fs_type: String,
-    pub source: String,
+    pub source: Vec<u8>,
 }
 
 /// Resources supported by Linux or FreeBSD guests. Availability depends on the guest OS.
@@ -91,7 +105,7 @@ pub struct Rlimit {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RootDisk {
-    pub device: String,
+    pub device: Vec<u8>,
     pub fstype: Option<String>,
     pub options: Option<String>,
 }
@@ -143,6 +157,7 @@ mod tests {
                 args: vec!["/bin/sh".into()],
                 env: vec!["A=1".into()],
                 cwd: Some("/".into()),
+                user: None,
             },
             mounts: vec![Mount {
                 destination: "/tmp".into(),
@@ -176,7 +191,7 @@ mod tests {
 
         let mut config = default_config();
         config["mounts"] = json!([{
-            "destination": "/tmp", "type": "tmpfs", "source": "tmpfs", "options": "ro",
+            "destination": b"/tmp", "type": "tmpfs", "source": b"tmpfs", "options": "ro",
         }]);
         assert!(parse(config).is_err());
 

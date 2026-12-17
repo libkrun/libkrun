@@ -179,13 +179,13 @@ int main(int argc, char *const argv[])
         KrunInitError err;
         KrunInitBuilder builder = krun_init_config_builder();
 
-        krun_init_builder_arg(&builder, KRUN_STR(command));
+        krun_init_builder_arg(builder, KRUN_STR(command));
         if (command_args) {
             for (int i = 0; command_args[i]; i++)
-                krun_init_builder_arg(&builder, KRUN_STR(command_args[i]));
+                krun_init_builder_arg(builder, KRUN_STR(command_args[i]));
         }
 
-        KrunInitConfig config = krun_init_builder_build(&builder);
+        KrunInitConfig config = krun_init_builder_build(builder);
         CHECK_INIT(krun_init_config_apply(config, overlay, payload, &err));
     }
 
@@ -198,9 +198,8 @@ int main(int argc, char *const argv[])
 
         // You could also use the controlling terminal of this process in the guest:
         /*
-        uint32_t port_idx;
         int host_tty = open("/dev/tty", O_RDWR);
-        CHECK(krun_console_builder_add_tty_port(cb, KRUN_STR("host_tty"), host_tty, &port_idx, &krun_err));
+        CHECK(krun_console_builder_add_tty_port(cb, KRUN_STR("host_tty"), host_tty, &krun_err));
         */
 
         int num_consoles = 3;
@@ -215,8 +214,7 @@ int main(int argc, char *const argv[])
                 perror("create_tmux_tty");
                 return 1;
             }
-            uint32_t port_idx;
-            CHECK(krun_console_builder_add_tty_port(cb, KRUN_STR(port_name), tmux_fd, &port_idx, &krun_err));
+            CHECK(krun_console_builder_add_tty_port(cb, KRUN_STR(port_name), tmux_fd, &krun_err));
         }
 
         int in_fd, out_fd;
@@ -224,8 +222,7 @@ int main(int argc, char *const argv[])
             perror("create_fifo_inout");
             return 1;
         }
-        uint32_t port_idx;
-        CHECK(krun_console_builder_add_inout_port(cb, KRUN_STR("fifo_inout"), in_fd, out_fd, NULL, &port_idx, &krun_err));
+        CHECK(krun_console_builder_add_inout_port(cb, KRUN_STR("fifo_inout"), in_fd, out_fd, NULL, &krun_err));
 
         fprintf(stderr, "\n=== Console ports configured ===\n");
         for (int i = 0; i < num_consoles; i++) {
@@ -241,7 +238,7 @@ int main(int argc, char *const argv[])
 
     // Configure the root filesystem via virtiofs.
     {
-        CHECK(KrunFsDevice rootfs = krun_fs_device_new(KRUN_STR("/dev/root"), KRUN_STR(root_dir), &krun_err));
+        CHECK(KrunFsDevice rootfs = krun_fs_device_new(KRUN_STR("/dev/root"), KRUN_PATH(root_dir), &krun_err));
         krun_fs_device_set_overlay(rootfs, overlay);
         krun_mmio_device_manager_add(devices, rootfs);
     }
@@ -256,12 +253,12 @@ int main(int argc, char *const argv[])
 
     // Build the VM.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, 4, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, 4096, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
+    CHECK(krun_vmm_builder_vcpus(builder, 4, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, 4096, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
-    krun_vmm_run(vmm);
-    return 0;
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
+    CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
+    return -1;
 }

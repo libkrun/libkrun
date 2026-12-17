@@ -19,7 +19,6 @@ impl TestTsiTcpGuestListen {
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
     use std::thread;
 
@@ -39,24 +38,22 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::HIJACK_INET)
-                .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
-            vsock
-                .add_port_forward(&format!("{PORT}:{PORT}"))
-                .map_err(|e| anyhow::anyhow!("add_port_forward: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
+            vsock.add_port_forward(PORT, PORT);
             devices.add(vsock);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

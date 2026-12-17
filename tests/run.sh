@@ -65,9 +65,9 @@ if [ -z "${KRUN_TEST_FREEBSD_KERNEL_PATH}" ]; then
 	mkdir -p "${FREEBSD_KERNEL_DIR}"
 
 	if [ "$ARCH" = "x86_64" ]; then
-		# Use Firecracker-optimized FreeBSD kernel for x86_64
-		FREEBSD_KERNEL_URL="https://github.com/acj/freebsd-firecracker/releases/download/v0.8.1/freebsd-kern.bin"
-		FREEBSD_KERNEL_PATH="${FREEBSD_KERNEL_DIR}/freebsd-kern.bin"
+		FREEBSD_KERNEL_VERSION="v0.10.1"
+		FREEBSD_KERNEL_URL="https://github.com/acj/freebsd-firecracker/releases/download/${FREEBSD_KERNEL_VERSION}/freebsd-kern.bin"
+		FREEBSD_KERNEL_PATH="${FREEBSD_KERNEL_DIR}/freebsd-kern-${FREEBSD_KERNEL_VERSION}.bin"
 	else
 		# Use upstream FreeBSD kernel for aarch64
 		FREEBSD_KERNEL_URL="https://download.freebsd.org/releases/arm64/aarch64/14.4-RELEASE/kernel.txz"

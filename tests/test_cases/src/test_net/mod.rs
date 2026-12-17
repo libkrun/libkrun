@@ -113,8 +113,9 @@ mod host {
     use super::*;
     use crate::common::{init_config_builder, setup_standard_devices_from};
     use crate::{Test, TestOutcome, TestSetup};
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::ffier::Symbol;
 
     use std::{env, io, thread};
 
@@ -135,10 +136,9 @@ mod host {
         setup_backend: fn(&TestSetup) -> anyhow::Result<krun::NetDevice>,
         renew: bool,
     ) -> anyhow::Result<()> {
-        let init_config = init_config_builder(&test_setup, &[])
-            .dhcp(true)
-            .dhcp_renew(renew)
-            .build();
+        let mut init_builder = init_config_builder(&test_setup, &[]);
+        init_builder.dhcp(true).dhcp_renew(renew);
+        let init_config = init_builder.build();
         let stdin = io::stdin();
         let stdout = io::stdout();
         let stderr = io::stderr();
@@ -147,18 +147,18 @@ mod host {
 
         devices.add(setup_backend(&test_setup)?);
 
-        let vmm = krun::VmmBuilder::new()
+        let mut builder = krun::VmmBuilder::new();
+        builder
             .vcpus(1)
-            .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+            .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
             .ram_mib(512)
-            .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+            .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
             .payload(payload)
-            .devices(devices)
-            .build()
-            .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+            .devices(devices);
+        let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-        vmm.run();
-        unreachable!()
+        let error = vmm.run_and_exit().unwrap_err();
+        Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
     }
 
     fn tap_should_run() -> ShouldRun {

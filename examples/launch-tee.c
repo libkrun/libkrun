@@ -85,40 +85,38 @@ int main(int argc, char *const argv[])
     // Use the first positional argument as the disk image containing the root fs.
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("root"),
-            KRUN_STR(argv[optind]), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(argv[optind]), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
 
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("data"),
-            KRUN_STR(argv[optind + 2]), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(argv[optind + 2]), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
 
     // Map port 18000 in the host to 8000 in the guest via TSI.
     {
         CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET, &krun_err));
-        CHECK(krun_vsock_device_add_port_forward(vsock, KRUN_STR("8000:18000"), &krun_err));
+        krun_vsock_device_add_port_forward(vsock, 8000, 18000);
         krun_mmio_device_manager_add(devices, vsock);
     }
 
     // Load the TEE payload from the config file.
-    CHECK(KrunPayload payload = krun_payload_load_krunfw_tee(KRUN_STR(argv[optind + 1]),
-        KRUN_STR(td_shim_path), &krun_err));
+    CHECK(KrunPayload payload = krun_payload_load_krunfw_tee(KRUN_PATH(argv[optind + 1]),
+        KRUN_PATH(td_shim_path), &krun_err));
     krun_payload_append_cmdline(payload, KRUN_STR("init=/init.krun KRUN_RLIMITS=6=4096:8192 KRUN_WORKDIR=/"));
 
     // Build the VM.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, 1, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, 2048, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
-    CHECK(krun_vmm_builder_add_serial_console(&builder, -1, STDOUT_FILENO, &krun_err));
-    CHECK(krun_vmm_builder_split_irqchip(&builder, true, &krun_err));
+    CHECK(krun_vmm_builder_vcpus(builder, 1, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, 2048, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
+    CHECK(krun_vmm_builder_add_serial_console(builder, -1, STDOUT_FILENO, &krun_err));
+    CHECK(krun_vmm_builder_split_irqchip(builder, true, &krun_err));
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
-    krun_vmm_run(vmm); // never returns
-
-    // Not reached.
-    return 0;
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
+    CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
+    return -1;
 }

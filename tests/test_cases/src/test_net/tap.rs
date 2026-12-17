@@ -243,11 +243,6 @@ fn setup_dhcp_backend(
 
     let mac: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
 
-    krun::NetDevice::new_tap(
-        "net0",
-        &tap_name,
-        &mac,
-        crate::test_net::COMPAT_NET_FEATURES,
-    )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    krun::NetDevice::new_tap("net0", &tap_name, mac, crate::test_net::COMPAT_NET_FEATURES)
+        .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))
 }

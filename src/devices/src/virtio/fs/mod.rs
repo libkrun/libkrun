@@ -1,3 +1,10 @@
+//! The experimental VIRTIO_FS_F_SYNC feature (bit 1) appends per-CPU queues
+//! after the hiprio and normal request queues. Device configuration reports the
+//! little-endian sync queue count at byte 44, after the notification buffer
+//! size slot. Synchronous queue i has index 1 + num_request_queues + i and
+//! completes in the notifying vCPU thread.
+//! Hiprio and normal requests use a worker and retain interrupt completions.
+
 mod augment_fs;
 mod device;
 #[allow(dead_code)]
@@ -56,6 +63,13 @@ pub enum CachePolicy {
     /// Keep cached file data across opens. Use this only when the filesystem has exclusive
     /// access to the shared directory.
     Always = 2,
+    /// Like `Auto`, but keep cached data when the host file's mtime, ctime and size have not
+    /// changed since its previous open, so opening a file does not drop pages other guest
+    /// processes have mapped. A host process writing through a shared mapping may not update the
+    /// mtime until the pages are flushed, and the guest can read stale data until then. Use this
+    /// when host processes don't write to the shared files that way. Hosts other than Linux
+    /// treat it as `Auto`.
+    KeepUnchanged = 3,
 }
 
 impl FromStr for CachePolicy {
@@ -66,6 +80,7 @@ impl FromStr for CachePolicy {
             "never" | "Never" | "NEVER" => Ok(CachePolicy::Never),
             "auto" | "Auto" | "AUTO" => Ok(CachePolicy::Auto),
             "always" | "Always" | "ALWAYS" => Ok(CachePolicy::Always),
+            "keep-unchanged" | "KeepUnchanged" | "KEEP_UNCHANGED" => Ok(CachePolicy::KeepUnchanged),
             _ => Err("invalid cache policy"),
         }
     }
@@ -94,19 +109,17 @@ pub enum PermissionSemantics {
 }
 
 mod defs {
-    use super::super::QueueConfig;
-
     pub const FS_DEV_ID: &str = "virtio_fs";
-    pub const NUM_QUEUES: usize = 2;
     pub const QUEUE_SIZE: u16 = 1024;
-    pub static QUEUE_CONFIG: [QueueConfig; NUM_QUEUES] = [QueueConfig::new(QUEUE_SIZE); NUM_QUEUES];
     // High priority queue.
+    #[allow(dead_code)]
     pub const HPQ_INDEX: usize = 0;
     // Request queue.
     pub const REQ_INDEX: usize = 1;
 
     pub mod uapi {
         pub const VIRTIO_ID_FS: u32 = 26;
+        pub const VIRTIO_FS_F_SYNC: u32 = 1;
     }
 }
 

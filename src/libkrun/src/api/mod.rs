@@ -1,8 +1,9 @@
-pub mod device_builders;
-pub mod error;
-pub mod logging;
-pub mod payload;
-pub mod vmm_builder;
+pub(crate) mod device_builders;
+pub(crate) mod error;
+#[cfg(feature = "ffi")]
+pub(crate) mod logging;
+pub(crate) mod payload;
+pub(crate) mod vmm_builder;
 
 #[cfg(feature = "ffi")]
 pub(crate) use ffier::export_bitflags;
@@ -18,8 +19,6 @@ macro_rules! export_bitflags {
 #[cfg(not(feature = "ffi"))]
 pub(crate) use export_bitflags;
 
-#[cfg(feature = "aws-nitro")]
-pub use crate::NitroConfig;
 #[cfg(not(feature = "tee"))]
 pub use device_builders::BalloonDevice;
 #[cfg(feature = "blk")]
@@ -49,10 +48,7 @@ pub use device_builders::RngDevice;
 pub use device_builders::RtcDevice;
 #[cfg(all(feature = "vhost-user", target_os = "linux"))]
 pub use device_builders::VhostUserDevice;
-pub use device_builders::{
-    AttachContext, AttachDevice, DeviceManager, DeviceRequirements, MmioDeviceManager,
-    ResolvedShmRegion, TsiFlags, VsockDevice,
-};
+pub use device_builders::{AttachDevice, DeviceManager, MmioDeviceManager, TsiFlags, VsockDevice};
 pub use device_builders::{ConsoleBuilder, ConsoleDevice, TermSize};
 #[cfg(any(feature = "gpu", feature = "vhost-user"))]
 pub use device_builders::{DisplayBackend, DisplayInfoBuilder};
@@ -64,19 +60,25 @@ pub use devices::virtio::CrossDomainChannel;
 pub use devices::virtio::balloon::FreePageReportingMode;
 #[cfg(feature = "blk")]
 pub use devices::virtio::block::{DiskFormat, SyncMode};
-pub use error::VmmError;
+#[cfg(feature = "ffi")]
+pub use error::LogError;
+pub use error::{
+    ConfigurationError, LibkrunfwAbiMismatchDetails, PayloadError, StartError, VmControlError,
+};
+#[cfg(feature = "ffi")]
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
 pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
 
-#[cfg(feature = "net")]
-pub use devices::virtio::net::device::VirtioNetBackend;
-pub use devices::virtio::port_io;
-
 #[cfg(feature = "ffi")]
 ffier::library_definition!("krun", library_tag = 1,
     primitives_prefix = "krun",
-    crate::api::error::VmmError = 1,
+    // Tag 1 belonged to the former catch-all VmmError.
+    crate::api::error::ConfigurationError = 32,
+    crate::api::error::PayloadError = 33,
+    crate::api::error::StartError = 34,
+    crate::api::error::VmControlError = 35,
+    crate::api::error::LogError = 36,
     crate::api::device_builders::MmioDeviceManager<'_> = 2,
     #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))]
     crate::api::device_builders::PciDeviceManager<'_> = 25,
@@ -144,7 +146,11 @@ ffier::library_definition!("krun", library_tag = 1,
     trait crate::api::device_builders::AttachDevice = 28,
     trait ffier_builtins::PushStr = 12,
     trait ffier_builtins::Error = 13,
-    Error for crate::api::error::VmmError,
+    Error for crate::api::error::ConfigurationError,
+    Error for crate::api::error::PayloadError,
+    Error for crate::api::error::StartError,
+    Error for crate::api::error::VmControlError,
+    Error for crate::api::error::LogError,
     enum crate::vmm::vmm_config::external_kernel::KernelFormat,
     #[cfg(feature = "blk")]
     enum devices::virtio::block::DiskFormat,
@@ -160,6 +166,8 @@ ffier::library_definition!("krun", library_tag = 1,
     enum devices::virtio::fs::PermissionSemantics,
     #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
     enum devices::virtio::fs::CachePolicy,
+    #[cfg(windows)]
+    fn ffier::builtins::path_from_wide,
     fn crate::api::logging::init_log_fn::init_log,
     fn crate::api::vmm_builder::check_nested_virt,
     bitflags crate::api::logging::LogOptions,

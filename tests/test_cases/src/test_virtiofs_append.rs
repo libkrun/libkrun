@@ -17,7 +17,6 @@ const POSITIONED_FILE: &str = "positioned";
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use std::fs::{self, OpenOptions};
@@ -69,27 +68,29 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
 
-            let fs_dev = krun::FsDevice::new(TAG, shared.to_str().unwrap())
+            let fs_dev = krun::FsDevice::new(TAG, &shared)
                 .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
             devices.add(fs_dev);
 
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
                 .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
-            vsock.add_unix_port(CONTROL_PORT, control_sock.to_str().unwrap(), false);
+            vsock.add_unix_port(CONTROL_PORT, &control_sock, false);
             devices.add(vsock);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
                 .ram_mib(512)
                 .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
                 .payload(payload)
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
                 .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, test_setup: TestSetup) -> TestOutcome {

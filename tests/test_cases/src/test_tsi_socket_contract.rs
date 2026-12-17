@@ -33,8 +33,9 @@ mod host {
     use crate::common::{build_init_config, setup_standard_devices};
     use crate::{Test, TestOutcome, TestSetup};
     use anyhow::ensure;
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::ffier::Symbol;
     use nix::sys::socket::{
         AddressFamily, SockFlag, SockType, SockaddrStorage, bind, getsockname, setsockopt, socket,
         sockopt,
@@ -259,26 +260,24 @@ mod host {
                 (INCOMING_TCP, tcp_port),
                 (MAPPED_PUBLICATION, mapped_conflict_port),
             ] {
-                vsock
-                    .add_port_forward(&format!("{guest}:{host}"))
-                    .map_err(|e| anyhow::anyhow!("mapping: {e}"))?;
+                vsock.add_port_forward(guest, host);
             }
             devices.add(vsock);
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(2)
                 .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
                 .map_err(|e| anyhow::anyhow!("memory: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("VM: {e}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("VM: {e}"))?;
             // Darwin leaves connects to bound, non-listening TCP sockets pending.
             drop(refused);
             #[cfg(target_os = "macos")]
             let _keep_pending = pending;
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _setup: TestSetup) -> TestOutcome {

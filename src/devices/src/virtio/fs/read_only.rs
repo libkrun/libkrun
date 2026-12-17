@@ -13,7 +13,6 @@ use crossbeam_channel::Sender;
 use std::ffi::CStr;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::AtomicI32;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
@@ -326,11 +325,9 @@ impl FileSystem for PassthroughFsRo {
         arg: u64,
         in_size: u32,
         out_size: u32,
-        exit_code: &Arc<AtomicI32>,
     ) -> io::Result<Vec<u8>> {
-        self.inner.ioctl(
-            ctx, inode, handle, flags, cmd, arg, in_size, out_size, exit_code,
-        )
+        self.inner
+            .ioctl(ctx, inode, handle, flags, cmd, arg, in_size, out_size)
     }
 
     // --- Write operations rejected with EROFS ---

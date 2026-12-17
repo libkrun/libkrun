@@ -8,11 +8,11 @@ use std::collections::btree_map;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::mem::MaybeUninit;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::mem::{MaybeUninit, offset_of, size_of};
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
-use std::ptr::null_mut;
+use std::path::{Path, PathBuf};
+use std::ptr::{from_mut, null_mut, read_unaligned};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
@@ -72,6 +72,64 @@ struct CachedDirEntry {
     ino: bindings::ino64_t,
     name: Box<[u8]>,
     type_: u8,
+    may_have_override: bool,
+}
+
+// Darwin packs the fields selected in attrlist at 4-byte alignment.
+#[repr(C, packed(4))]
+struct BulkDirEntry {
+    length: u32,
+    returned: libc::attribute_set_t,
+    name: libc::attrreference_t,
+    object_type: u32,
+    ino: u64,
+    data_length: libc::off_t,
+    flags: u64,
+}
+
+impl BulkDirEntry {
+    fn read(bytes: &[u8]) -> Option<(CachedDirEntry, &[u8])> {
+        bytes.get(..size_of::<Self>())?;
+        // The record contains only integers and may not be aligned as a Rust struct.
+        let record = unsafe { read_unaligned(bytes.as_ptr().cast::<Self>()) };
+        let (bytes, remaining) = bytes.split_at_checked(record.length as usize)?;
+        let required = libc::ATTR_CMN_NAME | libc::ATTR_CMN_OBJTYPE | libc::ATTR_CMN_FILEID;
+        if (record.returned.commonattr & required) != required {
+            return None;
+        }
+
+        let name_start =
+            offset_of!(Self, name).checked_add_signed(record.name.attr_dataoffset as isize)?;
+        let name_end = name_start.checked_add(record.name.attr_length as usize)?;
+        let name = CStr::from_bytes_until_nul(bytes.get(name_start..name_end)?).ok()?;
+        let type_ = match record.object_type {
+            1 => libc::DT_REG,  // VREG
+            2 => libc::DT_DIR,  // VDIR
+            3 => libc::DT_BLK,  // VBLK
+            4 => libc::DT_CHR,  // VCHR
+            5 => libc::DT_LNK,  // VLNK
+            6 => libc::DT_SOCK, // VSOCK
+            7 => libc::DT_FIFO, // VFIFO
+            _ => libc::DT_UNKNOWN,
+        };
+        // EF_NO_XATTRS is useful only when the filesystem actually returned the flags.
+        const EF_NO_XATTRS: u64 = 0x00000002;
+        let no_xattrs = (record.returned.forkattr & libc::ATTR_CMNEXT_EXT_FLAGS) != 0
+            && (record.flags & EF_NO_XATTRS) != 0;
+        let has_data =
+            (record.returned.fileattr & libc::ATTR_FILE_DATALENGTH) != 0 && record.data_length != 0;
+        let may_have_override =
+            matches!(type_, libc::DT_REG | libc::DT_UNKNOWN) && !no_xattrs && !has_data;
+        Some((
+            CachedDirEntry {
+                ino: record.ino,
+                name: name.to_bytes().into(),
+                type_,
+                may_have_override,
+            },
+            remaining,
+        ))
+    }
 }
 
 struct DirStream {
@@ -87,17 +145,86 @@ impl DirStream {
         }
     }
 
-    fn get_entry<'a>(&'a self, offset: u64) -> Option<DirEntry<'a>> {
-        self.entries.get(offset as usize).map(|e| DirEntry {
-            ino: e.ino,
-            // offset points to the next entry, not the current one
-            offset: offset + 1,
-            type_: u32::from(e.type_),
-            name: &e.name,
+    fn get_entry(&self, offset: u64) -> Option<(DirEntry<'_>, bool)> {
+        self.entries.get(offset as usize).map(|e| {
+            (
+                DirEntry {
+                    ino: e.ino,
+                    offset: offset + 1,
+                    type_: u32::from(e.type_),
+                    name: &e.name,
+                },
+                e.may_have_override,
+            )
         })
     }
 
-    fn fill_from_fd(&mut self, fd: RawFd) -> io::Result<()> {
+    fn fill_from_fd(&mut self, fd: RawFd, read_overrides: bool) -> io::Result<()> {
+        if read_overrides {
+            if self.fill_bulk(fd).is_some() {
+                return Ok(());
+            }
+            self.entries.clear();
+        }
+        self.fill_readdir(fd, read_overrides)
+    }
+
+    fn fill_bulk(&mut self, fd: RawFd) -> Option<()> {
+        // Darwin does not support mixing getattrlistbulk and readdir on one open stream.
+        let fd = unsafe {
+            libc::openat(
+                fd,
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return None;
+        }
+        let dir = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut attrs = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: libc::ATTR_CMN_RETURNED_ATTRS
+                | libc::ATTR_CMN_NAME
+                | libc::ATTR_CMN_OBJTYPE
+                | libc::ATTR_CMN_FILEID,
+            volattr: 0,
+            dirattr: 0,
+            fileattr: libc::ATTR_FILE_DATALENGTH,
+            forkattr: libc::ATTR_CMNEXT_EXT_FLAGS,
+        };
+        #[repr(align(8))]
+        struct Buffer([u8; 32 * 1024]);
+        let mut buffer = Buffer([0; 32 * 1024]);
+        loop {
+            let count = unsafe {
+                libc::getattrlistbulk(
+                    dir.as_raw_fd(),
+                    from_mut(&mut attrs).cast(),
+                    buffer.0.as_mut_ptr().cast(),
+                    buffer.0.len(),
+                    u64::from(libc::FSOPT_PACK_INVAL_ATTRS | libc::FSOPT_ATTR_CMN_EXTENDED),
+                )
+            };
+            match count {
+                ..0 => return None,
+                0 => return Some(()),
+                _ => {}
+            }
+
+            let mut bytes = buffer.0.as_slice();
+            for _ in 0..count {
+                let (entry, remaining) = BulkDirEntry::read(bytes)?;
+                bytes = remaining;
+                if !matches!(&*entry.name, b"." | b"..") {
+                    self.entries.push(entry);
+                }
+            }
+        }
+    }
+
+    fn fill_readdir(&mut self, fd: RawFd, read_overrides: bool) -> io::Result<()> {
         // fdopendir() takes ownership of the fd, so we need to obtain a new one
         // to be donated.
         let newfd = unsafe { libc::dup(fd) };
@@ -148,7 +275,14 @@ impl DirStream {
             // exact constants (`libc::DT_*`) on macOS, Linux, and FUSE.
             let type_ = unsafe { (*dentry).d_type };
 
-            self.entries.push(CachedDirEntry { ino, name, type_ });
+            let may_have_override =
+                read_overrides && matches!(type_, libc::DT_REG | libc::DT_UNKNOWN);
+            self.entries.push(CachedDirEntry {
+                ino,
+                name,
+                type_,
+                may_have_override,
+            });
         }
 
         unsafe { libc::closedir(dir) };
@@ -255,17 +389,24 @@ fn get_xattr_lstat(
     path: &CString,
     st: bindings::stat64,
 ) -> io::Result<(Option<u32>, Option<u32>, Option<u32>)> {
-    let mut buf: Vec<u8> = vec![0; 32];
     let options = if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
         libc::XATTR_NOFOLLOW
     } else {
         0
     };
+    get_xattr_path(path, options)
+}
+
+fn get_xattr_path(
+    path: &CStr,
+    options: libc::c_int,
+) -> io::Result<(Option<u32>, Option<u32>, Option<u32>)> {
     if !has_override_xattr(|names, len| unsafe {
         libc::listxattr(path.as_ptr(), names, len, options)
     }) {
         return Ok((None, None, None));
     }
+    let mut buf = [0u8; 32];
     let res = unsafe {
         libc::getxattr(
             path.as_ptr(),
@@ -277,13 +418,15 @@ fn get_xattr_lstat(
         )
     };
     if res < 0 {
-        debug!("fget_xattr error: {res}");
+        debug!("get_xattr error: {res}");
         return Ok((None, None, None));
     }
 
-    buf.resize(res as usize, 0);
+    get_xattr_common(&buf[..res as usize])
+}
 
-    get_xattr_common(&buf)
+fn mode_to_dir_type(mode: libc::mode_t) -> u8 {
+    ((mode & libc::S_IFMT) >> 12) as u8
 }
 
 fn is_valid_owner(owner: Option<(u32, u32)>) -> bool {
@@ -581,7 +724,7 @@ pub struct Config {
     /// The path of the root directory.
     ///
     /// The default is `/`.
-    pub root_dir: String,
+    pub root_dir: PathBuf,
 
     /// Whether the file system should support Extended Attributes (xattr). Enabling this feature may
     /// have a significant impact on performance, especially on write parallelism. This is the result
@@ -630,7 +773,7 @@ impl Default for Config {
             attr_timeout: Duration::from_secs(5),
             cache_policy: Default::default(),
             writeback: false,
-            root_dir: String::from("/"),
+            root_dir: PathBuf::from("/"),
             xattr: true,
             proc_sfd_rawfd: None,
             export_fsid: 0,
@@ -674,7 +817,7 @@ fn not_writable(err: &io::Error) -> bool {
 
 impl PassthroughFs {
     pub fn new(cfg: Config, inode_alloc: Arc<InodeAllocator>) -> io::Result<PassthroughFs> {
-        let root = CString::new(cfg.root_dir.as_str()).expect("CString::new failed");
+        let root = CString::new(cfg.root_dir.as_os_str().as_encoded_bytes())?;
 
         // Safe because this doesn't modify any memory and we check the return value.
         let fd = unsafe {
@@ -802,7 +945,7 @@ impl PassthroughFs {
         mut add_entry: F,
     ) -> io::Result<()>
     where
-        F: FnMut(DirEntry) -> io::Result<usize>,
+        F: FnMut(DirEntry, bool) -> io::Result<usize>,
     {
         if size == 0 {
             return Ok(());
@@ -830,8 +973,9 @@ impl PassthroughFs {
         }
 
         if !ds.ready {
-            // Fill the cache on first call
-            if let Err(e) = ds.fill_from_fd(data.file.write().unwrap().as_raw_fd()) {
+            let read_overrides = matches!(self.cfg.ownership(), Ownership::Xattr);
+            if let Err(e) = ds.fill_from_fd(data.file.write().unwrap().as_raw_fd(), read_overrides)
+            {
                 if ds.entries.is_empty() {
                     return Err(e);
                 }
@@ -843,11 +987,11 @@ impl PassthroughFs {
             ds.ready = true;
         }
 
-        while let Some(entry) = ds.get_entry(offset) {
+        while let Some((entry, may_have_override)) = ds.get_entry(offset) {
             offset += 1;
 
             let name = entry.name;
-            match add_entry(entry) {
+            match add_entry(entry, may_have_override) {
                 Ok(size) => {
                     if size == 0 {
                         break;
@@ -1369,7 +1513,7 @@ impl FileSystem for PassthroughFs {
     type Handle = Handle;
 
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
-        let root = CString::new(self.cfg.root_dir.as_str()).expect("CString::new failed");
+        let root = CString::new(self.cfg.root_dir.as_os_str().as_encoded_bytes())?;
 
         // Safe because this doesn't modify any memory and we check the return value.
         // We use `O_PATH` because we just want this for traversing the directory tree
@@ -1622,12 +1766,41 @@ impl FileSystem for PassthroughFs {
         handle: Handle,
         size: u32,
         offset: u64,
-        add_entry: F,
+        mut add_entry: F,
     ) -> io::Result<()>
     where
         F: FnMut(DirEntry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, add_entry)
+        let mut path = Vec::new();
+        self.do_readdir(
+            inode,
+            handle,
+            size,
+            offset,
+            |mut entry, may_have_override| {
+                if may_have_override {
+                    if path.is_empty() {
+                        path = self.name_to_path(inode, c"")?.into_bytes();
+                    }
+                    let prefix_len = path.len();
+                    path.extend_from_slice(entry.name);
+                    path.push(0);
+                    let entry_path = CStr::from_bytes_with_nul(&path).map_err(|_| einval())?;
+                    let metadata = get_xattr_path(entry_path, libc::XATTR_NOFOLLOW);
+                    path.truncate(prefix_len);
+                    if let Some(mode) = metadata?.2 {
+                        let type_ = mode_to_dir_type(mode as libc::mode_t);
+                        if matches!(
+                            type_,
+                            libc::DT_CHR | libc::DT_BLK | libc::DT_FIFO | libc::DT_SOCK
+                        ) {
+                            entry.type_ = u32::from(type_);
+                        }
+                    }
+                }
+                add_entry(entry)
+            },
+        )
     }
 
     fn readdirplus<F>(
@@ -1642,7 +1815,7 @@ impl FileSystem for PassthroughFs {
     where
         F: FnMut(DirEntry, Entry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, |dir_entry| {
+        self.do_readdir(inode, handle, size, offset, |mut dir_entry, _| {
             // The directory stream keeps each name without a NUL, and without "." and "..".
             let name = CString::new(dir_entry.name).map_err(|_| einval())?;
             let entry = match self.lookup(ctx, inode, &name) {
@@ -1654,6 +1827,7 @@ impl FileSystem for PassthroughFs {
                 }
                 Err(e) => return Err(e),
             };
+            dir_entry.type_ = u32::from(mode_to_dir_type(entry.attr.st_mode));
             let looked_up = entry.inode;
             match add_entry(dir_entry, entry) {
                 // The entry did not fit, so the kernel never saw the reference this lookup took.
@@ -2939,6 +3113,7 @@ impl FileSystem for PassthroughFs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::virtio::fs::read_only::PassthroughFsRo;
     use std::fs;
     use std::path::PathBuf;
 
@@ -2965,7 +3140,7 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(name), b"contents").unwrap();
             let cfg = Config {
-                root_dir: dir.to_str().unwrap().to_string(),
+                root_dir: dir.clone(),
                 cache_policy,
                 ..Default::default()
             };
@@ -3000,6 +3175,59 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn read_only_share_lists_existing_special_files() {
+        let share = Share::with_file("data");
+        File::create(share.dir.join("empty")).unwrap();
+        for (name, mode) in [(c"fifo", libc::S_IFIFO), (c"whiteout", libc::S_IFCHR)] {
+            share
+                .fs
+                .mknod(
+                    CTX,
+                    fuse::ROOT_ID,
+                    name,
+                    u32::from(mode),
+                    0,
+                    0,
+                    Extensions::default(),
+                )
+                .unwrap();
+        }
+
+        let readonly =
+            PassthroughFsRo::new(share.fs.cfg.clone(), Arc::new(InodeAllocator::new())).unwrap();
+        readonly.init(FsOptions::DO_READDIRPLUS).unwrap();
+        let handle = readonly
+            .opendir(CTX, fuse::ROOT_ID, libc::O_RDONLY as u32)
+            .unwrap()
+            .0
+            .unwrap();
+        let expected = BTreeMap::from([
+            (b"data".to_vec(), u32::from(libc::DT_REG)),
+            (b"empty".to_vec(), u32::from(libc::DT_REG)),
+            (b"fifo".to_vec(), u32::from(libc::DT_FIFO)),
+            (b"whiteout".to_vec(), u32::from(libc::DT_CHR)),
+        ]);
+        let mut types = BTreeMap::new();
+        readonly
+            .readdir(CTX, fuse::ROOT_ID, handle, 4096, 0, |entry| {
+                types.insert(entry.name.to_vec(), entry.type_);
+                Ok(1)
+            })
+            .unwrap();
+        assert_eq!(types, expected);
+
+        types.clear();
+        readonly
+            .readdirplus(CTX, fuse::ROOT_ID, handle, 4096, 0, |entry, attrs| {
+                assert_eq!(entry.type_, u32::from(mode_to_dir_type(attrs.attr.st_mode)));
+                types.insert(entry.name.to_vec(), entry.type_);
+                Ok(1)
+            })
+            .unwrap();
+        assert_eq!(types, expected);
     }
 
     #[test]

@@ -153,8 +153,9 @@ impl TestNetPerf {
 mod host {
     use super::*;
     use crate::common::{init_config_builder, setup_standard_devices_from};
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::ffier::Symbol;
 
     use crate::{Test, TestOutcome, TestSetup};
 
@@ -353,7 +354,9 @@ RUN dnf install -y iperf3 && dnf clean all
                 anyhow::bail!("iperf3 server exited early: {status}");
             }
 
-            let init_config = init_config_builder(&test_setup, &[]).dhcp(true).build();
+            let mut init_builder = init_config_builder(&test_setup, &[]);
+            init_builder.dhcp(true);
+            let init_config = init_builder.build();
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             let stderr = std::io::stderr();
@@ -363,18 +366,18 @@ RUN dnf install -y iperf3 && dnf clean all
             let net_device = (self.setup_backend)(&test_setup)?;
             devices.add(net_device);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {

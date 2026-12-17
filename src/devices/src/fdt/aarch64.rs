@@ -13,6 +13,8 @@ use crate::legacy::IrqChip;
 use crate::legacy::gic::GICDevice;
 use arch::aarch64::layout::{GTIMER_HYP, GTIMER_PHYS, GTIMER_SEC, GTIMER_VIRT};
 use arch::{ArchMemoryInfo, InitrdConfig};
+use rand::TryRng;
+use rand::rngs::{SysError, SysRng};
 use vm_fdt::{Error as FdtError, FdtWriter};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryError, GuestMemoryMmap};
 
@@ -56,6 +58,8 @@ pub enum Error {
     CreateFDT(FdtError),
     /// Failure in calling syscall for terminating this FDT.
     FinishFDTReserveMap(io::Error),
+    /// Failure in generating random bytes for FDT seeds.
+    GenerateRandomSeed(SysError),
     /// Failure in writing FDT in memory.
     WriteFDTToMemory(GuestMemoryError),
 }
@@ -195,6 +199,18 @@ fn create_chosen_node<T: DeviceInfoForFDT + Clone + Debug>(
 ) -> Result<()> {
     let chosen_node = fdt.begin_node("chosen")?;
     fdt.property_string("bootargs", cmdline)?;
+
+    let mut rng_seed = [0u8; 64];
+    SysRng
+        .try_fill_bytes(&mut rng_seed)
+        .map_err(Error::GenerateRandomSeed)?;
+    fdt.property("rng-seed", &rng_seed)?;
+
+    let mut kaslr_seed = [0u8; 8];
+    SysRng
+        .try_fill_bytes(&mut kaslr_seed)
+        .map_err(Error::GenerateRandomSeed)?;
+    fdt.property_u64("kaslr-seed", u64::from_ne_bytes(kaslr_seed))?;
 
     // If we have a legacy serial device, tell the guest this is the default console.
     // Clever guests will still switch to a better console (like virtio-console) if
@@ -440,4 +456,124 @@ fn create_devices_node<T: DeviceInfoForFDT + Clone + Debug>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    struct DummyDeviceInfo;
+
+    impl DeviceInfoForFDT for DummyDeviceInfo {
+        fn addr(&self) -> u64 {
+            0
+        }
+
+        fn irq(&self) -> u32 {
+            0
+        }
+
+        fn length(&self) -> u64 {
+            0
+        }
+    }
+
+    fn build_chosen_dtb(cmdline: &str) -> Vec<u8> {
+        let mut fdt = FdtWriter::new().expect("failed to create FdtWriter");
+        let root = fdt.begin_node("").expect("failed to open root node");
+        create_chosen_node::<DummyDeviceInfo>(&mut fdt, cmdline, &None, &[])
+            .expect("create_chosen_node failed");
+        fdt.end_node(root).expect("failed to close root node");
+        fdt.finish().expect("failed to finish FDT")
+    }
+
+    fn read_be_u32(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    fn parse_chosen_properties(dtb: &[u8]) -> HashMap<String, Vec<u8>> {
+        const FDT_MAGIC: u32 = 0xd00d_feed;
+        const FDT_BEGIN_NODE: u32 = 1;
+        const FDT_END_NODE: u32 = 2;
+        const FDT_PROP: u32 = 3;
+        const FDT_NOP: u32 = 4;
+        const FDT_END: u32 = 9;
+
+        assert_eq!(read_be_u32(dtb, 0), FDT_MAGIC);
+        let mut off = read_be_u32(dtb, 8) as usize;
+        let strings_off = read_be_u32(dtb, 12) as usize;
+
+        let mut path: Vec<String> = Vec::new();
+        let mut props = HashMap::new();
+
+        loop {
+            let token = read_be_u32(dtb, off);
+            off += 4;
+            match token {
+                FDT_BEGIN_NODE => {
+                    let end = dtb[off..].iter().position(|&b| b == 0).unwrap();
+                    let name = std::str::from_utf8(&dtb[off..off + end]).unwrap();
+                    path.push(name.to_string());
+                    off += (end + 1 + 3) & !3;
+                }
+                FDT_END_NODE => {
+                    path.pop();
+                }
+                FDT_PROP => {
+                    let len = read_be_u32(dtb, off) as usize;
+                    let nameoff = read_be_u32(dtb, off + 4) as usize;
+                    off += 8;
+                    let val = dtb[off..off + len].to_vec();
+                    off += (len + 3) & !3;
+
+                    if path.len() == 2 && path[0].is_empty() && path[1] == "chosen" {
+                        let s_start = strings_off + nameoff;
+                        let s_end = dtb[s_start..].iter().position(|&b| b == 0).unwrap();
+                        let prop_name =
+                            std::str::from_utf8(&dtb[s_start..s_start + s_end]).unwrap();
+                        assert!(
+                            props.insert(prop_name.to_string(), val).is_none(),
+                            "duplicate /chosen property: {prop_name}"
+                        );
+                    }
+                }
+                FDT_NOP => {}
+                FDT_END => break,
+                other => panic!("unexpected FDT token: {other:#x}"),
+            }
+        }
+
+        props
+    }
+
+    #[test]
+    fn chosen_node_sets_fresh_rng_and_kaslr_seeds() {
+        let props1 = parse_chosen_properties(&build_chosen_dtb("console=hvc0"));
+        let props2 = parse_chosen_properties(&build_chosen_dtb("console=hvc0"));
+
+        assert_eq!(props1.get("bootargs").unwrap(), b"console=hvc0\0");
+
+        let rng1 = props1.get("rng-seed").expect("missing rng-seed");
+        let rng2 = props2.get("rng-seed").expect("missing rng-seed");
+        assert_eq!(rng1.len(), 64);
+        assert_eq!(rng2.len(), 64);
+        assert!(rng1.iter().any(|&b| b != 0), "rng-seed should not be zero");
+        assert_ne!(rng1, rng2, "rng-seed should be freshly generated per FDT");
+
+        let kaslr1 = props1.get("kaslr-seed").expect("missing kaslr-seed");
+        let kaslr2 = props2.get("kaslr-seed").expect("missing kaslr-seed");
+        assert_eq!(kaslr1.len(), 8);
+        assert_eq!(kaslr2.len(), 8);
+        assert!(
+            kaslr1.iter().any(|&b| b != 0),
+            "kaslr-seed should not be zero"
+        );
+        assert_ne!(
+            kaslr1, kaslr2,
+            "kaslr-seed should be freshly generated per FDT"
+        );
+    }
 }

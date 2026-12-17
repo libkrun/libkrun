@@ -12,7 +12,6 @@ const READY_PORT: u32 = 1234;
 mod host {
     use super::*;
     use crate::unix_net::{UnixListener, UnixStream};
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
@@ -96,23 +95,23 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
-                .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
-            vsock.add_unix_port(READY_PORT, ready_sock.to_str().unwrap(), false);
-            vsock.add_unix_port(REFUSED_PORT, refused_sock.to_str().unwrap(), true);
+                .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
+            vsock.add_unix_port(READY_PORT, &ready_sock, false);
+            vsock.add_unix_port(REFUSED_PORT, &refused_sock, true);
             devices.add(vsock);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(1024)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {

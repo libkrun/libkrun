@@ -18,6 +18,8 @@ pub type SysError = io::Error;
 pub enum ConnectError {
     InvalidAddress(SysError),
     CreateSocket(SysError),
+    #[cfg(unix)]
+    DuplicateSocket(io::Error),
     Binding(SysError),
     #[cfg(windows)]
     Worker(SysError),

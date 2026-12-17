@@ -1,7 +1,6 @@
 //! Host-side utilities for FreeBSD guest tests.
 
 use anyhow::Context;
-#[cfg(feature = "dynamic-linking")]
 use krun::DeviceManager;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -40,9 +39,9 @@ fn create_config_iso(test_case: &str, tmp_dir: &Path) -> anyhow::Result<PathBuf>
     let staging = tmp_dir.join("krun_config");
     std::fs::create_dir(&staging).context("create krun_config staging dir")?;
 
-    let config = krun_init::Config::builder()
-        .args(&["/guest-agent", test_case])
-        .build();
+    let mut init_builder = krun_init::Config::builder();
+    init_builder.args(&["/guest-agent", test_case]);
+    let config = init_builder.build();
     std::fs::write(staging.join("krun_config"), config.config_bytes())
         .context("write krun_config")?;
 
@@ -147,8 +146,8 @@ pub fn setup_gvproxy_backend(test_setup: &TestSetup) -> anyhow::Result<(String, 
     let mac = random_mac_address();
 
     let net_device =
-        krun::NetDevice::new_unixgram_path("net0", vfkit_sock_str, &mac, 0, krun::NetFlags::VFKIT)
-            .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))?;
+        krun::NetDevice::new_unixgram_path("net0", &vfkit_sock, mac, 0, krun::NetFlags::VFKIT)
+            .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))?;
 
     Ok((net_sock_str, net_device))
 }
@@ -206,40 +205,27 @@ fn do_setup_and_enter(
         "FreeBSD:vfs.root.mountfrom=cd9660:/dev/vtbd0 -mq init_path=/init-freebsd KRUN_CONFIG_MOUNTFROM=cd9660:/dev/iso9660/KRUN_CONFIG".to_string(),
     );
 
-    let payload = krun::Payload::load_external(
-        kernel_path.to_str().context("kernel path not UTF-8")?,
-        kernel_format,
-        None,
-        &cmdline,
-    )
-    .map_err(|e| anyhow::anyhow!("Payload::load_external: {e:?}"))?;
+    let payload = krun::Payload::load_external(kernel_path, kernel_format, None, &cmdline)
+        .map_err(|e| anyhow::anyhow!("Payload::load_external: {e}"))?;
 
     let stdout = std::io::stdout();
     let mut console_builder = krun::ConsoleDevice::builder();
     // Use stdout so the runner captures serial output via stdout pipe.
     console_builder
         .add_default_console(None, Some(stdout.as_fd()), None)
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     let console = console_builder
         .build()
-        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
     // vtbd0: rootfs ISO (init-freebsd + guest-agent)
-    let mut rootfs_block = krun::BlockDevice::new(
-        "vtbd0",
-        rootfs_path.to_str().context("rootfs path not UTF-8")?,
-        krun::DiskFormat::Raw,
-    )
-    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd0: {e:?}"))?;
+    let mut rootfs_block = krun::BlockDevice::new("vtbd0", rootfs_path, krun::DiskFormat::Raw)
+        .map_err(|e| anyhow::anyhow!("BlockDevice vtbd0: {e}"))?;
     rootfs_block.set_read_only(true);
 
     // vtbd1: config ISO (named by KRUN_CONFIG_MOUNTFROM on the kernel command line)
-    let mut config_block = krun::BlockDevice::new(
-        "vtbd1",
-        config_iso.to_str().context("config iso path not UTF-8")?,
-        krun::DiskFormat::Raw,
-    )
-    .map_err(|e| anyhow::anyhow!("BlockDevice vtbd1: {e:?}"))?;
+    let mut config_block = krun::BlockDevice::new("vtbd1", config_iso, krun::DiskFormat::Raw)
+        .map_err(|e| anyhow::anyhow!("BlockDevice vtbd1: {e}"))?;
     config_block.set_read_only(true);
 
     let mut devices = krun::MmioDeviceManager::new();
@@ -251,18 +237,20 @@ fn do_setup_and_enter(
         add_extra(&mut devices)?;
     }
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(1)
-        .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(512)
-        .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .add_serial_console(Some(serial_read_fd.as_fd()), Some(stdout.as_fd()))
-        .map_err(|e| anyhow::anyhow!("add_serial_console: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("add_serial_console: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
-        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!()
+    let error = vmm.run_and_exit().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
 }

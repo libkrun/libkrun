@@ -211,12 +211,12 @@ int main(int argc, char *const argv[])
 
     // Build the NitroConfig with rootfs, exec path, args, env, console_output, and debug.
     KrunNitroConfig nc = krun_nitro_config_new();
-    krun_nitro_config_rootfs(&nc, KRUN_STR(cmdline.new_root));
-    krun_nitro_config_exec_path(&nc, KRUN_STR(default_argv[0]));
-    krun_nitro_config_args(&nc, KRUN_STR("cat /etc/os-release"));
-    krun_nitro_config_env(&nc, KRUN_STR(DEFAULT_PATH_ENV));
-    krun_nitro_config_console_output(&nc, KRUN_STR("/dev/stdout"));
-    krun_nitro_config_debug(&nc, cmdline.debug);
+    krun_nitro_config_rootfs(nc, KRUN_PATH(cmdline.new_root));
+    krun_nitro_config_exec_path(nc, KRUN_PATH(default_argv[0]));
+    krun_nitro_config_args(nc, KRUN_STR("cat /etc/os-release"));
+    krun_nitro_config_env(nc, KRUN_STR(DEFAULT_PATH_ENV));
+    krun_nitro_config_console_output(nc, KRUN_PATH("/dev/stdout"));
+    krun_nitro_config_debug(nc, cmdline.debug);
 
     if (cmdline.net) {
         passt_fd = start_passt();
@@ -224,7 +224,7 @@ int main(int argc, char *const argv[])
             printf("unable to start passt socket pair\n");
             return -1;
         }
-        krun_nitro_config_net_fd(&nc, passt_fd);
+        krun_nitro_config_net_fd(nc, passt_fd);
     }
 
     // Wrap the NitroConfig in a Payload.
@@ -232,13 +232,11 @@ int main(int argc, char *const argv[])
 
     // Build the enclave.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, cmdline.nvcpus, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, cmdline.ram_mib, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
+    CHECK(krun_vmm_builder_vcpus(builder, cmdline.nvcpus, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, cmdline.ram_mib, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
-    krun_vmm_run(vmm);
-
-    // Not reached.
-    return 0;
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
+    CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
+    return -1;
 }

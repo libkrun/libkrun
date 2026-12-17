@@ -34,7 +34,6 @@ const VSOCK_PORT: u32 = 1234;
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use crate::unix_net::UnixListener;
@@ -68,22 +67,22 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             let mut vsock = krun::VsockDevice::new(3, krun::TsiFlags::empty())
-                .map_err(|e| anyhow::anyhow!("VsockDevice: {e:?}"))?;
-            vsock.add_unix_port(VSOCK_PORT, sock_path.to_str().unwrap(), false);
+                .map_err(|e| anyhow::anyhow!("VsockDevice: {e}"))?;
+            vsock.add_unix_port(VSOCK_PORT, &sock_path, false);
             devices.add(vsock);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(1024)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

@@ -120,7 +120,7 @@ impl GpuBackendConfig {
     }
 
     #[cfg(target_os = "linux")]
-    fn cross_domain_enabled(&self) -> bool {
+    pub fn cross_domain_enabled(&self) -> bool {
         self.capset_mask & (1 << RUTABAGA_CAPSET_CROSS_DOMAIN) != 0
     }
 

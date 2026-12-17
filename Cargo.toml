@@ -21,7 +21,7 @@ exclude = [
     # Binding clients pick a linking mode per consuming application, so they
     # have no single valid configuration for a workspace-wide build.
     "bindings/init-blob-via-cdylib",
-    "bindings/libkrun-via-libc",
+    "bindings/libkrun-via-cdylib",
     "examples/gtk_display",
     "init/init-binary",
     "init/aws-nitro",
@@ -30,9 +30,9 @@ resolver = "2"
 #panic = "abort"
 
 [workspace.dependencies]
-ffier = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
-ffier-builtins = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
-ffier-gen-rust-client = { git = "https://github.com/mtjhrc/ffier.git", tag = "v0.3.0" }
+ffier = "0.4.0"
+ffier-builtins = "0.4.0"
+ffier-gen-rust-client = "0.4.0"
 
 [profile.release]
 #panic = "abort"

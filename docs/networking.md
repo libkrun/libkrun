@@ -27,7 +27,7 @@ use krun::{TsiFlags, VsockDevice};
 let mut vsock = VsockDevice::new(3, TsiFlags::HIJACK_INET | TsiFlags::HIJACK_UNIX)?;
 
 // Forward host port 8080 to guest port 80
-vsock.add_port_forward("80:8080")?;
+vsock.add_port_forward(80, 8080);
 
 devices.add(vsock);
 ```
@@ -37,14 +37,14 @@ devices.add(vsock);
 #include <libkrun.h>
 
 KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX, &err);
-krun_vsock_device_add_port_forward(vsock, KRUN_STR("80:8080"), &err);
+krun_vsock_device_add_port_forward(vsock, 80, 8080);
 krun_mmio_device_manager_add(devices, vsock);
 ```
 
 On macOS, use only `TsiFlags::HIJACK_INET` (C:
 `KRUN_TSI_FLAGS_HIJACK_INET`). Requesting `HIJACK_UNIX` returns
-`VmmError::FeatureDisabled` from `VsockDevice::new` before VM startup because
-host UNIX proxying is unsupported. Guest UNIX sockets, including nscd/NSS
+`ConfigurationError::InvalidArg` from `VsockDevice::new` before VM
+startup because host UNIX proxying is unsupported. Guest UNIX sockets, including nscd/NSS
 lookups, retain their native guest behavior when UNIX hijacking is disabled.
 
 Host TCP proxies on Unix enable `SO_REUSEADDR` for rapid restart. Sharing a
@@ -137,7 +137,7 @@ use krun::{NetDevice, NetFlags};
 let mac = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
 
 let socket_fd: OwnedFd = UnixStream::connect("/path/to/proxy.sock")?.into();
-let net = NetDevice::new_unixstream_fd("net0", socket_fd, &mac, 0, NetFlags::empty())?;
+let net = NetDevice::new_unixstream_fd("net0", socket_fd, mac, 0, NetFlags::empty())?;
 devices.add(net);
 ```
 
@@ -147,7 +147,7 @@ devices.add(net);
 
 uint8_t mac[] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
 KrunNetDevice net = krun_net_device_new_unixstream_fd(
-    KRUN_STR("net0"), socket_fd, KRUN_BYTES(mac), 0, 0, &err);
+    KRUN_STR("net0"), socket_fd, mac, 0, 0, &err);
 krun_mmio_device_manager_add(devices, net);
 ```
 

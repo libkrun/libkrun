@@ -9,9 +9,7 @@ use super::defs::uapi;
 use super::muxer::{MuxerRx, push_packet};
 use super::muxer_rxq::MuxerRxQ;
 use super::packet::{TsiAcceptReq, TsiConnectReq, TsiListenReq, VsockPacket};
-
 use super::proxy::{AsRawFd, OwnedFd, Proxy, ProxyError, ProxyStatus, ProxyUpdate, RawFd, RecvPkt};
-#[cfg(windows)]
 use super::send_queue::SendQueue;
 
 #[cfg(windows)]
@@ -34,6 +32,11 @@ const READ_EVENTS: EventSet = EventSet::IN;
 #[cfg(windows)]
 use windows::READ_EVENTS;
 
+#[cfg(unix)]
+const WRITE_EVENTS: EventSet = EventSet::OUT;
+#[cfg(windows)]
+const WRITE_EVENTS: EventSet = EventSet::OUT.union(EventSet::HANG_UP);
+
 const SHUTDOWN_MASK: u32 = uapi::VSOCK_FLAGS_SHUTDOWN_RCV | uapi::VSOCK_FLAGS_SHUTDOWN_SEND;
 
 // Fields are marked pub(crate) so the OS submodules can access them
@@ -50,13 +53,15 @@ pub struct UnixProxy {
     pub(crate) local_port: u32,
     pub(crate) peer_shutdown: u32,
     pub(crate) host_read_closed: bool,
+    send_queue: SendQueue,
+    /// The guest shut down its send side while the queue still had data.
+    #[cfg(unix)]
+    pub(crate) shutdown_write_pending: bool,
     pub(crate) peer_fwd_cnt: Wrapping<u32>,
     pub(crate) peer_buf_alloc: u32,
     pub(crate) tx_cnt: Wrapping<u32>,
     #[cfg(unix)]
     pub(crate) last_tx_cnt_sent: Wrapping<u32>,
-    #[cfg(windows)]
-    send_queue: SendQueue,
     pub(crate) push_cnt: Wrapping<u32>,
     pub(crate) rx_cnt: Wrapping<u32>,
     rx_starved: bool,
@@ -64,27 +69,21 @@ pub struct UnixProxy {
 
 impl UnixProxy {
     fn has_pending_tx(&self) -> bool {
-        #[cfg(windows)]
-        {
-            !self.send_queue.is_empty()
-        }
-        #[cfg(unix)]
-        {
-            false
-        }
+        !self.send_queue.is_empty()
     }
 
     fn event_interest(&self) -> EventSet {
         let mut events = EventSet::empty();
         let receive_open = !self.host_read_closed;
+        #[cfg(unix)]
+        let receive_open = receive_open && self.peer_shutdown != SHUTDOWN_MASK;
         #[cfg(windows)]
         let receive_open = receive_open && self.peer_shutdown & uapi::VSOCK_FLAGS_SHUTDOWN_RCV == 0;
         if self.status == ProxyStatus::Connected && receive_open && !self.rx_starved {
             events |= READ_EVENTS;
         }
-        #[cfg(windows)]
         if self.has_pending_tx() {
-            events |= EventSet::OUT | EventSet::HANG_UP;
+            events |= WRITE_EVENTS;
         }
         events
     }
@@ -113,7 +112,6 @@ impl UnixProxy {
         path: PathBuf,
     ) -> Result<Self, ProxyError> {
         let fd = sys::create_socket(id)?;
-        #[cfg(windows)]
         let send_budget = rxq.lock().unwrap().send_budget.clone();
         Ok(UnixProxy {
             id,
@@ -128,13 +126,14 @@ impl UnixProxy {
             local_port,
             peer_shutdown: 0,
             host_read_closed: false,
+            send_queue: SendQueue::new(defs::CONN_TX_BUF_SIZE, send_budget),
+            #[cfg(unix)]
+            shutdown_write_pending: false,
             peer_fwd_cnt: Wrapping(0),
             peer_buf_alloc: 0,
             tx_cnt: Wrapping(0),
             #[cfg(unix)]
             last_tx_cnt_sent: Wrapping(0),
-            #[cfg(windows)]
-            send_queue: SendQueue::new(defs::CONN_TX_BUF_SIZE, send_budget),
             push_cnt: Wrapping(0),
             rx_cnt: Wrapping(0),
             rx_starved: false,
@@ -153,7 +152,6 @@ impl UnixProxy {
         rxq: Arc<Mutex<MuxerRxQ>>,
     ) -> Self {
         debug!("new_reverse: id={id} local_port={local_port} peer_port={peer_port}");
-        #[cfg(windows)]
         let send_budget = rxq.lock().unwrap().send_budget.clone();
         UnixProxy {
             id,
@@ -162,6 +160,9 @@ impl UnixProxy {
             peer_port,
             peer_shutdown: 0,
             host_read_closed: false,
+            send_queue: SendQueue::new(defs::CONN_TX_BUF_SIZE, send_budget),
+            #[cfg(unix)]
+            shutdown_write_pending: false,
             fd,
             status: ProxyStatus::ReverseInit,
             mem,
@@ -172,8 +173,6 @@ impl UnixProxy {
             tx_cnt: Wrapping(0),
             #[cfg(unix)]
             last_tx_cnt_sent: Wrapping(0),
-            #[cfg(windows)]
-            send_queue: SendQueue::new(defs::CONN_TX_BUF_SIZE, send_budget),
             peer_buf_alloc: 0,
             peer_fwd_cnt: Wrapping(0),
             push_cnt: Wrapping(0),

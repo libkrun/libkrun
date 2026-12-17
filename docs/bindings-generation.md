@@ -16,9 +16,9 @@ Building with `--features ffi` generates machine-readable JSON schemas in `targe
 ### 1. The `libkrun` Bridge
 
 - **Declaration**: `src/libkrun/src/api/mod.rs` registers exported types via `ffier::library_definition!("krun", ...)` and `src/libkrun/src/lib.rs` invokes `ffier::generate_bridge!`.
-- **Schema**: `bindings/libkrun-via-libc/ffier-krun.json`.
+- **Schema**: `bindings/libkrun-via-cdylib/ffier-krun.json`.
 - **C Header**: `include/libkrun.h`.
-- **Rust Client**: `bindings/libkrun-via-libc/build.rs` reads the schema and generates the Rust client into Cargo's `OUT_DIR`.
+- **Rust Client**: `bindings/libkrun-via-cdylib/build.rs` reads the schema and generates the Rust client into Cargo's `OUT_DIR`.
 
 ### 2. The `init-blob` Bridge
 
@@ -39,8 +39,8 @@ Rust applications can consume `libkrun` and `krun-init-blob` in two ways:
    - Zero FFI overhead and full compiler type safety.
 
 2. **Shared-Library Clients**:
-   - `libkrun-via-libc` uses `ffier-dynlookup` for runtime symbol lookup or `ffier-strong` for linking against `libkrun.so`. Consumers must select a mode; neither is enabled by default.
-   - `krun-init-blob-via-cdylib` uses the same features for `libkrun_init.so`. Select the `libkrun-via-libc` mode separately for its foreign handle types.
+   - `libkrun-via-cdylib` uses `ffier-dynlookup` for runtime symbol lookup or `ffier-strong` for linking against `libkrun.so`. Consumers must select a mode; neither is enabled by default.
+   - `krun-init-blob-via-cdylib` uses the same features for `libkrun_init.so`. Select the `libkrun-via-cdylib` mode separately for its foreign handle types.
 
 ### The `FFI` Build Toggle
 
@@ -63,7 +63,7 @@ Binding generation and C ABI export are gated behind the `ffi` feature:
 Install the `ffier-gen-c-header` binary:
 
 ```bash
-cargo install --git https://github.com/mtjhrc/ffier.git --tag v0.3.0 --locked ffier-gen-c-header
+cargo install --locked ffier-gen-c-header --version 0.4.0
 ```
 
 ### C Header Feature Guards

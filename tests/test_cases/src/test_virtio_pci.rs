@@ -5,7 +5,6 @@ pub struct TestVirtioPci;
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use std::os::fd::AsFd;
@@ -17,10 +16,10 @@ mod host {
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
             let root_dir = setup_rootfs(&test_setup)?;
             let init_config = build_init_config(&test_setup.test_case, &[]);
-            let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
-                .map_err(|err| anyhow::anyhow!("FsDevice::new: {err:?}"))?;
+            let mut rootfs = krun::FsDevice::new("/dev/root", &root_dir)
+                .map_err(|err| anyhow::anyhow!("FsDevice::new: {err}"))?;
             let mut payload = krun::Payload::load_krunfw()
-                .map_err(|err| anyhow::anyhow!("load_krunfw: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("load_krunfw: {err}"))?;
             let mut overlay = krun::FsOverlay::new();
             init_config
                 .apply(&mut overlay, &mut payload)
@@ -37,35 +36,36 @@ mod host {
                     Some(stdout.as_fd()),
                     Some(stderr.as_fd()),
                 )
-                .map_err(|err| anyhow::anyhow!("add_default_console: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("add_default_console: {err}"))?;
             let console = console_builder
                 .build()
-                .map_err(|err| anyhow::anyhow!("ConsoleDevice::build: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("ConsoleDevice::build: {err}"))?;
 
             let mut devices = krun::PciDeviceManager::new();
             devices.add(rootfs);
             devices.add(console);
             devices.add(
                 krun::BalloonDevice::new()
-                    .map_err(|err| anyhow::anyhow!("BalloonDevice: {err:?}"))?,
+                    .map_err(|err| anyhow::anyhow!("BalloonDevice: {err}"))?,
             );
-            devices
-                .add(krun::RngDevice::new().map_err(|err| anyhow::anyhow!("RngDevice: {err:?}"))?);
+            devices.add(krun::RngDevice::new().map_err(|err| anyhow::anyhow!("RngDevice: {err}"))?);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|err| anyhow::anyhow!("vcpus: {err:?}"))?
+                .map_err(|err| anyhow::anyhow!("vcpus: {err}"))?
                 .ram_mib(512)
-                .map_err(|err| anyhow::anyhow!("ram_mib: {err:?}"))?
+                .map_err(|err| anyhow::anyhow!("ram_mib: {err}"))?
                 .payload(payload)
                 .acpi(true)
-                .map_err(|err| anyhow::anyhow!("acpi: {err:?}"))?
-                .devices(devices)
+                .map_err(|err| anyhow::anyhow!("acpi: {err}"))?
+                .devices(devices);
+            let vmm = builder
                 .build()
-                .map_err(|err| anyhow::anyhow!("VmmBuilder::build: {err:?}"))?;
+                .map_err(|err| anyhow::anyhow!("VmmBuilder::build: {err}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

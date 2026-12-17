@@ -372,9 +372,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "ffier"
-version = "0.3.0"
-source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a688d083f7f81b589696bcd1bffecc67397ead00bc00536b1a021418d8292ef"
 dependencies = [
  "ffier-bridge",
  "ffier-builtins",
@@ -384,16 +391,18 @@ dependencies = [
 
 [[package]]
 name = "ffier-bridge"
-version = "0.3.0"
-source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "638f510deaf6ad42a49030d473342007fa574cb5e357d63cb3c0ad0de4967608"
 dependencies = [
  "ffier-rt",
 ]
 
 [[package]]
 name = "ffier-builtins"
-version = "0.3.0"
-source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaabecebfb3a6e3244e87a10cd20ecc03e6e21e78f91dbe6cf3326ee3f0e94de"
 dependencies = [
  "ffier-impl",
  "ffier-rt",
@@ -401,8 +410,9 @@ dependencies = [
 
 [[package]]
 name = "ffier-gen-rust-client"
-version = "0.3.0"
-source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ee1511a8a4ecee3c77a778e8bed40b3b880b7b10a2e1527aa4985232be49b82"
 dependencies = [
  "ffier-schema",
  "serde_json",
@@ -410,8 +420,9 @@ dependencies = [
 
 [[package]]
 name = "ffier-impl"
-version = "0.3.0"
-source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9976a23bd8e2ff64b8711761142fc0969a045c7d93fce431bf08af873f8c87b9"
 dependencies = [
  "ffier-schema",
  "proc-macro2",
@@ -422,13 +433,15 @@ dependencies = [
 
 [[package]]
 name = "ffier-rt"
-version = "0.3.0"
-source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bcc1b6c3805d8b20db7ac0a2dbcb01c899ad670b3483cb4888cb0fdd176bea31"
 
 [[package]]
 name = "ffier-schema"
-version = "0.3.0"
-source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43a9a807e7e641308fef2135e50fa5bc2edd6e8df132999f212c7f7416898404"
 dependencies = [
  "serde",
  "serde_json",
@@ -737,6 +750,7 @@ dependencies = [
  "nix 0.30.1",
  "rand 0.10.2",
  "rutabaga_gfx",
+ "tempfile",
  "thiserror 2.0.18",
  "vhost",
  "virtio-bindings",
@@ -775,7 +789,7 @@ dependencies = [
  "ffier",
  "krun-init-common",
  "libkrun",
- "libkrun-via-libc",
+ "libkrun-via-cdylib",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -928,12 +942,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "libkrun-via-libc"
+name = "libkrun-via-cdylib"
 version = "2.0.0-dev"
 dependencies = [
  "bitflags 2.11.0",
- "ffier",
  "ffier-gen-rust-client",
+ "ffier-rt",
  "pkg-config",
 ]
 
@@ -1609,6 +1623,19 @@ dependencies = [
  "libc",
  "uuid",
  "vmm-sys-util",
+]
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.2",
+ "once_cell",
+ "rustix",
+ "windows-sys",
 ]
 
 [[package]]

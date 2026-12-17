@@ -14,7 +14,7 @@ fn has_invariant_tsc() -> bool {
 mod host {
     use super::*;
     #[cfg(feature = "dynamic-linking")]
-    use krun::ffi::Symbol;
+    use krun::ffier::Symbol;
 
     use crate::common::{init_config_builder, setup_standard_devices_from};
     use crate::{ShouldRun, Test, TestSetup};
@@ -41,22 +41,23 @@ mod host {
 
             let mut builder = krun::VmmBuilder::new();
             if let Some(enabled) = self.enabled {
-                builder = builder
+                builder
                     .invariant_tsc(enabled)
-                    .map_err(|e| anyhow::anyhow!("invariant_tsc: {e:?}"))?;
+                    .map_err(|e| anyhow::anyhow!("invariant_tsc: {e}"))?;
             }
-            let vmm = builder
+            builder
                 .vcpus(2)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
-                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

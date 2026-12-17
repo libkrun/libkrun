@@ -87,9 +87,9 @@ pub(crate) fn setup_backend(_test_setup: &TestSetup) -> anyhow::Result<krun::Net
     krun::NetDevice::new_unixstream_fd(
         "net0",
         passt_fd,
-        &mac,
+        mac,
         crate::test_net::COMPAT_NET_FEATURES,
         krun::NetFlags::empty(),
     )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))
 }

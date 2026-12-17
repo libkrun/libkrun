@@ -7,15 +7,15 @@ use std::ptr::from_ref;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 
 use super::{GUEST_OK, TestTsiWindows, VSOCK_PORT};
 use crate::common::{build_init_config, guest_agent_path};
 use crate::unix_net::UnixListener;
 use crate::{Test, TestOutcome, TestSetup};
 use krun::{
-    ConsoleDevice, FsDevice, FsOverlay, MmioDeviceManager, Payload, TermSize, TsiFlags, VmmBuilder,
-    VsockDevice,
+    ConsoleDevice, DeviceManager, FsDevice, FsOverlay, MmioDeviceManager, Payload, TermSize,
+    TsiFlags, VmmBuilder, VsockDevice,
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, IN_ADDR, IN_ADDR_0, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET, SOCK_STREAM,
@@ -155,7 +155,7 @@ fn run_inet(setup: &TestSetup, ip: IpAddr, mapped: bool) -> anyhow::Result<()> {
             (PUBLISHED_TCP_PORT, tcp.port()),
             (PUBLISHED_UDP_PORT, udp.port()),
         ] {
-            vsock.add_port_forward(&format!("{guest}:{host}")).unwrap();
+            vsock.add_port_forward(guest, host);
         }
         Some((tcp, udp))
     };
@@ -192,11 +192,7 @@ fn run_vsock(setup: &TestSetup) -> anyhow::Result<()> {
         read_token(&mut stream, b"done");
     });
     let mut vsock = VsockDevice::new(3, TsiFlags::empty()).unwrap();
-    vsock.add_unix_port(
-        VSOCK_PORT,
-        path.to_str().context("UTF-8 AF_UNIX test path")?,
-        false,
-    );
+    vsock.add_unix_port(VSOCK_PORT, &path, false);
     run_vm(setup, &[], vsock)
 }
 
@@ -212,10 +208,10 @@ fn run_vm(setup: &TestSetup, environment: &[&str], vsock: VsockDevice) -> anyhow
     let config = build_init_config(&setup.test_case, environment);
     let mut overlay = FsOverlay::new();
     for dir in ["dev", "proc", "sys"] {
-        overlay.add_dir(dir, 0o040755)?;
+        overlay.add_dir(dir.as_bytes(), 0o040755)?;
     }
     config.apply(&mut overlay, &mut payload)?;
-    overlay.add_file("guest-agent", &guest, 0o100755, true)?;
+    overlay.add_file(b"guest-agent", &guest, 0o100755, true)?;
     let mut root = FsDevice::new_null("/dev/root")?;
     root.set_overlay(overlay);
     let mut console = ConsoleDevice::builder();
@@ -225,16 +221,17 @@ fn run_vm(setup: &TestSetup, environment: &[&str], vsock: VsockDevice) -> anyhow
         .add_inout_port("", None, Some(stdout.as_handle()), Some(&term_size))
         .context("capture guest console")?;
     let mut devices = MmioDeviceManager::new();
-    devices.add(root).add(console.build()?).add(vsock);
-    let vm = VmmBuilder::new()
+    devices.add(root);
+    devices.add(console.build()?);
+    devices.add(vsock);
+    let mut builder = VmmBuilder::new();
+    builder
         .vcpus(1)?
         .ram_mib(512)?
         .payload(payload)
-        .devices(devices)
-        .build()
-        .context("build WHP VM")?;
-    vm.run();
-    bail!("WHP VM returned")
+        .devices(devices);
+    let vm = builder.build().context("build WHP VM")?;
+    Err(vm.run_and_exit().unwrap_err()).context("run WHP VM")
 }
 
 impl Test for TestTsiWindows {

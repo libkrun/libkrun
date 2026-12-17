@@ -209,18 +209,18 @@ int main(int argc, char *const argv[])
     }
 
     // Load the EFI firmware as the payload.
-    CHECK(KrunPayload payload = krun_payload_load_firmware(KRUN_STR(cmdline.efi_fw), KRUN_STR(""), &krun_err));
+    CHECK(KrunPayload payload = krun_payload_load_firmware(KRUN_PATH(cmdline.efi_fw), KRUN_STR(""), &krun_err));
 
     {
         CHECK(KrunBlockDevice blk = krun_block_device_new(KRUN_STR("root"),
-            KRUN_STR(cmdline.disk_image), KRUN_DISK_FORMAT_RAW, &krun_err));
+            KRUN_PATH(cmdline.disk_image), KRUN_DISK_FORMAT_RAW, &krun_err));
         krun_mmio_device_manager_add(devices, blk);
     }
 
     {
         uint8_t mac[] = {0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee};
         CHECK(KrunNetDevice net = krun_net_device_new_unixgram_path(KRUN_STR("net0"),
-            KRUN_STR(cmdline.passt_socket_path), KRUN_BYTES(mac), COMPAT_NET_FEATURES,
+            KRUN_PATH(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES,
             KRUN_NET_FLAGS_VFKIT, &krun_err));
         krun_mmio_device_manager_add(devices, net);
     }
@@ -235,12 +235,12 @@ int main(int argc, char *const argv[])
 
     // Build the VM.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, 2, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, 1024, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
+    CHECK(krun_vmm_builder_vcpus(builder, 2, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, 1024, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
 
     // Get the VMM handle for shutdown signalling, then spawn the listener thread.
     CHECK(KrunVmmHandle handle = krun_vmm_handle(vmm, &krun_err));
@@ -249,8 +249,6 @@ int main(int argc, char *const argv[])
     // a shutdown signal to the guest.
     pthread_create(&thread, NULL, listen_shutdown_request, (void*) handle);
 
-    krun_vmm_run(vmm); // never returns
-
-    // Not reached.
-    return 0;
+    CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
+    return -1;
 }

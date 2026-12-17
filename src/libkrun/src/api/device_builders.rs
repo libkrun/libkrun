@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::windows::io::OwnedHandle;
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex};
 
@@ -44,15 +44,19 @@ use devices::virtio::gpu::GpuBackendConfig;
 #[cfg(all(feature = "gpu", target_os = "linux"))]
 use devices::virtio::gpu::GpuError;
 use devices::virtio::{PortDescription, VirtioDevice, VirtioShmRegion, VmmExitObserver, port_io};
-#[cfg(feature = "input")]
-use krun_input;
 use polly::event_manager::{EventManager, Subscriber};
 use vm_memory::GuestMemoryMmap;
 #[cfg(any(feature = "gpu", not(any(feature = "tee", feature = "aws-nitro"))))]
 use vm_memory::GuestRegionMmap;
 
-use super::error::VmmError;
+use super::error::ConfigurationError;
 use super::export_bitflags;
+
+/// Maps the failure of an operating system call to a [`ConfigurationError`] that says
+/// what libkrun was trying to do.
+fn os_error<E: std::fmt::Display>(action: &'static str) -> impl FnOnce(E) -> ConfigurationError {
+    move |e| ConfigurationError::Internal(format!("cannot {action}: {e}").into())
+}
 
 /// Requirements a device declares before the VM's memory and legacy devices are configured.
 /// `#[non_exhaustive]` allows adding new fields in minor releases.
@@ -82,36 +86,51 @@ pub struct DeviceRequirements {
 /// methods. Adding new methods is a non-breaking (semver-minor) change.
 /// Devices call these methods in their [`AttachDevice::attach`] implementation
 /// instead of interacting with VMM internals directly.
+///
+/// `'ctx` borrows the VMM for one attach call. The context is invariant in
+/// `'vmm` so a device attached through it cannot borrow resources that live
+/// only for the duration of that call.
 #[allow(clippy::type_complexity)]
-pub struct AttachContext<'a> {
-    vmm: &'a mut Vmm,
-    event_manager: &'a mut EventManager,
+pub struct AttachContext<'ctx, 'vmm> {
+    _runtime: PhantomData<fn(&'vmm ()) -> &'vmm ()>,
+    vmm: &'ctx mut Vmm,
+    event_manager: &'ctx mut EventManager,
     intc: IrqChip,
     device_index: usize,
-    register_fn:
-        Box<dyn Fn(&mut Vmm, IrqChip, Arc<Mutex<dyn VirtioDevice>>) -> Result<(), VmmError> + 'a>,
+    #[cfg_attr(any(feature = "tee", feature = "aws-nitro"), allow(dead_code))]
+    num_sync_queues: u32,
+    register_fn: Box<
+        dyn Fn(&mut Vmm, IrqChip, Arc<Mutex<dyn VirtioDevice>>) -> Result<(), ConfigurationError>
+            + 'ctx,
+    >,
     #[cfg(target_os = "macos")]
     map_sender: Option<crossbeam_channel::Sender<utils::worker_message::WorkerMessage>>,
 }
 
-impl<'a> AttachContext<'a> {
+impl<'ctx, 'vmm> AttachContext<'ctx, 'vmm> {
     pub(crate) fn new_mmio(
-        vmm: &'a mut Vmm,
-        event_manager: &'a mut EventManager,
+        vmm: &'ctx mut Vmm,
+        event_manager: &'ctx mut EventManager,
         intc: IrqChip,
         device_index: usize,
+        vcpu_count: u8,
         #[cfg(target_os = "macos")] map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
         >,
     ) -> Self {
         Self {
+            _runtime: PhantomData,
             vmm,
             event_manager,
             intc,
             device_index,
+            num_sync_queues: u32::from(vcpu_count),
             register_fn: Box::new(|vmm, intc, device| {
-                attach_mmio_device(vmm, intc, device)
-                    .map_err(|e| VmmError::Internal(format!("{e:?}")))?;
+                attach_mmio_device(vmm, intc, device).map_err(|e| {
+                    ConfigurationError::Internal(
+                        format!("cannot register the device on the MMIO bus: {e}").into(),
+                    )
+                })?;
                 Ok(())
             }),
             #[cfg(target_os = "macos")]
@@ -124,19 +143,25 @@ impl<'a> AttachContext<'a> {
         any(target_os = "linux", target_os = "windows")
     ))]
     pub(crate) fn new_pci(
-        vmm: &'a mut Vmm,
-        event_manager: &'a mut EventManager,
+        vmm: &'ctx mut Vmm,
+        event_manager: &'ctx mut EventManager,
         intc: IrqChip,
         device_index: usize,
     ) -> Self {
         Self {
+            _runtime: PhantomData,
             vmm,
             event_manager,
             intc,
             device_index,
+            // PCI notifications do not have an inline queue dispatch path.
+            num_sync_queues: 0,
             register_fn: Box::new(|vmm, intc, device| {
-                attach_pci_device(vmm, intc, device)
-                    .map_err(|e| VmmError::Internal(format!("{e:?}")))?;
+                attach_pci_device(vmm, intc, device).map_err(|e| {
+                    ConfigurationError::Internal(
+                        format!("cannot register the device on the PCI bus: {e}").into(),
+                    )
+                })?;
                 Ok(())
             }),
             #[cfg(target_os = "macos")]
@@ -148,7 +173,10 @@ impl<'a> AttachContext<'a> {
     ///
     /// The actual transport (MMIO or PCI) is determined by which
     /// [`DeviceManager`] the device was added to.
-    pub fn register(&mut self, device: Arc<Mutex<dyn VirtioDevice>>) -> Result<(), VmmError> {
+    pub fn register(
+        &mut self,
+        device: Arc<Mutex<dyn VirtioDevice>>,
+    ) -> Result<(), ConfigurationError> {
         (self.register_fn)(self.vmm, self.intc.clone(), device)
     }
 
@@ -156,10 +184,12 @@ impl<'a> AttachContext<'a> {
     pub fn subscribe_events(
         &mut self,
         subscriber: Arc<Mutex<dyn Subscriber>>,
-    ) -> Result<(), VmmError> {
-        self.event_manager
-            .add_subscriber(subscriber)
-            .map_err(|e| VmmError::Internal(format!("{e:?}")))
+    ) -> Result<(), ConfigurationError> {
+        self.event_manager.add_subscriber(subscriber).map_err(|e| {
+            ConfigurationError::Internal(
+                format!("cannot add the device to the event loop: {e:?}").into(),
+            )
+        })
     }
 
     /// Register a cleanup callback invoked on VM shutdown.
@@ -214,9 +244,9 @@ impl<'a> AttachContext<'a> {
     /// Register a SIGWINCH signal handler that writes to the given fd.
     /// Typically used by the console device.
     #[cfg(target_os = "linux")]
-    pub fn register_sigwinch(&mut self, fd: RawFd) -> Result<(), VmmError> {
+    pub fn register_sigwinch(&mut self, fd: RawFd) -> Result<(), ConfigurationError> {
         crate::vmm::signal_handler::register_sigwinch_handler(fd)
-            .map_err(|e| VmmError::Internal(format!("sigwinch: {e}")))
+            .map_err(os_error("register the SIGWINCH handler"))
     }
 
     /// Set up terminal raw mode for the given fd, registering a cleanup
@@ -296,14 +326,19 @@ impl From<ResolvedShmRegion> for VirtioShmRegion {
 
 /// Trait implemented by devices that can be attached to a VM.
 ///
-/// Built-in devices (`FsDevice`, `ConsoleDevice`, etc.) implement this.
-/// Future users can implement this for custom virtio devices.
+/// Only libkrun's built-in devices can implement this sealed trait. We may
+/// open it to custom devices once the requirements for safely registering
+/// devices and managing their resources are better understood.
 ///
-/// The [`attach`](AttachDevice::attach) method receives an [`AttachContext`]
-/// with all VMM capabilities. Adding new methods to `AttachContext` is a
-/// non-breaking change, so the trait signature never needs to change.
+/// ```compile_fail,E0277
+/// use krun::AttachDevice;
+///
+/// struct CustomDevice;
+///
+/// impl<'vmm> AttachDevice<'vmm> for CustomDevice {}
+/// ```
 #[cfg_attr(feature = "ffi", ffier::export(no_vtable))]
-pub trait AttachDevice<'a>: Send + 'a {
+pub trait AttachDevice<'vmm>: sealed::Device + Send + 'vmm {
     /// Declare requirements before guest memory is created.
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
@@ -316,11 +351,14 @@ pub trait AttachDevice<'a>: Send + 'a {
     /// 1. Perform any device-specific setup using `ctx` methods
     /// 2. Call [`ctx.register()`](AttachContext::register) to register on the transport bus
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError>;
+    fn attach(self: Box<Self>, ctx: &mut AttachContext<'_, 'vmm>)
+    -> Result<(), ConfigurationError>;
 }
 
 mod sealed {
-    use super::{DeviceRequirements, EventManager, IrqChip, Vmm, VmmError};
+    use super::{ConfigurationError, DeviceRequirements, EventManager, IrqChip, Vmm};
+
+    pub trait Device {}
 
     pub trait Sealed {
         /// Collect requirements from all devices (called before guest memory creation).
@@ -337,10 +375,11 @@ mod sealed {
             vmm: &mut Vmm,
             event_manager: &mut EventManager,
             intc: IrqChip,
+            vcpu_count: u8,
             #[cfg(target_os = "macos")] map_sender: Option<
                 crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
             >,
-        ) -> Result<(), VmmError>;
+        ) -> Result<(), ConfigurationError>;
     }
 }
 
@@ -350,10 +389,10 @@ mod sealed {
 /// This trait is sealed — only libkrun-provided managers can implement it.
 /// The seal may be lifted in a future major version.
 #[cfg_attr(feature = "ffi", ffier::export(no_vtable))]
-pub trait DeviceManager<'a>: sealed::Sealed + Send + 'a {
+pub trait DeviceManager<'vmm>: sealed::Sealed + Send + 'vmm {
     /// Add a device to this manager, preserving the order devices are added.
     #[cfg_attr(feature = "ffi", ffier(index = 0))]
-    fn add(&mut self, device: impl AttachDevice<'a>)
+    fn add(&mut self, device: impl AttachDevice<'vmm>)
     where
         Self: Sized;
 }
@@ -363,8 +402,8 @@ pub trait DeviceManager<'a>: sealed::Sealed + Send + 'a {
 /// Devices added to this manager will be registered on the MMIO bus
 /// during VM construction.
 #[derive(Default)]
-pub struct MmioDeviceManager<'a> {
-    devices: Vec<Box<dyn AttachDevice<'a> + 'a>>,
+pub struct MmioDeviceManager<'vmm> {
+    devices: Vec<Box<dyn AttachDevice<'vmm> + 'vmm>>,
 }
 
 /// Device manager using the modern virtio-pci transport.
@@ -376,34 +415,22 @@ pub struct MmioDeviceManager<'a> {
     any(target_os = "linux", target_os = "windows")
 ))]
 #[derive(Default)]
-pub struct PciDeviceManager<'a> {
-    devices: Vec<Box<dyn AttachDevice<'a> + 'a>>,
+pub struct PciDeviceManager<'vmm> {
+    devices: Vec<Box<dyn AttachDevice<'vmm> + 'vmm>>,
 }
 
-#[cfg_attr(feature = "ffi", ffier::export(send, invariant('a)))]
-impl<'a> MmioDeviceManager<'a> {
+#[cfg_attr(feature = "ffi", ffier::export(send, invariant('vmm)))]
+impl<'vmm> MmioDeviceManager<'vmm> {
     /// Create an empty device manager.
     pub fn new() -> Self {
         Self::default()
     }
 }
 
-impl<'a> MmioDeviceManager<'a> {
-    /// Add a device to this manager.
-    ///
-    /// Devices are attached in the order they are added. The device must
-    /// implement [`AttachDevice`] — all built-in device types
-    /// (`FsDevice`, `ConsoleDevice`, etc.) implement this trait.
-    pub fn add(&mut self, device: impl AttachDevice<'a>) -> &mut Self {
-        self.devices.push(Box::new(device));
-        self
-    }
-}
-
 #[cfg_attr(feature = "ffi", ffier::export)]
-impl<'a> DeviceManager<'a> for MmioDeviceManager<'a> {
-    fn add(&mut self, device: impl AttachDevice<'a>) {
-        self.add(device);
+impl<'vmm> DeviceManager<'vmm> for MmioDeviceManager<'vmm> {
+    fn add(&mut self, device: impl AttachDevice<'vmm>) {
+        self.devices.push(Box::new(device));
     }
 }
 
@@ -417,16 +444,18 @@ impl sealed::Sealed for MmioDeviceManager<'_> {
         vmm: &mut Vmm,
         event_manager: &mut EventManager,
         intc: IrqChip,
+        vcpu_count: u8,
         #[cfg(target_os = "macos")] map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
         >,
-    ) -> Result<(), VmmError> {
+    ) -> Result<(), ConfigurationError> {
         for (i, device) in self.devices.into_iter().enumerate() {
             let mut ctx = AttachContext::new_mmio(
                 vmm,
                 event_manager,
                 intc.clone(),
                 i,
+                vcpu_count,
                 #[cfg(target_os = "macos")]
                 map_sender.clone(),
             );
@@ -440,7 +469,7 @@ impl sealed::Sealed for MmioDeviceManager<'_> {
     feature = "ffi",
     ffier::export(
         send,
-        invariant('a),
+        invariant('vmm),
         cfg = "all(target_arch = \"x86_64\", any(target_os = \"linux\", target_os = \"windows\"))"
     )
 )]
@@ -451,20 +480,9 @@ impl sealed::Sealed for MmioDeviceManager<'_> {
         any(target_os = "linux", target_os = "windows")
     ))
 )]
-impl<'a> PciDeviceManager<'a> {
+impl<'vmm> PciDeviceManager<'vmm> {
     pub fn new() -> Self {
         Self::default()
-    }
-}
-
-#[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows")
-))]
-impl<'a> PciDeviceManager<'a> {
-    pub fn add(&mut self, device: impl AttachDevice<'a>) -> &mut Self {
-        self.devices.push(Box::new(device));
-        self
     }
 }
 
@@ -481,9 +499,9 @@ impl<'a> PciDeviceManager<'a> {
         any(target_os = "linux", target_os = "windows")
     ))
 )]
-impl<'a> DeviceManager<'a> for PciDeviceManager<'a> {
-    fn add(&mut self, device: impl AttachDevice<'a>) {
-        self.add(device);
+impl<'vmm> DeviceManager<'vmm> for PciDeviceManager<'vmm> {
+    fn add(&mut self, device: impl AttachDevice<'vmm>) {
+        self.devices.push(Box::new(device));
     }
 }
 
@@ -508,10 +526,11 @@ impl sealed::Sealed for PciDeviceManager<'_> {
         vmm: &mut Vmm,
         event_manager: &mut EventManager,
         intc: IrqChip,
+        _vcpu_count: u8,
         #[cfg(target_os = "macos")] _map_sender: Option<
             crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
         >,
-    ) -> Result<(), VmmError> {
+    ) -> Result<(), ConfigurationError> {
         for (index, device) in self.devices.into_iter().enumerate() {
             let mut ctx = AttachContext::new_pci(vmm, event_manager, intc.clone(), index);
             device.attach(&mut ctx)?;
@@ -525,16 +544,51 @@ impl sealed::Sealed for PciDeviceManager<'_> {
 /// Entries are synthetic files/directories that exist only in memory,
 /// overlaid on top of the real (or null) host filesystem. They are
 /// visible to the guest but do not exist on the host.
+///
+/// The VM borrows the bytes without copying them.
+///
+/// An overlay can borrow data for the VM's lifetime.
+///
+/// ```
+/// # use krun::{ConfigurationError, DeviceManager, FsDevice, FsOverlay, MmioDeviceManager};
+/// fn add_file<'vmm>(
+///     devices: &mut MmioDeviceManager<'vmm>,
+///     data: &'vmm [u8],
+/// ) -> Result<(), ConfigurationError> {
+///     let mut overlay = FsOverlay::new();
+///     overlay.add_file(b"data", data, 0o644, false)?;
+///     let mut fs = FsDevice::new_null("share")?;
+///     fs.set_overlay(overlay);
+///     devices.add(fs);
+///     Ok(())
+/// }
+/// ```
+///
+/// A buffer local to the function would be dropped before the VM uses it.
+///
+/// ```compile_fail,E0597
+/// # use krun::{ConfigurationError, DeviceManager, FsDevice, FsOverlay, MmioDeviceManager};
+/// fn add_file<'vmm>(devices: &mut MmioDeviceManager<'vmm>) -> Result<(), ConfigurationError> {
+///     let data = vec![1; 100];
+///     let mut overlay = FsOverlay::new();
+///     overlay.add_file(b"data", &data, 0o644, false)?;
+///     let mut fs = FsDevice::new_null("share")?;
+///     fs.set_overlay(overlay);
+///     devices.add(fs);
+///     Ok(())
+/// }
+/// ```
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
 #[derive(Default)]
-pub struct FsOverlay<'a> {
-    entries: Vec<VirtualDirEntry<'a>>,
+pub struct FsOverlay<'vmm> {
+    entries: Vec<VirtualDirEntry<'vmm>>,
+    exit_code_ioctl: bool,
 }
 
 #[cfg_attr(
     feature = "ffi",
     ffier::export(
-        covariant('a),
+        covariant('vmm),
         cfg = "not(any(feature = \"tee\", feature = \"aws-nitro\"))"
     )
 )]
@@ -542,7 +596,7 @@ pub struct FsOverlay<'a> {
     not(feature = "ffi"),
     cfg(not(any(feature = "tee", feature = "aws-nitro")))
 )]
-impl<'a> FsOverlay<'a> {
+impl<'vmm> FsOverlay<'vmm> {
     /// Create a new empty overlay.
     pub fn new() -> Self {
         Self::default()
@@ -552,7 +606,7 @@ impl<'a> FsOverlay<'a> {
     ///
     /// `path` may contain `/` separators for nested entries (e.g. `"etc/nested"`).
     /// Intermediate directories must already exist in the overlay.
-    pub fn add_dir(&mut self, path: &str, mode: u32) -> Result<(), VmmError> {
+    pub fn add_dir(&mut self, path: &[u8], mode: u32) -> Result<(), ConfigurationError> {
         let entry = VirtualEntry {
             mode,
             one_shot: false,
@@ -569,11 +623,11 @@ impl<'a> FsOverlay<'a> {
     /// Intermediate directories must already exist in the overlay.
     pub fn add_file(
         &mut self,
-        path: &str,
-        data: &'a [u8],
+        path: &[u8],
+        data: &'vmm [u8],
         mode: u32,
         one_shot: bool,
-    ) -> Result<(), VmmError> {
+    ) -> Result<(), ConfigurationError> {
         let entry = VirtualEntry {
             mode,
             one_shot,
@@ -581,24 +635,41 @@ impl<'a> FsOverlay<'a> {
         };
         self.add_at_path(path, entry)
     }
+
+    /// Enable or disable the virtiofs exit-code ioctl (`0x7602`) on this overlay.
+    ///
+    /// Disabled by default. When enabled, the ioctl reports the VM's exit status
+    /// from the mount's root directory (`/`). It accepts guest UID 0, or guest
+    /// PID 1 when FUSE omits the UID because idmapped mounts are enabled.
+    /// `krun-init`'s `Config::apply` enables this automatically.
+    pub fn set_exit_code_ioctl(&mut self, enabled: bool) {
+        self.exit_code_ioctl = enabled;
+    }
 }
 
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
-impl<'a> FsOverlay<'a> {
+impl<'vmm> FsOverlay<'vmm> {
     /// Consume the overlay and return the raw virtual directory entries.
-    pub fn into_entries(self) -> Vec<VirtualDirEntry<'a>> {
+    pub(crate) fn into_entries(self) -> Vec<VirtualDirEntry<'vmm>> {
         self.entries
     }
 
-    fn add_at_path(&mut self, path: &str, entry: VirtualEntry<'a>) -> Result<(), VmmError> {
-        let path = path.strip_prefix('/').unwrap_or(path);
-        let components: Vec<&str> = path.split('/').collect();
-        let (leaf, parents) = components.split_last().ok_or_else(VmmError::InvalidParam)?;
+    fn add_at_path(
+        &mut self,
+        path: &[u8],
+        entry: VirtualEntry<'vmm>,
+    ) -> Result<(), ConfigurationError> {
+        let path = path.strip_prefix(b"/").unwrap_or(path);
+        let components: Vec<_> = path.split(|&byte| byte == b'/').collect();
+        let invalid = |why: &str| {
+            ConfigurationError::invalid_arg("path", format!("overlay path {path:?} {why}"))
+        };
+        let (leaf, parents) = components.split_last().ok_or_else(|| invalid("is empty"))?;
 
         if leaf.is_empty() {
-            return Err(VmmError::InvalidParam());
+            return Err(invalid("does not end in a name"));
         }
-        let leaf_name = CString::new(*leaf).map_err(|_| VmmError::InvalidParam())?;
+        let leaf_name = CString::new(*leaf).map_err(|_| invalid("contains a NUL byte"))?;
 
         let target = resolve_parent_dirs(&mut self.entries, parents)?;
         target.push(VirtualDirEntry {
@@ -615,20 +686,20 @@ impl<'a> FsOverlay<'a> {
 /// The `tag` is used by the guest to mount the filesystem
 /// (e.g. `mount -t virtiofs /dev/root /mnt`).
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
-pub struct FsDevice<'a> {
+pub struct FsDevice<'vmm> {
     pub(crate) inner: Arc<Mutex<devices::virtio::Fs>>,
     #[allow(dead_code)]
     pub(crate) tag: String,
     pub(crate) shm_size: Option<usize>,
-    pub(crate) overlay: Option<FsOverlay<'a>>,
-    _lifetime: PhantomData<&'a ()>,
+    pub(crate) overlay: Option<FsOverlay<'vmm>>,
+    _lifetime: PhantomData<&'vmm ()>,
 }
 
 #[cfg_attr(
     feature = "ffi",
     ffier::export(
         send,
-        covariant('a),
+        covariant('vmm),
         cfg = "not(any(feature = \"tee\", feature = \"aws-nitro\"))"
     )
 )]
@@ -636,20 +707,20 @@ pub struct FsDevice<'a> {
     not(feature = "ffi"),
     cfg(not(any(feature = "tee", feature = "aws-nitro")))
 )]
-impl<'a> FsDevice<'a> {
+impl<'vmm> FsDevice<'vmm> {
     /// Create a new virtiofs device sharing a host directory.
     ///
     /// # Arguments
     ///
     /// - `tag`: the filesystem tag visible to the guest (e.g. `"/dev/root"`).
     /// - `host_path`: the host directory to share.
-    pub fn new(tag: &str, host_path: &str) -> Result<Self, VmmError> {
-        Self::new_inner(tag, Some(host_path.to_string()), false)
+    pub fn new(tag: &str, host_path: &Path) -> Result<Self, ConfigurationError> {
+        Self::new_inner(tag, Some(host_path.to_path_buf()), false)
     }
 
     /// Create a read-only virtiofs device sharing a host directory.
-    pub fn new_read_only(tag: &str, host_path: &str) -> Result<Self, VmmError> {
-        Self::new_inner(tag, Some(host_path.to_string()), true)
+    pub fn new_read_only(tag: &str, host_path: &Path) -> Result<Self, ConfigurationError> {
+        Self::new_inner(tag, Some(host_path.to_path_buf()), true)
     }
 
     /// Create a virtiofs device with no host directory (NullFs).
@@ -657,7 +728,7 @@ impl<'a> FsDevice<'a> {
     /// The guest sees an empty filesystem. Use [`FsOverlay`] to build
     /// virtual entries and [`set_overlay`](Self::set_overlay) to attach
     /// them.
-    pub fn new_null(tag: &str) -> Result<Self, VmmError> {
+    pub fn new_null(tag: &str) -> Result<Self, ConfigurationError> {
         Self::new_inner(tag, None, false)
     }
 
@@ -665,7 +736,7 @@ impl<'a> FsDevice<'a> {
     ///
     /// The overlay entries are resolved (applied to the underlying
     /// virtiofs device) during [`attach`](AttachDevice::attach).
-    pub fn set_overlay(&mut self, overlay: FsOverlay<'a>) {
+    pub fn set_overlay(&mut self, overlay: FsOverlay<'vmm>) {
         self.overlay = Some(overlay);
     }
 
@@ -685,20 +756,25 @@ impl<'a> FsDevice<'a> {
     /// `LinuxSimplifiedFixedOwner` also disables xattrs and idmaps, but keeps attribute
     /// caching, and needs an owner from [`set_fixed_owner`](Self::set_fixed_owner).
     /// Selecting `LinuxSimplified` on a Linux host, or `LinuxSimplifiedFixedOwner` on a host
-    /// other than macOS or Linux, returns `InvalidParam` without changing the device configuration.
+    /// other than macOS or Linux, returns `ConfigurationError::InvalidArg` without changing the device configuration.
     /// Selecting the semantics again clears the fixed owner.
-    /// A NullFs device has no host permission semantics and returns `InvalidParam`.
+    /// A NullFs device has no host permission semantics and returns `ConfigurationError::InvalidArg`.
     pub fn set_permission_semantics(
         &mut self,
         semantics: PermissionSemantics,
-    ) -> Result<(), VmmError> {
+    ) -> Result<(), ConfigurationError> {
         if !self
             .inner
             .lock()
             .unwrap()
             .set_permission_semantics(semantics)
         {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "semantics",
+                format!(
+                    "{semantics:?} permission semantics are not available for this device on this host"
+                ),
+            ));
         }
         Ok(())
     }
@@ -714,10 +790,13 @@ impl<'a> FsDevice<'a> {
     /// and `gid`, so with a `uid` of 0 such a file runs as root in the guest. Mount the share
     /// with `nosuid` unless the guest should allow that.
     ///
-    /// Returns `InvalidParam` unless the permission semantics are `LinuxSimplifiedFixedOwner`.
-    pub fn set_fixed_owner(&mut self, uid: u32, gid: u32) -> Result<(), VmmError> {
+    /// Returns `ConfigurationError::InvalidArg` unless the permission semantics are `LinuxSimplifiedFixedOwner`.
+    pub fn set_fixed_owner(&mut self, uid: u32, gid: u32) -> Result<(), ConfigurationError> {
         if !self.inner.lock().unwrap().set_fixed_owner(uid, gid) {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "semantics",
+                "a fixed owner needs LinuxSimplifiedFixedOwner permission semantics",
+            ));
         }
         Ok(())
     }
@@ -727,11 +806,17 @@ impl<'a> FsDevice<'a> {
     /// Defaults to `Auto`, which uses close-to-open consistency. `Never` forwards file-data
     /// I/O to the server without caching it in the guest. `Always` keeps cached file data
     /// across opens and should only be used when the filesystem has exclusive access to
-    /// the shared directory. Attribute caching is controlled by the permission semantics.
-    /// A NullFs device has no host-backed file data and returns `InvalidParam`.
-    pub fn set_cache_policy(&mut self, policy: CachePolicy) -> Result<(), VmmError> {
+    /// the shared directory. `KeepUnchanged` keeps cached data when the host file's mtime,
+    /// ctime and size match the previous open. Writes through a host shared mapping may
+    /// only become visible after the host flushes the mapping. Attribute caching is controlled
+    /// by the permission semantics. A NullFs device has no host-backed file data and returns
+    /// `ConfigurationError::InvalidArg`.
+    pub fn set_cache_policy(&mut self, policy: CachePolicy) -> Result<(), ConfigurationError> {
         if !self.inner.lock().unwrap().set_cache_policy(policy) {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "policy",
+                "a NullFs device has no cache policy",
+            ));
         }
         Ok(())
     }
@@ -743,35 +828,44 @@ impl<'a> FsDevice<'a> {
     /// directories the host modifies while the guest uses them, at the cost of one more
     /// request to the server per lookup or attribute read. With `LinuxSimplified`
     /// attributes are never cached, and `attr_timeout_ms` applies again after switching to
-    /// another mode. A NullFs device has no host-backed entries and returns `InvalidParam`.
+    /// another mode. A NullFs device has no host-backed entries and returns `ConfigurationError::InvalidArg`.
     pub fn set_cache_timeouts(
         &mut self,
         entry_timeout_ms: u32,
         attr_timeout_ms: u32,
-    ) -> Result<(), VmmError> {
+    ) -> Result<(), ConfigurationError> {
         if !self.inner.lock().unwrap().set_cache_timeouts(
             std::time::Duration::from_millis(entry_timeout_ms.into()),
             std::time::Duration::from_millis(attr_timeout_ms.into()),
         ) {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "cache_timeouts",
+                "a NullFs device has no cache timeouts",
+            ));
         }
         Ok(())
     }
 }
 
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
-impl<'a> FsDevice<'a> {
-    fn new_inner(tag: &str, host_path: Option<String>, read_only: bool) -> Result<Self, VmmError> {
-        let exit_code = Arc::new(AtomicI32::new(i32::MAX));
+impl<'vmm> FsDevice<'vmm> {
+    fn new_inner(
+        tag: &str,
+        host_path: Option<PathBuf>,
+        read_only: bool,
+    ) -> Result<Self, ConfigurationError> {
         let fs = devices::virtio::Fs::new(
             tag.to_string(),
             PermissionSemantics::LinuxComplete,
             host_path,
-            exit_code.clone(),
             read_only,
             Vec::new(),
         )
-        .map_err(|e| VmmError::Internal(format!("fs device: {e:?}")))?;
+        .map_err(|e| {
+            ConfigurationError::Internal(
+                format!("cannot create the virtio-fs device: {e:?}").into(),
+            )
+        })?;
 
         Ok(Self {
             inner: Arc::new(Mutex::new(fs)),
@@ -783,6 +877,9 @@ impl<'a> FsDevice<'a> {
     }
 }
 
+#[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
+impl sealed::Device for FsDevice<'_> {}
+
 #[cfg_attr(
     feature = "ffi",
     ffier::export(cfg = "not(any(feature = \"tee\", feature = \"aws-nitro\"))")
@@ -791,7 +888,7 @@ impl<'a> FsDevice<'a> {
     not(feature = "ffi"),
     cfg(not(any(feature = "tee", feature = "aws-nitro")))
 )]
-impl<'a> AttachDevice<'a> for FsDevice<'a> {
+impl<'vmm> AttachDevice<'vmm> for FsDevice<'vmm> {
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
         DeviceRequirements {
@@ -801,16 +898,24 @@ impl<'a> AttachDevice<'a> for FsDevice<'a> {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         {
             let mut fs = self.inner.lock().unwrap();
             if fs.lacks_fixed_owner() {
-                return Err(VmmError::InvalidParam());
+                return Err(ConfigurationError::invalid_arg(
+                    "fixed_owner",
+                    "LinuxSimplifiedFixedOwner permission semantics need an owner from set_fixed_owner",
+                ));
             }
-            // Wire exit code from VMM into the fs device
-            fs.set_exit_code(ctx.exit_code().clone());
-            // Resolve overlay entries
+            fs.set_num_sync_queues(ctx.num_sync_queues);
+            // Resolve overlay entries and opt-in exit-code ioctl
             if let Some(overlay) = self.overlay {
+                if overlay.exit_code_ioctl {
+                    fs.set_exit_code(ctx.exit_code().clone());
+                }
                 // FIXME: The VMM terminates the process on VM exit, so the
                 // borrowed overlay data remains valid for the worker lifetime.
                 let entries: Vec<VirtualDirEntry<'static>> =
@@ -842,17 +947,17 @@ impl<'a> AttachDevice<'a> for FsDevice<'a> {
 /// Use [`ConsoleDevice::builder`] to configure ports, then
 /// [`ConsoleBuilder::build`] to finalize.
 #[cfg(not(target_os = "windows"))]
-pub struct ConsoleDevice<'a> {
+pub struct ConsoleDevice<'vmm> {
     pub(crate) ports: Vec<PortDescription>,
-    pub(crate) tty_fds: Vec<BorrowedFd<'static>>,
-    _lifetime: PhantomData<&'a ()>,
+    pub(crate) tty_fds: Vec<BorrowedFd<'vmm>>,
+    _lifetime: PhantomData<&'vmm ()>,
 }
 
 #[cfg(target_os = "windows")]
-pub struct ConsoleDevice<'a> {
+pub struct ConsoleDevice<'vmm> {
     pub(crate) ports: Vec<PortDescription>,
-    pub(crate) tty_fds: Vec<BorrowedHandle<'static>>,
-    _lifetime: PhantomData<&'a ()>,
+    pub(crate) tty_fds: Vec<BorrowedHandle<'vmm>>,
+    _lifetime: PhantomData<&'vmm ()>,
 }
 
 /// Fixed terminal size reported to the guest for a console port.
@@ -869,23 +974,23 @@ pub struct TermSize {
 /// Add one or more ports with [`add_tty_port`](ConsoleBuilder::add_tty_port),
 /// then call [`build`](ConsoleBuilder::build) to create the device.
 #[cfg(not(target_os = "windows"))]
-pub struct ConsoleBuilder<'a> {
+pub struct ConsoleBuilder<'vmm> {
     ports: Vec<PortDescription>,
-    tty_fds: Vec<BorrowedFd<'static>>,
-    _lifetime: PhantomData<&'a ()>,
+    tty_fds: Vec<BorrowedFd<'vmm>>,
+    _lifetime: PhantomData<&'vmm ()>,
 }
 
 #[cfg(target_os = "windows")]
-pub struct ConsoleBuilder<'a> {
+pub struct ConsoleBuilder<'vmm> {
     ports: Vec<PortDescription>,
-    tty_fds: Vec<BorrowedHandle<'static>>,
-    _lifetime: PhantomData<&'a ()>,
+    tty_fds: Vec<BorrowedHandle<'vmm>>,
+    _lifetime: PhantomData<&'vmm ()>,
 }
 
-#[cfg_attr(feature = "ffi", ffier::export(send, covariant('a)))]
-impl<'a> ConsoleDevice<'a> {
+#[cfg_attr(feature = "ffi", ffier::export(send, covariant('vmm)))]
+impl<'vmm> ConsoleDevice<'vmm> {
     /// Create a new console builder.
-    pub fn builder() -> ConsoleBuilder<'a> {
+    pub fn builder() -> ConsoleBuilder<'vmm> {
         ConsoleBuilder {
             ports: Vec::new(),
             tty_fds: Vec::new(),
@@ -896,9 +1001,9 @@ impl<'a> ConsoleDevice<'a> {
 
 #[cfg_attr(
     feature = "ffi",
-    ffier::export(covariant('a))
+    ffier::export(covariant('vmm))
 )]
-impl<'a> ConsoleBuilder<'a> {
+impl<'vmm> ConsoleBuilder<'vmm> {
     /// Add a TTY-backed port to the console.
     ///
     /// If the fd refers to a real terminal, raw mode will be enabled on it
@@ -909,15 +1014,15 @@ impl<'a> ConsoleBuilder<'a> {
     /// - `name`: the port name visible to the guest (e.g. `"tty0"`).
     /// - `tty_fd`: borrowed fd for the host TTY. It must remain open and valid
     ///   until the VMM exits.
-    ///
-    /// # Returns
-    ///
-    /// The zero-based port index.
     #[cfg(unix)]
-    pub fn add_tty_port(&mut self, name: &str, tty_fd: BorrowedFd<'a>) -> Result<u32, VmmError> {
-        let index = self.ports.len() as u32;
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn add_tty_port(
+        &mut self,
+        name: &str,
+        tty_fd: BorrowedFd<'vmm>,
+    ) -> Result<&mut Self, ConfigurationError> {
         self.add_tty_port_inner(name, tty_fd)?;
-        Ok(index)
+        Ok(self)
     }
 
     /// Add a port with separate input/output fds; pass `None` to disable a direction.
@@ -929,45 +1034,26 @@ impl<'a> ConsoleBuilder<'a> {
     ///
     /// The descriptors are borrowed and must remain open and valid until the VMM exits.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_inout_port(
         &mut self,
         name: &str,
-        input_fd: Option<BorrowedFd<'a>>,
-        output_fd: Option<BorrowedFd<'a>>,
+        input_fd: Option<BorrowedFd<'vmm>>,
+        output_fd: Option<BorrowedFd<'vmm>>,
         term_size: Option<&TermSize>,
-    ) -> Result<u32, VmmError> {
-        let index = self.ports.len() as u32;
-        let input = input_fd
-            .map(|fd| {
-                port_io::input_to_raw_fd_dup(fd.as_raw_fd()).map_err(|e| {
-                    log::error!("dup input fd: {e}");
-                    VmmError::BadFd()
-                })
-            })
-            .transpose()?;
-        let output = output_fd
-            .map(|fd| {
-                port_io::output_to_raw_fd_dup(fd.as_raw_fd()).map_err(|e| {
-                    log::error!("dup output fd: {e}");
-                    VmmError::BadFd()
-                })
-            })
-            .transpose()?;
-        self.ports.push(PortDescription {
-            name: name.to_string().into(),
-            input,
-            output,
-            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
-                port_io::term_fixed_size(s.cols, s.rows)
-            }),
-        });
-        Ok(index)
+    ) -> Result<&mut Self, ConfigurationError> {
+        let port = Self::build_inout_port(name, input_fd, output_fd, term_size)?;
+        self.ports.push(port);
+        Ok(self)
     }
 
     /// Build the console device. At least one port must have been added.
-    pub fn build(self) -> Result<ConsoleDevice<'a>, VmmError> {
+    pub fn build(self) -> Result<ConsoleDevice<'vmm>, ConfigurationError> {
         if self.ports.is_empty() {
-            return Err(VmmError::MissingConfig("no ports added to console".into()));
+            return Err(ConfigurationError::invalid_arg(
+                "ports",
+                "the console has no ports",
+            ));
         }
         Ok(ConsoleDevice {
             ports: self.ports,
@@ -990,12 +1076,13 @@ impl<'a> ConsoleBuilder<'a> {
     ///
     /// Pass `None` to skip a stream.
     #[cfg(unix)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_default_console(
         &mut self,
-        stdin: Option<BorrowedFd<'a>>,
-        stdout: Option<BorrowedFd<'a>>,
-        stderr: Option<BorrowedFd<'a>>,
-    ) -> Result<(), VmmError> {
+        stdin: Option<BorrowedFd<'vmm>>,
+        stdout: Option<BorrowedFd<'vmm>>,
+        stderr: Option<BorrowedFd<'vmm>>,
+    ) -> Result<&mut Self, ConfigurationError> {
         let stdin_is_tty = stdin.as_ref().is_some_and(|fd| fd.is_terminal());
         let stdout_is_tty = stdout.as_ref().is_some_and(|fd| fd.is_terminal());
         let stderr_is_tty = stderr.as_ref().is_some_and(|fd| fd.is_terminal());
@@ -1013,10 +1100,10 @@ impl<'a> ConsoleBuilder<'a> {
         let console_input = if stdin_is_tty {
             if let Some(ref fd) = stdin {
                 let raw_fd = fd.as_raw_fd();
-                Some(port_io::input_to_raw_fd_dup(raw_fd).map_err(|e| {
-                    log::error!("dup input fd: {e}");
-                    VmmError::BadFd()
-                })?)
+                Some(
+                    port_io::input_to_raw_fd_dup(raw_fd)
+                        .map_err(os_error("duplicate the input descriptor"))?,
+                )
             } else {
                 None
             }
@@ -1027,10 +1114,10 @@ impl<'a> ConsoleBuilder<'a> {
         let console_output = if stdout_is_tty {
             if let Some(ref fd) = stdout {
                 let raw_fd = fd.as_raw_fd();
-                Some(port_io::output_to_raw_fd_dup(raw_fd).map_err(|e| {
-                    log::error!("dup output fd: {e}");
-                    VmmError::BadFd()
-                })?)
+                Some(
+                    port_io::output_to_raw_fd_dup(raw_fd)
+                        .map_err(os_error("duplicate the output descriptor"))?,
+                )
             } else {
                 Some(port_io::output_to_log_as_err())
             }
@@ -1040,24 +1127,14 @@ impl<'a> ConsoleBuilder<'a> {
 
         let terminal: Option<Box<dyn devices::virtio::port_io::PortTerminalProperties>> =
             if let Some(tfd) = term_fd {
-                let raw_fd = tfd.as_raw_fd();
-                // SAFETY: The caller guarantees via `'a` that the borrowed file descriptor outlasts
-                // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-                // so the host file descriptor is valid for the remainder of the process.
-                // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-                let static_fd =
-                    unsafe { std::mem::transmute::<BorrowedFd<'a>, BorrowedFd<'static>>(tfd) };
-                self.tty_fds.push(static_fd);
-                Some(port_io::term_fd(raw_fd).map_err(|e| {
-                    log::error!("term fd: {e}");
-                    VmmError::BadFd()
-                })?)
+                Some(port_io::term_fd(tfd.as_raw_fd()).map_err(os_error("set up the terminal"))?)
             } else {
                 Some(port_io::term_fixed_size(0, 0))
             };
 
+        let mut ports = Vec::with_capacity(4);
         // Port 0: default console (hvc0)
-        self.ports.push(PortDescription {
+        ports.push(PortDescription {
             name: "".into(),
             input: console_input,
             output: console_output,
@@ -1066,27 +1143,32 @@ impl<'a> ConsoleBuilder<'a> {
 
         // Named redirect ports for non-terminal fds
         if stdin.is_some() && !stdin_is_tty {
-            self.add_inout_port("krun-stdin", stdin, None, None)?;
+            ports.push(Self::build_inout_port("krun-stdin", stdin, None, None)?);
         }
         if stdout.is_some() && !stdout_is_tty {
-            self.add_inout_port("krun-stdout", None, stdout, None)?;
+            ports.push(Self::build_inout_port("krun-stdout", None, stdout, None)?);
         }
         if stderr.is_some() && !stderr_is_tty {
-            self.add_inout_port("krun-stderr", None, stderr, None)?;
+            ports.push(Self::build_inout_port("krun-stderr", None, stderr, None)?);
         }
 
-        Ok(())
+        if let Some(tfd) = term_fd {
+            self.tty_fds.push(tfd);
+        }
+        self.ports.extend(ports);
+
+        Ok(self)
     }
 
     #[cfg(windows)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_tty_port(
         &mut self,
         name: &str,
-        tty_fd: BorrowedHandle<'a>,
-    ) -> Result<u32, VmmError> {
-        let index = self.ports.len() as u32;
+        tty_fd: BorrowedHandle<'vmm>,
+    ) -> Result<&mut Self, ConfigurationError> {
         self.add_tty_port_inner(name, tty_fd)?;
-        Ok(index)
+        Ok(self)
     }
 
     /// Add a port with separate input/output fds; pass `None` to disable a direction.
@@ -1098,48 +1180,27 @@ impl<'a> ConsoleBuilder<'a> {
     ///
     /// The descriptors are borrowed and must remain open and valid until the VMM exits.
     #[cfg(windows)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_inout_port(
         &mut self,
         name: &str,
-        input_fd: Option<BorrowedHandle<'a>>,
-        output_fd: Option<BorrowedHandle<'a>>,
+        input_fd: Option<BorrowedHandle<'vmm>>,
+        output_fd: Option<BorrowedHandle<'vmm>>,
         term_size: Option<&TermSize>,
-    ) -> Result<u32, VmmError> {
-        let index = self.ports.len() as u32;
-        let input = input_fd
-            .map(|fd| {
-                port_io::input_to_handle_dup(fd.as_raw_handle()).map_err(|e| {
-                    log::error!("dup input fd: {e}");
-                    VmmError::BadFd()
-                })
-            })
-            .transpose()?;
-        let output = output_fd
-            .map(|fd| {
-                port_io::output_to_handle_dup(fd.as_raw_handle()).map_err(|e| {
-                    log::error!("dup output fd: {e}");
-                    VmmError::BadFd()
-                })
-            })
-            .transpose()?;
-        self.ports.push(PortDescription {
-            name: name.to_string().into(),
-            input,
-            output,
-            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
-                port_io::term_fixed_size(s.cols, s.rows)
-            }),
-        });
-        Ok(index)
+    ) -> Result<&mut Self, ConfigurationError> {
+        let port = Self::build_inout_port(name, input_fd, output_fd, term_size)?;
+        self.ports.push(port);
+        Ok(self)
     }
 
     #[cfg(windows)]
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn add_default_console(
         &mut self,
-        stdin: Option<BorrowedHandle<'a>>,
-        stdout: Option<BorrowedHandle<'a>>,
-        stderr: Option<BorrowedHandle<'a>>,
-    ) -> Result<(), VmmError> {
+        stdin: Option<BorrowedHandle<'vmm>>,
+        stdout: Option<BorrowedHandle<'vmm>>,
+        stderr: Option<BorrowedHandle<'vmm>>,
+    ) -> Result<&mut Self, ConfigurationError> {
         let stdin_is_tty = stdin.as_ref().is_some_and(|fd| fd.is_terminal());
         let stdout_is_tty = stdout.as_ref().is_some_and(|fd| fd.is_terminal());
         let stderr_is_tty = stderr.as_ref().is_some_and(|fd| fd.is_terminal());
@@ -1155,10 +1216,8 @@ impl<'a> ConsoleBuilder<'a> {
         let console_input = if stdin_is_tty {
             if let Some(ref fd) = stdin {
                 Some(
-                    port_io::input_to_handle_dup(fd.as_raw_handle()).map_err(|e| {
-                        log::error!("dup input fd: {e}");
-                        VmmError::BadFd()
-                    })?,
+                    port_io::input_to_handle_dup(fd.as_raw_handle())
+                        .map_err(os_error("duplicate the input descriptor"))?,
                 )
             } else {
                 None
@@ -1170,10 +1229,8 @@ impl<'a> ConsoleBuilder<'a> {
         let console_output = if stdout_is_tty {
             if let Some(ref fd) = stdout {
                 Some(
-                    port_io::output_to_handle_dup(fd.as_raw_handle()).map_err(|e| {
-                        log::error!("dup output fd: {e}");
-                        VmmError::BadFd()
-                    })?,
+                    port_io::output_to_handle_dup(fd.as_raw_handle())
+                        .map_err(os_error("duplicate the output descriptor"))?,
                 )
             } else {
                 Some(port_io::output_to_log_as_err())
@@ -1184,28 +1241,17 @@ impl<'a> ConsoleBuilder<'a> {
 
         let terminal: Option<Box<dyn devices::virtio::port_io::PortTerminalProperties>> =
             if let Some(tfd) = term_handle {
-                Some(port_io::term_handle(tfd.as_raw_handle()).map_err(|e| {
-                    log::error!("term fd: {e}");
-                    VmmError::BadFd()
-                })?)
+                Some(
+                    port_io::term_handle(tfd.as_raw_handle())
+                        .map_err(os_error("set up the terminal"))?,
+                )
             } else {
                 Some(port_io::term_fixed_size(0, 0))
             };
 
-        if stdin_is_tty && let Some(tfd) = stdin {
-            // Raw input mode applies to the console input buffer, not the
-            // screen-buffer handle used above to determine window size.
-            // SAFETY: The caller guarantees via `'a` that the borrowed handle outlasts
-            // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-            // so the host handle is valid for the remainder of the process.
-            // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-            let static_fd =
-                unsafe { std::mem::transmute::<BorrowedHandle<'a>, BorrowedHandle<'static>>(tfd) };
-            self.tty_fds.push(static_fd);
-        }
-
+        let mut ports = Vec::with_capacity(4);
         // Port 0: default console (hvc0)
-        self.ports.push(PortDescription {
+        ports.push(PortDescription {
             name: "".into(),
             input: console_input,
             output: console_output,
@@ -1214,69 +1260,112 @@ impl<'a> ConsoleBuilder<'a> {
 
         // Named redirect ports for non-terminal fds
         if stdin.is_some() && !stdin_is_tty {
-            self.add_inout_port("krun-stdin", stdin, None, None)?;
+            ports.push(Self::build_inout_port("krun-stdin", stdin, None, None)?);
         }
         if stdout.is_some() && !stdout_is_tty {
-            self.add_inout_port("krun-stdout", None, stdout, None)?;
+            ports.push(Self::build_inout_port("krun-stdout", None, stdout, None)?);
         }
         if stderr.is_some() && !stderr_is_tty {
-            self.add_inout_port("krun-stderr", None, stderr, None)?;
+            ports.push(Self::build_inout_port("krun-stderr", None, stderr, None)?);
         }
 
-        Ok(())
+        if stdin_is_tty && let Some(tfd) = stdin {
+            // Raw input mode applies to the console input buffer, not the
+            // screen-buffer handle used above to determine window size.
+            self.tty_fds.push(tfd);
+        }
+        self.ports.extend(ports);
+
+        Ok(self)
     }
 }
 
-#[allow(dead_code)]
-impl<'a> ConsoleBuilder<'a> {
-    /// Add an output-only port (no input, no terminal).
-    pub(crate) fn add_output_port(
-        &mut self,
+impl<'vmm> ConsoleBuilder<'vmm> {
+    #[cfg(unix)]
+    fn build_inout_port(
         name: &str,
-        output: Box<dyn devices::virtio::port_io::PortOutput + Send>,
-    ) -> u32 {
-        let index = self.ports.len() as u32;
-        self.ports.push(PortDescription {
+        input_fd: Option<BorrowedFd<'vmm>>,
+        output_fd: Option<BorrowedFd<'vmm>>,
+        term_size: Option<&TermSize>,
+    ) -> Result<PortDescription, ConfigurationError> {
+        let input = input_fd
+            .map(|fd| {
+                port_io::input_to_raw_fd_dup(fd.as_raw_fd())
+                    .map_err(os_error("duplicate the input descriptor"))
+            })
+            .transpose()?;
+        let output = output_fd
+            .map(|fd| {
+                port_io::output_to_raw_fd_dup(fd.as_raw_fd())
+                    .map_err(os_error("duplicate the output descriptor"))
+            })
+            .transpose()?;
+        Ok(PortDescription {
             name: name.to_string().into(),
-            input: None,
-            output: Some(output),
-            terminal: None,
-        });
-        index
+            input,
+            output,
+            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
+                port_io::term_fixed_size(s.cols, s.rows)
+            }),
+        })
+    }
+
+    #[cfg(windows)]
+    fn build_inout_port(
+        name: &str,
+        input_fd: Option<BorrowedHandle<'vmm>>,
+        output_fd: Option<BorrowedHandle<'vmm>>,
+        term_size: Option<&TermSize>,
+    ) -> Result<PortDescription, ConfigurationError> {
+        let input = input_fd
+            .map(|fd| {
+                port_io::input_to_handle_dup(fd.as_raw_handle())
+                    .map_err(os_error("duplicate the input descriptor"))
+            })
+            .transpose()?;
+        let output = output_fd
+            .map(|fd| {
+                port_io::output_to_handle_dup(fd.as_raw_handle())
+                    .map_err(os_error("duplicate the output descriptor"))
+            })
+            .transpose()?;
+        Ok(PortDescription {
+            name: name.to_string().into(),
+            input,
+            output,
+            terminal: term_size.map(|s| -> Box<dyn port_io::PortTerminalProperties> {
+                port_io::term_fixed_size(s.cols, s.rows)
+            }),
+        })
     }
 
     #[cfg(not(target_os = "windows"))]
-    fn add_tty_port_inner(&mut self, name: &str, tty_fd: BorrowedFd<'a>) -> Result<(), VmmError> {
+    fn add_tty_port_inner(
+        &mut self,
+        name: &str,
+        tty_fd: BorrowedFd<'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let raw_fd = tty_fd.as_raw_fd();
 
-        let input = Some(port_io::input_to_raw_fd_dup(raw_fd).map_err(|e| {
-            log::error!("dup input fd: {e}");
-            VmmError::BadFd()
-        })?);
-        let output = Some(port_io::output_to_raw_fd_dup(raw_fd).map_err(|e| {
-            log::error!("dup output fd: {e}");
-            VmmError::BadFd()
-        })?);
+        let input = Some(
+            port_io::input_to_raw_fd_dup(raw_fd)
+                .map_err(os_error("duplicate the input descriptor"))?,
+        );
+        let output = Some(
+            port_io::output_to_raw_fd_dup(raw_fd)
+                .map_err(os_error("duplicate the output descriptor"))?,
+        );
 
         let is_term = tty_fd.is_terminal();
         let terminal: Option<Box<dyn devices::virtio::port_io::PortTerminalProperties>> = if is_term
         {
-            Some(port_io::term_fd(raw_fd).map_err(|e| {
-                log::error!("term fd: {e}");
-                VmmError::BadFd()
-            })?)
+            Some(port_io::term_fd(raw_fd).map_err(os_error("set up the terminal"))?)
         } else {
             None
         };
 
         if is_term {
-            // SAFETY: The caller guarantees via `'a` that the borrowed file descriptor outlasts
-            // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-            // so the host file descriptor is valid for the remainder of the process.
-            // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-            let static_fd =
-                unsafe { std::mem::transmute::<BorrowedFd<'a>, BorrowedFd<'static>>(tty_fd) };
-            self.tty_fds.push(static_fd);
+            self.tty_fds.push(tty_fd);
         }
 
         self.ports.push(PortDescription {
@@ -1292,39 +1381,29 @@ impl<'a> ConsoleBuilder<'a> {
     fn add_tty_port_inner(
         &mut self,
         name: &str,
-        tty_fd: BorrowedHandle<'a>,
-    ) -> Result<(), VmmError> {
+        tty_fd: BorrowedHandle<'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let handle = tty_fd.as_raw_handle();
 
-        let input = Some(port_io::input_to_handle_dup(handle).map_err(|e| {
-            log::error!("dup input fd: {e}");
-            VmmError::BadFd()
-        })?);
-        let output = Some(port_io::output_to_handle_dup(handle).map_err(|e| {
-            log::error!("dup output fd: {e}");
-            VmmError::BadFd()
-        })?);
+        let input = Some(
+            port_io::input_to_handle_dup(handle)
+                .map_err(os_error("duplicate the input descriptor"))?,
+        );
+        let output = Some(
+            port_io::output_to_handle_dup(handle)
+                .map_err(os_error("duplicate the output descriptor"))?,
+        );
 
         let is_term = tty_fd.is_terminal();
         let terminal: Option<Box<dyn devices::virtio::port_io::PortTerminalProperties>> = if is_term
         {
-            Some(port_io::term_handle(handle).map_err(|e| {
-                log::error!("term fd: {e}");
-                VmmError::BadFd()
-            })?)
+            Some(port_io::term_handle(handle).map_err(os_error("set up the terminal"))?)
         } else {
             None
         };
 
         if is_term {
-            // SAFETY: The caller guarantees via `'a` that the borrowed handle outlasts
-            // the console device and VMM. Currently, the VMM runs until process termination via `_exit()`,
-            // so the host file descriptor is valid for the remainder of the process.
-            // TODO: remove this transmute once we get proper support for stopping the VMM instead of _exit().
-            let static_fd = unsafe {
-                std::mem::transmute::<BorrowedHandle<'a>, BorrowedHandle<'static>>(tty_fd)
-            };
-            self.tty_fds.push(static_fd);
+            self.tty_fds.push(tty_fd);
         }
 
         self.ports.push(PortDescription {
@@ -1337,13 +1416,21 @@ impl<'a> ConsoleBuilder<'a> {
     }
 }
 
+impl sealed::Device for ConsoleDevice<'_> {}
+
 #[cfg_attr(feature = "ffi", ffier::export)]
-impl<'a> AttachDevice<'a> for ConsoleDevice<'a> {
+impl<'vmm> AttachDevice<'vmm> for ConsoleDevice<'vmm> {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let console_dev = Arc::new(Mutex::new(
-            devices::virtio::Console::new(self.ports)
-                .map_err(|e| VmmError::Internal(format!("console: {e:?}")))?,
+            devices::virtio::Console::new(self.ports).map_err(|e| {
+                ConfigurationError::Internal(
+                    format!("cannot create the console device: {e:?}").into(),
+                )
+            })?,
         ));
 
         ctx.push_exit_observer(console_dev.clone());
@@ -1370,9 +1457,10 @@ pub struct BalloonDevice {
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "not(feature = \"tee\")"))]
 #[cfg_attr(not(feature = "ffi"), cfg(not(feature = "tee")))]
 impl BalloonDevice {
-    pub fn new() -> Result<Self, VmmError> {
-        let balloon = devices::virtio::Balloon::new()
-            .map_err(|e| VmmError::Internal(format!("balloon: {e:?}")))?;
+    pub fn new() -> Result<Self, ConfigurationError> {
+        let balloon = devices::virtio::Balloon::new().map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the balloon device: {e:?}").into())
+        })?;
         Ok(Self {
             inner: Arc::new(Mutex::new(balloon)),
         })
@@ -1401,9 +1489,12 @@ impl BalloonDevice {
     }
 }
 
+#[cfg(not(feature = "tee"))]
+impl sealed::Device for BalloonDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "not(feature = \"tee\")"))]
 #[cfg_attr(not(feature = "ffi"), cfg(not(feature = "tee")))]
-impl<'a> AttachDevice<'a> for BalloonDevice {
+impl<'vmm> AttachDevice<'vmm> for BalloonDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
         DeviceRequirements {
@@ -1415,14 +1506,21 @@ impl<'a> AttachDevice<'a> for BalloonDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         #[cfg(target_os = "macos")]
         {
             let mut balloon = self.inner.lock().unwrap();
             balloon.set_guest_ram_in_blocks(ctx.guest_ram_in_blocks());
             balloon
                 .set_map_sender(ctx.map_sender().expect("macOS requires map_sender"))
-                .map_err(|e| VmmError::Internal(format!("balloon: {e:?}")))?;
+                .map_err(|e| {
+                    ConfigurationError::Internal(
+                        format!("cannot set up the balloon device: {e:?}").into(),
+                    )
+                })?;
         }
         ctx.subscribe_events(self.inner.clone())?;
         ctx.register(self.inner)
@@ -1438,20 +1536,27 @@ pub struct RngDevice {
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "not(feature = \"tee\")"))]
 #[cfg_attr(not(feature = "ffi"), cfg(not(feature = "tee")))]
 impl RngDevice {
-    pub fn new() -> Result<Self, VmmError> {
-        let rng =
-            devices::virtio::Rng::new().map_err(|e| VmmError::Internal(format!("rng: {e:?}")))?;
+    pub fn new() -> Result<Self, ConfigurationError> {
+        let rng = devices::virtio::Rng::new().map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the entropy device: {e:?}").into())
+        })?;
         Ok(Self {
             inner: Arc::new(Mutex::new(rng)),
         })
     }
 }
 
+#[cfg(not(feature = "tee"))]
+impl sealed::Device for RngDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "not(feature = \"tee\")"))]
 #[cfg_attr(not(feature = "ffi"), cfg(not(feature = "tee")))]
-impl<'a> AttachDevice<'a> for RngDevice {
+impl<'vmm> AttachDevice<'vmm> for RngDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         ctx.subscribe_events(self.inner.clone())?;
         ctx.register(self.inner)
     }
@@ -1470,18 +1575,22 @@ pub struct RtcDevice {
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "target_os = \"linux\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(target_os = "linux"))]
 impl RtcDevice {
-    pub fn new() -> Result<Self, VmmError> {
-        let rtc =
-            devices::virtio::Rtc::new().map_err(|e| VmmError::Internal(format!("rtc: {e:?}")))?;
+    pub fn new() -> Result<Self, ConfigurationError> {
+        let rtc = devices::virtio::Rtc::new().map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the RTC device: {e:?}").into())
+        })?;
         Ok(Self {
             inner: Arc::new(Mutex::new(rtc)),
         })
     }
 }
 
+#[cfg(target_os = "linux")]
+impl sealed::Device for RtcDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "target_os = \"linux\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(target_os = "linux"))]
-impl<'a> AttachDevice<'a> for RtcDevice {
+impl<'vmm> AttachDevice<'vmm> for RtcDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
         DeviceRequirements {
@@ -1491,7 +1600,10 @@ impl<'a> AttachDevice<'a> for RtcDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         ctx.subscribe_events(self.inner.clone())?;
         ctx.register(self.inner)
     }
@@ -1527,11 +1639,14 @@ impl VsockDevice {
     ///
     /// `tsi_features` is a bitmask of TSI flags ([`TsiFlags::empty`] to disable).
     /// On macOS, requesting [`TsiFlags::HIJACK_UNIX`] returns
-    /// [`VmmError::FeatureDisabled`]. Use [`TsiFlags::HIJACK_INET`] alone to
+    /// [`ConfigurationError::InvalidArg`]. Use [`TsiFlags::HIJACK_INET`] alone to
     /// preserve native guest UNIX sockets while enabling Internet networking.
-    pub fn new(cid: u64, tsi_features: TsiFlags) -> Result<Self, VmmError> {
+    pub fn new(cid: u64, tsi_features: TsiFlags) -> Result<Self, ConfigurationError> {
         if cfg!(target_os = "macos") && tsi_features.contains(TsiFlags::HIJACK_UNIX) {
-            return Err(VmmError::FeatureDisabled());
+            return Err(ConfigurationError::invalid_arg(
+                "tsi_features",
+                "TSI cannot hijack UNIX sockets on macOS",
+            ));
         }
 
         let tsi_flags = devices::virtio::TsiFlags::from_bits_truncate(tsi_features.bits());
@@ -1545,19 +1660,15 @@ impl VsockDevice {
         })
     }
 
-    /// Add a host port forwarding: `"guest_port:host_port"`.
-    // TODO: accept proper typed params once ffier supports something like
-    // an array of by-value FFI-transparent structs (or tuples?)
-    pub fn add_port_forward(&mut self, mapping: &str) -> Result<(), VmmError> {
-        let (guest, host) = mapping.split_once(':').ok_or(VmmError::InvalidParam())?;
-        let g = guest.parse::<u16>().map_err(|_| VmmError::InvalidParam())?;
-        let h = host.parse::<u16>().map_err(|_| VmmError::InvalidParam())?;
-        self.host_port_map.insert(g, h);
-        Ok(())
+    /// Add a host port forwarding from `guest_port` to `host_port`.
+    /// Replaces any existing mapping for `guest_port`.
+    pub fn add_port_forward(&mut self, guest_port: u16, host_port: u16) {
+        self.host_port_map.insert(guest_port, host_port);
     }
 
     /// Add a Unix socket port mapping.
-    pub fn add_unix_port(&mut self, port: u32, path: &str, listen: bool) {
+    /// Replaces any existing mapping for `port`.
+    pub fn add_unix_port(&mut self, port: u32, path: &Path, listen: bool) {
         self.unix_ipc_port_map
             .insert(port, (PathBuf::from(path), listen));
     }
@@ -1588,10 +1699,15 @@ impl VsockDevice {
     }
 }
 
+impl sealed::Device for VsockDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export)]
-impl<'a> AttachDevice<'a> for VsockDevice {
+impl<'vmm> AttachDevice<'vmm> for VsockDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let host_port_map = (!self.host_port_map.is_empty()).then_some(self.host_port_map);
         let unix_ipc_port_map =
             (!self.unix_ipc_port_map.is_empty()).then_some(self.unix_ipc_port_map);
@@ -1604,7 +1720,9 @@ impl<'a> AttachDevice<'a> for VsockDevice {
             self.proxy_limit,
             self.send_queue_budget,
         )
-        .map_err(|e| VmmError::Internal(format!("vsock: {e:?}")))?;
+        .map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the vsock device: {e:?}").into())
+        })?;
 
         let inner = Arc::new(Mutex::new(vsock));
         ctx.subscribe_events(inner.clone())?;
@@ -1632,7 +1750,7 @@ impl<'a> AttachDevice<'a> for VsockDevice {
 #[cfg(feature = "blk")]
 pub struct BlockDevice {
     id: String,
-    disk_image_path: String,
+    disk_image_path: PathBuf,
     format: DiskFormat,
     is_read_only: bool,
     direct_io: bool,
@@ -1648,10 +1766,14 @@ impl BlockDevice {
     ///
     /// Defaults to read-write (`read_only = false`), cached I/O (`direct_io = false`),
     /// [`SyncMode::Relaxed`], and serialized reads (`parallel_reads = false`).
-    pub fn new(id: &str, disk_image_path: &str, format: DiskFormat) -> Result<Self, VmmError> {
+    pub fn new(
+        id: &str,
+        disk_image_path: &Path,
+        format: DiskFormat,
+    ) -> Result<Self, ConfigurationError> {
         Ok(Self {
             id: id.to_string(),
-            disk_image_path: disk_image_path.to_string(),
+            disk_image_path: disk_image_path.to_path_buf(),
             format,
             is_read_only: false,
             direct_io: false,
@@ -1692,16 +1814,22 @@ impl BlockDevice {
     /// Only applies when parallel reads are enabled. If the requested size is greater than the
     /// available host parallelism, or it cannot be determined, reads remain serialized. Pass 0
     /// to restore automatic pool sizing.
-    pub fn set_read_pool_size(&mut self, size: usize) {
-        self.read_pool_size = NonZeroUsize::new(size);
+    pub fn set_read_pool_size(&mut self, size: u32) {
+        self.read_pool_size = NonZeroUsize::new(size as usize);
     }
 }
 
+#[cfg(feature = "blk")]
+impl sealed::Device for BlockDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"blk\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "blk"))]
-impl<'a> AttachDevice<'a> for BlockDevice {
+impl<'vmm> AttachDevice<'vmm> for BlockDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         use devices::virtio::CacheType;
 
         let block = devices::virtio::Block::new(
@@ -1716,7 +1844,7 @@ impl<'a> AttachDevice<'a> for BlockDevice {
             self.parallel_reads,
             self.read_pool_size,
         )
-        .map_err(|e| VmmError::Internal(format!("block: {e}")))?;
+        .map_err(os_error("create the block device"))?;
 
         let inner = Arc::new(Mutex::new(block));
         ctx.register(inner)
@@ -1757,21 +1885,24 @@ pub struct NetDevice {
 
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "feature = \"net\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "net"))]
-#[cfg(not(target_os = "windows"))]
 impl NetDevice {
     /// Create a net device backed by a Unix datagram socket path.
     ///
-    /// Fails with `InvalidParam` if `flags` combines `VNET_HDR` and `VFKIT`.
+    /// Fails with `ConfigurationError::InvalidArg` if `flags` combines `VNET_HDR` and `VFKIT`.
+    #[cfg(unix)]
     pub fn new_unixgram_path(
         id: &str,
-        path: &str,
-        mac: &[u8],
+        path: &Path,
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
         if flags.contains(NetFlags::VNET_HDR | NetFlags::VFKIT) {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "flags",
+                "the VNET_HDR and VFKIT flags cannot be combined",
+            ));
         }
         Self::new_inner(
             id,
@@ -1797,17 +1928,14 @@ impl NetDevice {
     pub fn new_unixgram_fd(
         id: &str,
         fd: OwnedFd,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
         Self::new_inner(
             id,
-            VirtioNetBackend::UnixgramFd(
-                std::os::fd::IntoRawFd::into_raw_fd(fd),
-                flags.contains(NetFlags::VNET_HDR),
-            ),
+            VirtioNetBackend::UnixgramFd(fd, flags.contains(NetFlags::VNET_HDR)),
             mac,
             features,
         )
@@ -1815,18 +1943,16 @@ impl NetDevice {
 
     /// Create a net device backed by a Unix stream socket path.
     ///
-    /// Fails with `InvalidParam` if `flags` contains `VNET_HDR`.
+    /// Fails with `ConfigurationError::InvalidArg` if `flags` contains `VNET_HDR`.
     pub fn new_unixstream_path(
         id: &str,
-        path: &str,
-        mac: &[u8],
+        path: &Path,
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
-        if flags.contains(NetFlags::VNET_HDR) {
-            return Err(VmmError::InvalidParam());
-        }
+        Self::check_stream_flags(flags)?;
         Self::new_inner(
             id,
             VirtioNetBackend::UnixstreamPath(PathBuf::from(path)),
@@ -1839,31 +1965,30 @@ impl NetDevice {
     ///
     /// Takes ownership of `fd`; the caller must not close it after this call.
     ///
-    /// Fails with `InvalidParam` if `flags` contains `VNET_HDR`.
+    /// Fails with `ConfigurationError::InvalidArg` if `flags` contains `VNET_HDR`.
     #[cfg(unix)]
     pub fn new_unixstream_fd(
         id: &str,
         fd: OwnedFd,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
-        if flags.contains(NetFlags::VNET_HDR) {
-            return Err(VmmError::InvalidParam());
-        }
-        Self::new_inner(
-            id,
-            VirtioNetBackend::UnixstreamFd(std::os::fd::IntoRawFd::into_raw_fd(fd)),
-            mac,
-            features,
-        )
+        Self::check_stream_flags(flags)?;
+        Self::new_inner(id, VirtioNetBackend::UnixstreamFd(fd), mac, features)
     }
 
     // FIXME: use #[cfg(target_os = "linux")] on the method once the TAP test
     // backend is Linux-gated too; it still calls this on macOS and relies on
     // the runtime stub below.
-    pub fn new_tap(id: &str, tap_name: &str, mac: &[u8], features: u32) -> Result<Self, VmmError> {
+    #[cfg(unix)]
+    pub fn new_tap(
+        id: &str,
+        tap_name: &str,
+        mac: [u8; 6],
+        features: u32,
+    ) -> Result<Self, ConfigurationError> {
         #[cfg(target_os = "linux")]
         {
             use devices::virtio::net::device::VirtioNetBackend;
@@ -1877,74 +2002,70 @@ impl NetDevice {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (id, tap_name, mac, features);
-            Err(VmmError::FeatureDisabled())
+            Err(ConfigurationError::Internal(
+                "TAP devices are only available on Linux".into(),
+            ))
         }
     }
-}
 
-#[cfg(target_os = "windows")]
-#[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"net\""))]
-#[cfg_attr(not(feature = "ffi"), cfg(feature = "net"))]
-impl NetDevice {
-    /// Create a net device backed by a Unix stream socket path.
-    pub fn new_unixstream_path(
-        id: &str,
-        path: &str,
-        mac: &[u8],
-        features: u32,
-        flags: NetFlags,
-    ) -> Result<Self, VmmError> {
-        use devices::virtio::net::device::VirtioNetBackend;
-        let _ = flags;
-        Self::new_inner(
-            id,
-            VirtioNetBackend::UnixstreamPath(PathBuf::from(path)),
-            mac,
-            features,
-        )
-    }
-
+    /// Create a net device from a connected Winsock socket. Ownership transfers
+    /// to the device even if configuration fails.
+    #[cfg(windows)]
     pub fn new_unixstream_handle(
         id: &str,
         handle: OwnedHandle,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
         flags: NetFlags,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
-        use std::os::windows::io::RawSocket;
-        let _ = flags;
-        Self::new_inner(
-            id,
-            VirtioNetBackend::UnixstreamFd(handle.as_raw_handle() as RawSocket),
-            mac,
-            features,
-        )
+        use std::os::windows::io::{FromRawSocket, IntoRawHandle, OwnedSocket, RawSocket};
+        // The FFI transfers the socket as an owned handle, but Winsock requires closesocket.
+        let socket = unsafe { OwnedSocket::from_raw_socket(handle.into_raw_handle() as RawSocket) };
+        Self::check_stream_flags(flags)?;
+        Self::new_inner(id, VirtioNetBackend::UnixstreamFd(socket), mac, features)
     }
 }
 
 #[cfg(feature = "net")]
 impl NetDevice {
+    fn check_stream_flags(flags: NetFlags) -> Result<(), ConfigurationError> {
+        if flags.contains(NetFlags::VNET_HDR) {
+            return Err(ConfigurationError::invalid_arg(
+                "flags",
+                "a Unix stream backend does not support the VNET_HDR flag",
+            ));
+        }
+        Ok(())
+    }
+
     fn new_inner(
         id: &str,
         backend: devices::virtio::net::device::VirtioNetBackend,
-        mac: &[u8],
+        mac: [u8; 6],
         features: u32,
-    ) -> Result<Self, VmmError> {
-        let mac: [u8; 6] = mac.try_into().map_err(|_| VmmError::InvalidParam())?;
-        let net = devices::virtio::Net::new(id.to_string(), backend, mac, features)
-            .map_err(|e| VmmError::Internal(format!("net: {e:?}")))?;
+    ) -> Result<Self, ConfigurationError> {
+        let net =
+            devices::virtio::Net::new(id.to_string(), backend, mac, features).map_err(|e| {
+                ConfigurationError::Internal(format!("cannot create the net device: {e:?}").into())
+            })?;
         Ok(Self {
             inner: Arc::new(Mutex::new(net)),
         })
     }
 }
 
+#[cfg(feature = "net")]
+impl sealed::Device for NetDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"net\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "net"))]
-impl<'a> AttachDevice<'a> for NetDevice {
+impl<'vmm> AttachDevice<'vmm> for NetDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         ctx.register(self.inner)
     }
 }
@@ -1970,11 +2091,13 @@ impl DisplayInfoBuilder {
         }
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn edid(mut self, edid: &[u8]) -> Self {
         self.inner.edid = DisplayInfoEdid::Provided(edid.to_vec().into_boxed_slice());
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn dpi(mut self, dpi: u32) -> Self {
         match &mut self.inner.edid {
             DisplayInfoEdid::Generated(params) => {
@@ -1985,6 +2108,7 @@ impl DisplayInfoBuilder {
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn physical_size(mut self, width_mm: u16, height_mm: u16) -> Self {
         match &mut self.inner.edid {
             DisplayInfoEdid::Generated(params) => {
@@ -1995,6 +2119,7 @@ impl DisplayInfoBuilder {
         self
     }
 
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn refresh_rate(mut self, rate: u32) -> Self {
         match &mut self.inner.edid {
             DisplayInfoEdid::Generated(params) => {
@@ -2009,16 +2134,27 @@ impl DisplayInfoBuilder {
     ///
     /// `manufacturer` must be exactly 3 ASCII uppercase letters and
     /// `display_name` at most 13 bytes, matching the EDID descriptor limits.
-    pub fn edid_name(mut self, manufacturer: &str, display_name: &str) -> Result<Self, VmmError> {
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn edid_name(
+        mut self,
+        manufacturer: &str,
+        display_name: &str,
+    ) -> Result<Self, ConfigurationError> {
         let DisplayInfoEdid::Generated(params) = &mut self.inner.edid else {
             return Ok(self);
         };
         let mfr = manufacturer.as_bytes();
         if mfr.len() != 3 || !mfr.iter().all(u8::is_ascii_uppercase) {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "manufacturer",
+                format!("EDID manufacturer ID {manufacturer:?} is not 3 uppercase ASCII letters"),
+            ));
         }
         if display_name.is_empty() || display_name.len() > 13 {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "display_name",
+                format!("EDID display name {display_name:?} is not 1 to 13 bytes long"),
+            ));
         }
         params.manufacturer = [mfr[0], mfr[1], mfr[2]];
         params.display_name = display_name.to_string();
@@ -2050,17 +2186,23 @@ impl DisplayBackend {
     /// `vtable` must point to a valid `krun_display_backend` struct of at least
     /// `vtable_size` bytes. The struct is copied — the caller retains ownership
     /// of the original.
-    pub unsafe fn new(
+    pub fn new(
         vtable: *const std::ffi::c_void,
         vtable_size: usize,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         if vtable_size < std::mem::size_of::<krun_display::DisplayBackend>() {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "vtable_size",
+                "smaller than krun_display_backend",
+            ));
         }
         let backend: krun_display::DisplayBackend =
             unsafe { std::ptr::read_unaligned(vtable as *const krun_display::DisplayBackend) };
         if !backend.verify() {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "vtable",
+                "not a valid krun_display_backend",
+            ));
         }
         Ok(Self {
             inner: backend,
@@ -2119,6 +2261,8 @@ pub struct GpuDevice {
     backend_config: GpuBackendConfig,
     backend: DisplayBackend,
     shm_size: usize,
+    #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+    export_table: Option<devices::virtio::fs::ExportTable>,
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "feature = \"gpu\""))]
@@ -2130,27 +2274,45 @@ impl GpuDevice {
     ///
     /// An empty mask selects Rutabaga's CPU-backed 2D backend.
     /// `CROSS_DOMAIN` can be used alone or with either renderer.
-    /// Unknown bits or capsets from both renderers return `InvalidParam`.
     /// Virglrenderer capsets require `gpu-virglrenderer`. Gfxstream capsets require
-    /// `gpu-gfxstream`. Requesting a renderer missing from the build returns `FeatureDisabled`.
-    pub fn new(capsets: GpuCapset) -> Result<Self, VmmError> {
+    /// `gpu-gfxstream`. Unknown bits, capsets from both renderers, or a renderer missing
+    /// from the build return [`ConfigurationError::InvalidArg`].
+    pub fn new(capsets: GpuCapset) -> Result<Self, ConfigurationError> {
         let virglrenderer = GpuCapset::VIRGL | GpuCapset::VENUS | GpuCapset::DRM;
         let gfxstream = GpuCapset::GFXSTREAM_VULKAN | GpuCapset::GFXSTREAM_GLES;
         let has_virglrenderer = capsets.intersects(virglrenderer);
         let has_gfxstream = capsets.intersects(gfxstream);
-        if !GpuCapset::all().contains(capsets) || (has_gfxstream && has_virglrenderer) {
-            return Err(VmmError::InvalidParam());
+        if !GpuCapset::all().contains(capsets) {
+            return Err(ConfigurationError::invalid_arg(
+                "capsets",
+                format!("unknown GPU capset bits {:#x}", capsets.bits()),
+            ));
         }
-        if (has_virglrenderer && !cfg!(feature = "gpu-virglrenderer"))
-            || (has_gfxstream && !cfg!(feature = "gpu-gfxstream"))
-        {
-            return Err(VmmError::FeatureDisabled());
+        if has_gfxstream && has_virglrenderer {
+            return Err(ConfigurationError::invalid_arg(
+                "capsets",
+                "GPU capsets mix virglrenderer and gfxstream",
+            ));
+        }
+        if has_virglrenderer && !cfg!(feature = "gpu-virglrenderer") {
+            return Err(ConfigurationError::invalid_arg(
+                "capsets",
+                "virglrenderer capsets need the gpu-virglrenderer feature",
+            ));
+        }
+        if has_gfxstream && !cfg!(feature = "gpu-gfxstream") {
+            return Err(ConfigurationError::invalid_arg(
+                "capsets",
+                "gfxstream capsets need the gpu-gfxstream feature",
+            ));
         }
 
         Ok(Self {
             backend_config: GpuBackendConfig::new(capsets.bits()),
             backend: DisplayBackend::new_noop(),
             shm_size: Self::DEFAULT_SHM_SIZE,
+            #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+            export_table: None,
         })
     }
 
@@ -2159,28 +2321,65 @@ impl GpuDevice {
         self.backend = backend;
     }
 
+    /// Let `fs` hand guest-exported host file descriptors to this GPU backend.
+    ///
+    /// Required for cross-domain shared memory (X11 sync fences, shared
+    /// `/dev/shm`): the guest exports a file from `fs` with the `EXPORT_FD`
+    /// ioctl and the backend resolves it by `(fsid, handle)` when it needs the
+    /// pages the guest already mapped.
+    ///
+    /// Requires `CROSS_DOMAIN` in the GPU's capset mask and a host-backed
+    /// `FsDevice` (returns `ConfigurationError::InvalidArg` for a NullFs).
+    /// The table is created on the first call and shared with every filesystem
+    /// passed here, so several filesystems can export through one GPU.
+    #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+    pub fn share_cross_domain_fds(
+        &mut self,
+        fs: &mut FsDevice<'_>,
+    ) -> Result<(), ConfigurationError> {
+        if !self.backend_config.cross_domain_enabled() {
+            return Err(ConfigurationError::invalid_arg(
+                "capsets",
+                "cross-domain fd sharing needs CROSS_DOMAIN",
+            ));
+        }
+        let table = self.export_table.as_ref().cloned().unwrap_or_default();
+        if fs
+            .inner
+            .lock()
+            .unwrap()
+            .set_export_table(table.clone())
+            .is_none()
+        {
+            return Err(ConfigurationError::invalid_arg(
+                "fs",
+                "null filesystems cannot export host file descriptors",
+            ));
+        }
+        if self.export_table.is_none() {
+            self.export_table = Some(table);
+        }
+        Ok(())
+    }
+
     /// Use EGL for the host renderer. Defaults to off.
-    pub fn use_egl(mut self, enable: bool) -> Self {
+    pub fn set_use_egl(&mut self, enable: bool) {
         self.backend_config.set_use_egl(enable);
-        self
     }
 
     /// Use GLES for virglrenderer's host context.
     /// For gfxstream, the GLES capset controls GLES support.
-    pub fn use_gles(mut self, enable: bool) -> Self {
+    pub fn set_use_gles(&mut self, enable: bool) {
         self.backend_config.set_use_gles(enable);
-        self
     }
 
-    pub fn use_surfaceless(mut self, enable: bool) -> Self {
+    pub fn set_use_surfaceless(&mut self, enable: bool) {
         self.backend_config.set_use_surfaceless(enable);
-        self
     }
 
     /// Use the virglrenderer render server. Venus always enables it.
-    pub fn render_server(mut self, enable: bool) -> Self {
+    pub fn set_render_server(&mut self, enable: bool) {
         self.backend_config.set_render_server(enable);
-        self
     }
 
     /// Take ownership of a virglrenderer server descriptor and enable the server.
@@ -2190,23 +2389,23 @@ impl GpuDevice {
         self.backend_config.set_render_server_fd(fd);
     }
 
-    pub fn shm_size(mut self, size: usize) -> Self {
-        self.shm_size = size;
-        self
+    pub fn set_shm_size(&mut self, bytes: u64) {
+        self.shm_size = bytes as usize;
     }
 
-    // TODO: Replace &str with &Path in both path setters in a follow-up ffier upgrade PR.
     /// Set or clear one host socket path. Setting a path requires `CROSS_DOMAIN`.
-    /// Pass `None` (`KRUN_STR(NULL)` in C) to clear the path.
+    /// Pass `None` (`KRUN_PATH(NULL)` in C) to clear the path.
     #[cfg(target_os = "linux")]
     pub fn set_cross_domain_channel_path(
         &mut self,
         channel: CrossDomainChannel,
-        path: Option<&str>,
-    ) -> Result<(), VmmError> {
+        path: Option<&Path>,
+    ) -> Result<(), ConfigurationError> {
         self.backend_config
-            .set_cross_domain_channel_path(channel, path.map(PathBuf::from))
-            .map_err(|_| VmmError::InvalidParam())
+            .set_cross_domain_channel_path(channel, path.map(Path::to_path_buf))
+            .map_err(|_| {
+                ConfigurationError::invalid_arg("path", "cross-domain channels need CROSS_DOMAIN")
+            })
     }
 
     /// Discover one Wayland, X11, or PipeWire socket from the host environment.
@@ -2215,30 +2414,41 @@ impl GpuDevice {
     pub fn set_cross_domain_channel_from_env(
         &mut self,
         channel: CrossDomainChannel,
-    ) -> Result<(), VmmError> {
+    ) -> Result<(), ConfigurationError> {
         self.backend_config
             .set_cross_domain_channel_from_env(channel)
             .map_err(|error| match error {
-                GpuError::CrossDomainPathUnavailable => {
-                    VmmError::MissingConfig(format!("{channel:?} host socket path"))
-                }
-                _ => VmmError::InvalidParam(),
+                GpuError::CrossDomainPathUnavailable => ConfigurationError::Internal(
+                    format!("{channel:?} host socket path not found in the environment").into(),
+                ),
+                _ => ConfigurationError::invalid_arg(
+                    "capsets",
+                    "cross-domain channels need CROSS_DOMAIN",
+                ),
             })
     }
 
     /// Set or clear the DRM render node for virglrenderer EGL.
     /// Setting a path requires a capset mask without `CROSS_DOMAIN`.
     #[cfg(target_os = "linux")]
-    pub fn set_drm_render_node(&mut self, path: Option<&str>) -> Result<(), VmmError> {
+    pub fn set_drm_render_node(&mut self, path: Option<&Path>) -> Result<(), ConfigurationError> {
         self.backend_config
-            .set_drm_render_node(path.map(PathBuf::from))
-            .map_err(|_| VmmError::InvalidParam())
+            .set_drm_render_node(path.map(Path::to_path_buf))
+            .map_err(|_| {
+                ConfigurationError::invalid_arg(
+                    "path",
+                    "a DRM render node cannot be combined with CROSS_DOMAIN",
+                )
+            })
     }
 }
 
+#[cfg(feature = "gpu")]
+impl sealed::Device for GpuDevice {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"gpu\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "gpu"))]
-impl<'a> AttachDevice<'a> for GpuDevice {
+impl<'vmm> AttachDevice<'vmm> for GpuDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
         DeviceRequirements {
@@ -2248,7 +2458,10 @@ impl<'a> AttachDevice<'a> for GpuDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let displays: Box<[DisplayInfo]> = self.backend.displays.into_boxed_slice();
 
         let gpu = devices::virtio::Gpu::new(
@@ -2258,12 +2471,19 @@ impl<'a> AttachDevice<'a> for GpuDevice {
             #[cfg(target_os = "macos")]
             ctx.map_sender().expect("macOS requires map_sender for GPU"),
         )
-        .map_err(|e| VmmError::Internal(format!("gpu: {e:?}")))?;
+        .map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the GPU device: {e:?}").into())
+        })?;
 
         let inner = Arc::new(Mutex::new(gpu));
 
         if let Some(region) = ctx.gpu_shm_mapping() {
             inner.lock().unwrap().set_shm_mapping(Arc::clone(region));
+        }
+
+        #[cfg(all(target_os = "linux", not(any(feature = "tee", feature = "aws-nitro"))))]
+        if let Some(table) = self.export_table {
+            inner.lock().unwrap().set_export_table(table);
         }
 
         ctx.register(inner)
@@ -2280,7 +2500,7 @@ impl<'a> AttachDevice<'a> for GpuDevice {
 #[cfg(all(feature = "vhost-user", target_os = "linux"))]
 pub struct VhostUserDevice {
     device_type: u32,
-    socket_path: String,
+    socket_path: PathBuf,
     name: String,
     num_queues: u16,
     queue_sizes: Vec<u16>,
@@ -2308,11 +2528,11 @@ impl VhostUserDevice {
     /// - `queue_sizes`: size for each queue (empty slice = use default of 256).
     pub fn new(
         device_type: u32,
-        socket_path: &str,
+        socket_path: &Path,
         name: &str,
         num_queues: u16,
         queue_sizes: &[u16],
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         let name = if name.is_empty() {
             format!("vhost-user-{device_type}")
         } else {
@@ -2320,7 +2540,7 @@ impl VhostUserDevice {
         };
         Ok(Self {
             device_type,
-            socket_path: socket_path.to_string(),
+            socket_path: socket_path.to_path_buf(),
             name,
             num_queues,
             queue_sizes: queue_sizes.to_vec(),
@@ -2334,6 +2554,9 @@ impl VhostUserDevice {
     }
 }
 
+#[cfg(all(feature = "vhost-user", target_os = "linux"))]
+impl sealed::Device for VhostUserDevice {}
+
 #[cfg_attr(
     feature = "ffi",
     ffier::export(cfg = "all(feature = \"vhost-user\", target_os = \"linux\")")
@@ -2342,7 +2565,7 @@ impl VhostUserDevice {
     not(feature = "ffi"),
     cfg(all(feature = "vhost-user", target_os = "linux"))
 )]
-impl<'a> AttachDevice<'a> for VhostUserDevice {
+impl<'vmm> AttachDevice<'vmm> for VhostUserDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn requirements(&self) -> DeviceRequirements {
         DeviceRequirements {
@@ -2352,7 +2575,10 @@ impl<'a> AttachDevice<'a> for VhostUserDevice {
     }
 
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         let (gpu_displays, display_backend) = match self.backend {
             Some(b) => (b.displays, Some(b.inner)),
             None => (Vec::new(), None),
@@ -2366,7 +2592,7 @@ impl<'a> AttachDevice<'a> for VhostUserDevice {
             gpu_displays,
             display_backend,
         )
-        .map_err(|e| VmmError::Internal(format!("vhost-user: {e}")))?;
+        .map_err(os_error("set up the vhost-user device"))?;
         let inner = Arc::new(Mutex::new(device));
         ctx.subscribe_events(inner.clone())?;
         ctx.register(inner)
@@ -2375,18 +2601,18 @@ impl<'a> AttachDevice<'a> for VhostUserDevice {
 
 /// A virtio input device forwarding host input events to the guest.
 #[cfg(feature = "input")]
-pub struct InputDevice<'a> {
-    config_backend: krun_input::InputConfigBackend<'a>,
-    events_backend: krun_input::InputEventProviderBackend<'a>,
-    _lifetime: PhantomData<&'a ()>,
+pub struct InputDevice<'vmm> {
+    config_backend: krun_input::InputConfigBackend<'vmm>,
+    events_backend: krun_input::InputEventProviderBackend<'vmm>,
+    _lifetime: PhantomData<&'vmm ()>,
 }
 
 #[cfg_attr(
     feature = "ffi",
-    ffier::export(send, covariant('a), cfg = "feature = \"input\"")
+    ffier::export(send, covariant('vmm), cfg = "feature = \"input\"")
 )]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "input"))]
-impl<'a> InputDevice<'a> {
+impl<'vmm> InputDevice<'vmm> {
     /// Create from opaque config/events backend vtables.
     ///
     /// # Safety
@@ -2396,29 +2622,41 @@ impl<'a> InputDevice<'a> {
     /// point to a valid `InputEventProviderBackend` struct of at least
     /// `event_provider_backend_size` bytes. Both structs are copied — the
     /// caller retains ownership of the originals.
-    pub unsafe fn new(
+    pub fn new(
         config_backend: *const std::ffi::c_void,
         config_backend_size: usize,
         event_provider_backend: *const std::ffi::c_void,
         event_provider_backend_size: usize,
-    ) -> Result<Self, VmmError> {
+    ) -> Result<Self, ConfigurationError> {
         if config_backend_size < std::mem::size_of::<krun_input::InputConfigBackend<'_>>() {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "config_backend_size",
+                "smaller than krun_input_config_backend",
+            ));
         }
         if event_provider_backend_size
             < std::mem::size_of::<krun_input::InputEventProviderBackend<'_>>()
         {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "event_provider_backend_size",
+                "smaller than krun_input_event_provider_backend",
+            ));
         }
-        let config_backend: krun_input::InputConfigBackend<'a> =
+        let config_backend: krun_input::InputConfigBackend<'vmm> =
             unsafe { std::ptr::read_unaligned(config_backend as *const _) };
         if !config_backend.verify() {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "config_backend",
+                "not a valid krun_input_config_backend",
+            ));
         }
-        let events_backend: krun_input::InputEventProviderBackend<'a> =
+        let events_backend: krun_input::InputEventProviderBackend<'vmm> =
             unsafe { std::ptr::read_unaligned(event_provider_backend as *const _) };
         if !events_backend.verify() {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "event_provider_backend",
+                "not a valid krun_input_event_provider_backend",
+            ));
         }
         Ok(Self {
             config_backend,
@@ -2432,16 +2670,16 @@ impl<'a> InputDevice<'a> {
     /// The fd must refer to a Linux `/dev/input/eventN` device and remain open
     /// for the lifetime of the returned device. The caller retains ownership.
     #[cfg(target_os = "linux")]
-    pub fn new_from_fd(input_fd: BorrowedFd<'a>) -> Result<Self, VmmError> {
+    pub fn new_from_fd(input_fd: BorrowedFd<'vmm>) -> Result<Self, ConfigurationError> {
         use devices::virtio::input::passthrough::PassthroughInputBackend;
         use krun_input::{IntoInputConfig, IntoInputEvents};
 
         // The backend ABI stores userdata as a raw pointer. This leaks only the
         // borrowed wrapper, not the descriptor; the caller-owned descriptor is
-        // kept alive by `'a`.
+        // kept alive by `'vmm`.
         // FIXME: Remove this wrapper leak when the manual vtable/userdata ABI is
         // replaced with an ffier-exported input backend type.
-        let userdata: &'a BorrowedFd<'a> = Box::leak(Box::new(input_fd));
+        let userdata: &'vmm BorrowedFd<'vmm> = Box::leak(Box::new(input_fd));
 
         let config_backend = PassthroughInputBackend::into_input_config(Some(userdata));
         let events_backend = PassthroughInputBackend::into_input_events(Some(userdata));
@@ -2454,29 +2692,36 @@ impl<'a> InputDevice<'a> {
     }
 }
 
+#[cfg(feature = "input")]
+impl sealed::Device for InputDevice<'_> {}
+
 #[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"input\""))]
 #[cfg_attr(not(feature = "ffi"), cfg(feature = "input"))]
-impl<'a> AttachDevice<'a> for InputDevice<'a> {
+impl<'vmm> AttachDevice<'vmm> for InputDevice<'vmm> {
     #[cfg_attr(feature = "ffi", ffier(skip))]
-    fn attach(self: Box<Self>, ctx: &mut AttachContext) -> Result<(), VmmError> {
+    fn attach(
+        self: Box<Self>,
+        ctx: &mut AttachContext<'_, 'vmm>,
+    ) -> Result<(), ConfigurationError> {
         use devices::virtio::input::Input;
         // FIXME: Input spawns a worker thread that requires `'static` backends.
         // Keep the API lifetime above, but extend it internally until the worker
         // architecture can carry the actual lifetime.
         let config_backend = unsafe {
             std::mem::transmute::<
-                krun_input::InputConfigBackend<'a>,
+                krun_input::InputConfigBackend<'vmm>,
                 krun_input::InputConfigBackend<'static>,
             >(self.config_backend)
         };
         let events_backend = unsafe {
             std::mem::transmute::<
-                krun_input::InputEventProviderBackend<'a>,
+                krun_input::InputEventProviderBackend<'vmm>,
                 krun_input::InputEventProviderBackend<'static>,
             >(self.events_backend)
         };
-        let input = Input::new(config_backend, events_backend)
-            .map_err(|e| VmmError::Internal(format!("input: {e:?}")))?;
+        let input = Input::new(config_backend, events_backend).map_err(|e| {
+            ConfigurationError::Internal(format!("cannot create the input device: {e:?}").into())
+        })?;
         let inner = Arc::new(Mutex::new(input));
         ctx.register(inner)
     }
@@ -2485,22 +2730,35 @@ impl<'a> AttachDevice<'a> for InputDevice<'a> {
 /// Walk parent directory components in a virtual entry tree, returning the
 /// children vec of the deepest parent.
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
-fn resolve_parent_dirs<'a, 'b>(
-    entries: &'b mut Vec<VirtualDirEntry<'a>>,
-    parents: &[&str],
-) -> Result<&'b mut Vec<VirtualDirEntry<'a>>, VmmError> {
+fn resolve_parent_dirs<'vmm, 'b>(
+    entries: &'b mut Vec<VirtualDirEntry<'vmm>>,
+    parents: &[&[u8]],
+) -> Result<&'b mut Vec<VirtualDirEntry<'vmm>>, ConfigurationError> {
     let mut current = entries;
-    for component in parents {
+    for &component in parents {
         if component.is_empty() {
-            return Err(VmmError::InvalidParam());
+            return Err(ConfigurationError::invalid_arg(
+                "path",
+                "an overlay path has an empty component",
+            ));
         }
         let dir = current
             .iter_mut()
-            .find(|e| e.name.as_c_str().to_bytes() == component.as_bytes())
-            .ok_or_else(VmmError::InvalidParam)?;
+            .find(|e| e.name.as_c_str().to_bytes() == component)
+            .ok_or_else(|| {
+                ConfigurationError::invalid_arg(
+                    "path",
+                    format!("overlay directory {component:?} has not been added"),
+                )
+            })?;
         match &mut dir.entry.content {
             VirtualEntryContent::Dir { children } => current = children,
-            _ => return Err(VmmError::InvalidParam()),
+            _ => {
+                return Err(ConfigurationError::invalid_arg(
+                    "path",
+                    format!("overlay entry {component:?} is not a directory"),
+                ));
+            }
         }
     }
     Ok(current)
@@ -2509,6 +2767,31 @@ fn resolve_parent_dirs<'a, 'b>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
+    #[test]
+    fn overlay_preserves_non_utf8_names_and_rejects_invalid_paths_atomically() {
+        let mut overlay = FsOverlay::new();
+        overlay.add_dir(b"/etc-\xff", 0o755).unwrap();
+        for path in [
+            b"etc-\xff/bad\0name".as_slice(),
+            b"etc-\xff//file",
+            b"etc-\xff/",
+        ] {
+            assert!(overlay.add_file(path, b"", 0o644, false).is_err());
+        }
+        overlay
+            .add_file(b"etc-\xff/\xfe", b"contents", 0o644, false)
+            .unwrap();
+        let entries = overlay.into_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name.as_bytes(), b"etc-\xff");
+        let VirtualEntryContent::Dir { children } = &entries[0].entry.content else {
+            panic!()
+        };
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name.as_bytes(), b"\xfe");
+    }
 
     #[test]
     fn test_vsock_accepts_inet_and_disabled_tsi() {
@@ -2532,7 +2815,7 @@ mod tests {
         ] {
             let result = VsockDevice::new(3, flags);
             if cfg!(target_os = "macos") {
-                assert!(matches!(result, Err(VmmError::FeatureDisabled())));
+                assert!(matches!(result, Err(ConfigurationError::InvalidArg(_))));
             } else {
                 assert!(result.is_ok(), "flags={flags:?}");
             }
@@ -2551,6 +2834,38 @@ mod tests {
         balloon.set_free_page_reporting_mode(FreePageReportingMode::Default);
         assert!(!balloon.requirements().replaces_guest_ram);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_console_add_default_console_is_atomic_on_error() {
+        use std::io::pipe;
+        use std::os::fd::AsFd;
+
+        let (stdin_r, _stdin_w) = pipe().unwrap();
+        let (_stdout_r, stdout_w) = pipe().unwrap();
+
+        let mut builder = ConsoleDevice::builder();
+        let bad_stderr = unsafe { BorrowedFd::borrow_raw(i32::MAX) };
+        let res = builder.add_default_console(
+            Some(stdin_r.as_fd()),
+            Some(stdout_w.as_fd()),
+            Some(bad_stderr),
+        );
+        assert!(res.is_err());
+        assert!(builder.ports.is_empty());
+        assert!(builder.tty_fds.is_empty());
+
+        let (_stderr_r, stderr_w) = pipe().unwrap();
+        builder
+            .add_default_console(
+                Some(stdin_r.as_fd()),
+                Some(stdout_w.as_fd()),
+                Some(stderr_w.as_fd()),
+            )
+            .unwrap();
+        let console = builder.build().unwrap();
+        assert_eq!(console.ports.len(), 4);
+    }
 }
 
 #[cfg(all(test, any(feature = "gpu", feature = "vhost-user")))]
@@ -2563,43 +2878,138 @@ mod display_backend_tests {
     }
 }
 
+#[cfg(all(
+    test,
+    feature = "gpu",
+    target_os = "linux",
+    not(any(feature = "tee", feature = "aws-nitro"))
+))]
+mod gpu_cross_domain_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::{FsDevice, GpuCapset, GpuDevice};
+    use crate::api::error::ConfigurationError;
+
+    #[test]
+    fn share_cross_domain_fds_validates_capset_and_fs() {
+        let mut gpu = GpuDevice::new(GpuCapset::empty()).unwrap();
+        let mut fs = FsDevice::new("/dev/root", Path::new("/")).unwrap();
+        assert!(matches!(
+            gpu.share_cross_domain_fds(&mut fs),
+            Err(ConfigurationError::InvalidArg(_))
+        ));
+        assert!(gpu.export_table.is_none());
+
+        let mut gpu = GpuDevice::new(GpuCapset::CROSS_DOMAIN).unwrap();
+        let mut null_fs = FsDevice::new_null("null").unwrap();
+        assert!(matches!(
+            gpu.share_cross_domain_fds(&mut null_fs),
+            Err(ConfigurationError::InvalidArg(_))
+        ));
+        assert!(gpu.export_table.is_none());
+
+        let mut fs1 = FsDevice::new("fs1", Path::new("/")).unwrap();
+        let mut fs2 = FsDevice::new("fs2", Path::new("/")).unwrap();
+        gpu.share_cross_domain_fds(&mut fs1).unwrap();
+        let first_table = gpu.export_table.as_ref().unwrap().clone();
+        gpu.share_cross_domain_fds(&mut fs2).unwrap();
+        assert!(Arc::ptr_eq(
+            &first_table,
+            gpu.export_table.as_ref().unwrap()
+        ));
+    }
+}
+
 #[cfg(all(test, feature = "net", unix))]
 mod net_flags_tests {
     use super::{NetDevice, NetFlags};
-    use crate::api::error::VmmError;
+    use crate::api::error::ConfigurationError;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::{UnixDatagram, UnixStream};
+    use std::path::Path;
 
     const MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
+
+    #[test]
+    fn dropping_inactive_devices_closes_their_sockets() {
+        use std::io::{ErrorKind, Read};
+
+        let (fd, mut peer) = UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let device =
+            NetDevice::new_unixstream_fd("stream", fd.into(), MAC, 0, NetFlags::empty()).unwrap();
+        assert_eq!(
+            peer.read(&mut [0]).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(device);
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+        let (fd, peer) = UnixDatagram::pair().unwrap();
+        let device =
+            NetDevice::new_unixgram_fd("gram", fd.into(), MAC, 0, NetFlags::empty()).unwrap();
+        peer.send(b"x").unwrap();
+        drop(device);
+        assert!(peer.send(b"x").is_err());
+    }
 
     #[test]
     fn unixstream_rejects_vnet_hdr() {
         let (fd, _peer) = UnixStream::pair().unwrap();
         let res =
-            NetDevice::new_unixstream_fd("net0", OwnedFd::from(fd), &MAC, 0, NetFlags::VNET_HDR);
-        assert!(matches!(res, Err(VmmError::InvalidParam())));
-        let res =
-            NetDevice::new_unixstream_path("net0", "/nonexistent", &MAC, 0, NetFlags::VNET_HDR);
-        assert!(matches!(res, Err(VmmError::InvalidParam())));
+            NetDevice::new_unixstream_fd("net0", OwnedFd::from(fd), MAC, 0, NetFlags::VNET_HDR);
+        assert!(matches!(res, Err(ConfigurationError::InvalidArg(_))));
+        let res = NetDevice::new_unixstream_path(
+            "net0",
+            Path::new("/nonexistent"),
+            MAC,
+            0,
+            NetFlags::VNET_HDR,
+        );
+        assert!(matches!(res, Err(ConfigurationError::InvalidArg(_))));
     }
 
     #[test]
     fn unixgram_path_rejects_vnet_hdr_with_vfkit() {
         let res = NetDevice::new_unixgram_path(
             "net0",
-            "/nonexistent",
-            &MAC,
+            Path::new("/nonexistent"),
+            MAC,
             0,
             NetFlags::VNET_HDR | NetFlags::VFKIT,
         );
-        assert!(matches!(res, Err(VmmError::InvalidParam())));
+        assert!(matches!(res, Err(ConfigurationError::InvalidArg(_))));
     }
 
     #[test]
     fn unixgram_fd_accepts_vnet_hdr() {
         let (fd, _peer) = UnixDatagram::pair().unwrap();
-        let res =
-            NetDevice::new_unixgram_fd("net0", OwnedFd::from(fd), &MAC, 0, NetFlags::VNET_HDR);
+        let res = NetDevice::new_unixgram_fd("net0", OwnedFd::from(fd), MAC, 0, NetFlags::VNET_HDR);
         assert!(res.is_ok());
+    }
+}
+
+#[cfg(all(test, feature = "gpu", unix))]
+mod gpu_tests {
+    use super::{GpuCapset, GpuDevice};
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn render_server_fd_replacement_closes_previous_fd() {
+        let (fd1, mut peer1) = UnixStream::pair().unwrap();
+        let (fd2, mut peer2) = UnixStream::pair().unwrap();
+
+        let mut gpu = GpuDevice::new(GpuCapset::empty()).unwrap();
+        gpu.set_render_server_fd(Some(OwnedFd::from(fd1)));
+        gpu.set_render_server_fd(Some(OwnedFd::from(fd2)));
+
+        let mut buf = [0u8; 1];
+        assert_eq!(peer1.read(&mut buf).unwrap(), 0);
+
+        gpu.set_render_server_fd(None);
+        assert_eq!(peer2.read(&mut buf).unwrap(), 0);
     }
 }

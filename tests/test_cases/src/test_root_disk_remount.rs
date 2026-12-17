@@ -12,8 +12,9 @@ pub struct TestRootDiskRemount;
 #[host]
 mod host {
     use super::*;
+    use krun::DeviceManager;
     #[cfg(feature = "dynamic-linking")]
-    use krun::{DeviceManager, ffi::Symbol};
+    use krun::ffier::Symbol;
 
     use std::os::fd::AsFd;
     use std::process::Command;
@@ -62,29 +63,30 @@ mod host {
             let disk_path = format!("{}/rootfs.ext4", test_setup.tmp_dir.display());
             create_disk_image(&guest_agent_path, &disk_path);
 
-            let init_config = krun_init::Config::builder()
+            let mut init_builder = krun_init::Config::builder();
+            init_builder
                 .args(&["/guest-agent", &test_setup.test_case])
-                .workdir("/")
-                .set_root_disk_remount("/dev/vda", Some("ext4"), None)
-                .build();
+                .workdir(b"/")
+                .root_disk_remount(b"/dev/vda", Some("ext4"), None);
+            let init_config = init_builder.build();
 
             let mut rootfs = krun::FsDevice::new_null("/dev/root")
-                .map_err(|e| anyhow::anyhow!("FsDevice::new_null: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("FsDevice::new_null: {e}"))?;
             let mut payload =
-                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
             let mut overlay = krun::FsOverlay::new();
             for dir in ["dev", "proc", "sys", "newroot"] {
                 overlay
-                    .add_dir(dir, 0o040_755)
-                    .map_err(|e| anyhow::anyhow!("overlay.add_dir: {e:?}"))?;
+                    .add_dir(dir.as_bytes(), 0o040_755)
+                    .map_err(|e| anyhow::anyhow!("overlay.add_dir: {e}"))?;
             }
             init_config
                 .apply(&mut overlay, &mut payload)
                 .map_err(|e| anyhow::anyhow!("Config::apply: {e}"))?;
             rootfs.set_overlay(overlay);
 
-            let block = krun::BlockDevice::new("vda", &disk_path, krun::DiskFormat::Raw)
-                .map_err(|e| anyhow::anyhow!("BlockDevice: {e:?}"))?;
+            let block = krun::BlockDevice::new("vda", disk_path.as_ref(), krun::DiskFormat::Raw)
+                .map_err(|e| anyhow::anyhow!("BlockDevice: {e}"))?;
 
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
@@ -96,32 +98,32 @@ mod host {
                     Some(stdout.as_fd()),
                     Some(stderr.as_fd()),
                 )
-                .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
             let console = console_builder
                 .build()
-                .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
             let mut devices = krun::MmioDeviceManager::new();
             devices.add(rootfs);
             devices.add(console);
             devices.add(
-                krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e:?}"))?,
+                krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e}"))?,
             );
-            devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e:?}"))?);
+            devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
             devices.add(block);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(512)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

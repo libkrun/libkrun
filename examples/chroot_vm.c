@@ -430,13 +430,13 @@ int main(int argc, char *const argv[])
         KrunInitBuilder builder = krun_init_config_builder();
 
         for (int i = 0; cmdline.guest_argv[i]; i++)
-            krun_init_builder_arg(&builder, KRUN_STR(cmdline.guest_argv[i]));
+            krun_init_builder_arg(builder, KRUN_STR(cmdline.guest_argv[i]));
         for (int i = 0; envp[i]; i++)
-            krun_init_builder_env_var(&builder, KRUN_STR(envp[i]));
-        krun_init_builder_rlimit(&builder, KRUN_INIT_RESOURCE_NPROC, 4096, 8192);
-        krun_init_builder_workdir(&builder, KRUN_STR("/"));
+            krun_init_builder_env_var(builder, KRUN_STR(envp[i]));
+        krun_init_builder_rlimit(builder, KRUN_INIT_RESOURCE_NPROC, 4096, 8192);
+        krun_init_builder_workdir(builder, KRUN_PATH("/"));
 
-        KrunInitConfig config = krun_init_builder_build(&builder);
+        KrunInitConfig config = krun_init_builder_build(builder);
         CHECK_INIT(krun_init_config_apply(config, overlay, payload, &err));
     }
 
@@ -457,7 +457,7 @@ int main(int argc, char *const argv[])
         // Auto-detect queue count; use custom queue size of 512
         uint16_t custom_sizes[] = {512};
         CHECK(KrunVhostUserDevice rng = krun_vhost_user_device_new(VIRTIO_DEVICE_RNG,
-            KRUN_STR(cmdline.vhost_user_rng_socket), KRUN_STR(""), 0, custom_sizes, 1, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_rng_socket), KRUN_STR(""), 0, custom_sizes, 1, &krun_err));
         krun_device_manager_add(devices, rng);
         printf("Using vhost-user RNG backend at %s (custom queue size: 512)\n", cmdline.vhost_user_rng_socket);
     }
@@ -465,7 +465,7 @@ int main(int argc, char *const argv[])
     // Configure vhost-user RTC if requested
     if (cmdline.vhost_user_rtc_socket != NULL) {
         CHECK(KrunVhostUserDevice rtc = krun_vhost_user_device_new(VIRTIO_DEVICE_RTC,
-            KRUN_STR(cmdline.vhost_user_rtc_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_rtc_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, rtc);
         printf("Using vhost-user RTC backend at %s (available as /dev/ptp* and /dev/rtc* in guest)\n", cmdline.vhost_user_rtc_socket);
     }
@@ -473,7 +473,7 @@ int main(int argc, char *const argv[])
     // Configure vhost-user input if requested
     if (cmdline.vhost_user_input_socket != NULL) {
         CHECK(KrunVhostUserDevice input = krun_vhost_user_device_new(VIRTIO_DEVICE_INPUT,
-            KRUN_STR(cmdline.vhost_user_input_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_input_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, input);
         printf("Using vhost-user input backend at %s\n", cmdline.vhost_user_input_socket);
     }
@@ -482,7 +482,7 @@ int main(int argc, char *const argv[])
     // NOTE: for the built-in GPU device use --gpu instead.
     if (cmdline.vhost_user_gpu_socket != NULL) {
         CHECK(KrunVhostUserDevice gpu = krun_vhost_user_device_new(VIRTIO_DEVICE_GPU,
-            KRUN_STR(cmdline.vhost_user_gpu_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_gpu_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, gpu);
         printf("Using vhost-user GPU backend at %s\n", cmdline.vhost_user_gpu_socket);
     }
@@ -490,7 +490,7 @@ int main(int argc, char *const argv[])
     // Configure vhost-user sound if requested
     if (cmdline.vhost_user_snd_socket != NULL) {
         CHECK(KrunVhostUserDevice snd = krun_vhost_user_device_new(VIRTIO_DEVICE_SND,
-            KRUN_STR(cmdline.vhost_user_snd_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_snd_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, snd);
         printf("Using vhost-user sound backend at %s\n", cmdline.vhost_user_snd_socket);
     }
@@ -498,7 +498,7 @@ int main(int argc, char *const argv[])
     // Configure vsock: either vhost-user or built-in with TSI
     if (cmdline.vhost_user_vsock_socket != NULL) {
         CHECK(KrunVhostUserDevice vsock_vu = krun_vhost_user_device_new(VIRTIO_DEVICE_VSOCK,
-            KRUN_STR(cmdline.vhost_user_vsock_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_vsock_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, vsock_vu);
         printf("Using vhost-user vsock backend at %s\n", cmdline.vhost_user_vsock_socket);
     }
@@ -506,7 +506,7 @@ int main(int argc, char *const argv[])
     // Configure vhost-user CAN if requested
     if (cmdline.vhost_user_can_socket != NULL) {
         CHECK(KrunVhostUserDevice can = krun_vhost_user_device_new(VIRTIO_DEVICE_CAN,
-            KRUN_STR(cmdline.vhost_user_can_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_can_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, can);
         printf("Using vhost-user CAN backend at %s\n", cmdline.vhost_user_can_socket);
     }
@@ -514,7 +514,7 @@ int main(int argc, char *const argv[])
     // Configure vhost-user console if requested
     if (cmdline.vhost_user_console_socket != NULL) {
         CHECK(KrunVhostUserDevice vu_console = krun_vhost_user_device_new(VIRTIO_DEVICE_CONSOLE,
-            KRUN_STR(cmdline.vhost_user_console_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_console_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, vu_console);
         printf("Using vhost-user console backend at %s (available as /dev/hvc1 in guest)\n", cmdline.vhost_user_console_socket);
         printf("Test with: echo 'hello' > /dev/hvc1\n");
@@ -523,7 +523,7 @@ int main(int argc, char *const argv[])
     // Configure vhost-user media if requested
     if (cmdline.vhost_user_media_socket != NULL) {
         CHECK(KrunVhostUserDevice media = krun_vhost_user_device_new(VIRTIO_DEVICE_MEDIA,
-            KRUN_STR(cmdline.vhost_user_media_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
+            KRUN_PATH(cmdline.vhost_user_media_socket), KRUN_STR(""), 0, NULL, 0, &krun_err));
         krun_device_manager_add(devices, media);
         printf("Using vhost-user media backend at %s\n", cmdline.vhost_user_media_socket);
     }
@@ -536,18 +536,24 @@ int main(int argc, char *const argv[])
 
     // Configure the root filesystem via virtiofs.
     {
-        CHECK(KrunFsDevice rootfs = krun_fs_device_new(KRUN_STR("/dev/root"), KRUN_STR(cmdline.new_root), &krun_err));
+        CHECK(KrunFsDevice rootfs = krun_fs_device_new(KRUN_STR("/dev/root"), KRUN_PATH(cmdline.new_root), &krun_err));
         krun_fs_device_set_overlay(rootfs, overlay);
         krun_device_manager_add(devices, rootfs);
     }
 
+    // macOS refuses TSI HIJACK_UNIX: krun_vsock_device_new() returns FeatureDisabled.
+#ifdef __APPLE__
+#define CHROOT_VM_TSI_FLAGS KRUN_TSI_FLAGS_HIJACK_INET
+#else
+#define CHROOT_VM_TSI_FLAGS (KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX)
+#endif
     // Add built-in vsock with TSI when not using vhost-user-vsock
     if (cmdline.vhost_user_vsock_socket == NULL) {
-        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, KRUN_TSI_FLAGS_HIJACK_INET | KRUN_TSI_FLAGS_HIJACK_UNIX, &krun_err));
+        CHECK(KrunVsockDevice vsock = krun_vsock_device_new(3, CHROOT_VM_TSI_FLAGS, &krun_err));
 
         // Map port 18000 in the host to 8000 in the guest (if networking uses TSI)
         if (cmdline.net_mode == NET_MODE_TSI) {
-            CHECK(krun_vsock_device_add_port_forward(vsock, KRUN_STR("8000:18000"), &krun_err));
+            krun_vsock_device_add_port_forward(vsock, 8000, 18000);
         }
 
         krun_device_manager_add(devices, vsock);
@@ -559,14 +565,14 @@ int main(int argc, char *const argv[])
         KrunNetDevice net;
         if (cmdline.passt_socket_path != NULL) {
             net = krun_net_device_new_unixstream_path(KRUN_STR("net0"),
-                KRUN_STR(cmdline.passt_socket_path), KRUN_BYTES(mac), COMPAT_NET_FEATURES, 0, &krun_err);
+                KRUN_PATH(cmdline.passt_socket_path), mac, COMPAT_NET_FEATURES, 0, &krun_err);
         } else {
             int passt_fd = start_passt();
             if (passt_fd < 0) {
                 return -1;
             }
             net = krun_net_device_new_unixstream_fd(KRUN_STR("net0"),
-                passt_fd, KRUN_BYTES(mac), COMPAT_NET_FEATURES, 0, &krun_err);
+                passt_fd, mac, COMPAT_NET_FEATURES, 0, &krun_err);
         }
         if (krun_err) {
             fprintf(stderr, "Error configuring net mode\n");
@@ -592,19 +598,17 @@ int main(int argc, char *const argv[])
 
     // Build the VM.
     KrunVmmBuilder builder = krun_vmm_builder_new();
-    CHECK(krun_vmm_builder_vcpus(&builder, 4, &krun_err));
-    CHECK(krun_vmm_builder_ram_mib(&builder, 4096, &krun_err));
-    krun_vmm_builder_payload(&builder, payload);
-    krun_vmm_builder_devices(&builder, devices);
-    CHECK(krun_vmm_builder_split_irqchip(&builder, false, &krun_err));
+    CHECK(krun_vmm_builder_vcpus(builder, 4, &krun_err));
+    CHECK(krun_vmm_builder_ram_mib(builder, 4096, &krun_err));
+    krun_vmm_builder_payload(builder, payload);
+    krun_vmm_builder_devices(builder, devices);
+    CHECK(krun_vmm_builder_split_irqchip(builder, false, &krun_err));
 #if defined(__x86_64__)
-    CHECK(krun_vmm_builder_acpi(&builder,
+    CHECK(krun_vmm_builder_acpi(builder,
         cmdline.transport_mode == TRANSPORT_MODE_PCI, &krun_err));
 #endif
 
-    CHECK(KrunVmm vmm = krun_vmm_builder_build(&builder, &krun_err));
-    krun_vmm_run(vmm); // never returns
-
-    // Not reached.
-    return 0;
+    CHECK(KrunVmm vmm = krun_vmm_builder_build(builder, &krun_err));
+    CHECK(krun_vmm_run_and_exit(vmm, &krun_err));
+    return -1;
 }

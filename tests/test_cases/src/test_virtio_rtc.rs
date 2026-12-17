@@ -8,7 +8,6 @@ pub struct TestVirtioRtc {
 mod host {
     use super::*;
 
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     use crate::common::{init_config_builder, setup_standard_devices};
@@ -30,20 +29,21 @@ mod host {
             let (mut devices, payload) =
                 setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
             if self.enabled {
-                devices
-                    .add(krun::RtcDevice::new().map_err(|e| anyhow::anyhow!("RtcDevice: {e:?}"))?);
+                devices.add(krun::RtcDevice::new().map_err(|e| anyhow::anyhow!("RtcDevice: {e}"))?);
             }
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(256)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
+                .devices(devices);
+            let vmm = builder
                 .build()
-                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
-            vmm.run();
-            unreachable!()
+                .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
 
         fn check(self: Box<Self>, stdout: Vec<u8>, _test_setup: TestSetup) -> TestOutcome {

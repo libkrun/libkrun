@@ -11,6 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+#[cfg(any(test, not(target_os = "macos")))]
 use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -309,6 +310,7 @@ impl Drop for RawTerminal {
     }
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn sigpipe_pending() -> bool {
     let mut pending: libc::sigset_t = unsafe { mem::zeroed() };
     unsafe {
@@ -317,6 +319,35 @@ fn sigpipe_pending() -> bool {
     }
 }
 
+// Darwin can deliver a pipe's SIGPIPE to another thread. Its fcntl commands
+// are defined in <sys/fcntl.h> but missing from the libc crate.
+#[cfg(target_os = "macos")]
+const F_SETNOSIGPIPE: libc::c_int = 73;
+#[cfg(target_os = "macos")]
+const F_GETNOSIGPIPE: libc::c_int = 74;
+
+#[cfg(target_os = "macos")]
+fn write_without_sigpipe(fd: BorrowedFd, data: &[u8]) -> io::Result<usize> {
+    let fd = fd.as_raw_fd();
+    let previous = unsafe { libc::fcntl(fd, F_GETNOSIGPIPE) };
+    if previous < 0 || (previous == 0 && unsafe { libc::fcntl(fd, F_SETNOSIGPIPE, 1) } < 0) {
+        return Err(io::Error::last_os_error());
+    }
+
+    let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+    let result = if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    };
+    // Duplicated descriptors share this flag with the caller.
+    if previous == 0 && unsafe { libc::fcntl(fd, F_SETNOSIGPIPE, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    result
+}
+
+#[cfg(not(target_os = "macos"))]
 fn write_without_sigpipe(fd: BorrowedFd, data: &[u8]) -> io::Result<usize> {
     let mut blocked: libc::sigset_t = unsafe { mem::zeroed() };
     unsafe {
@@ -519,8 +550,12 @@ impl Relay {
                 if !can_read_input && !self.tty {
                     return None;
                 }
-                // poll still reports a terminal hangup when no read events are requested.
-                let events = if can_read_input { libc::POLLIN } else { 0 };
+                // macOS ignores poll entries with an empty event mask.
+                let events = if can_read_input {
+                    libc::POLLIN
+                } else {
+                    libc::POLLHUP
+                };
                 fds.push(pollfd(fd.as_fd(), events));
                 Some(fds.len() - 1)
             });
@@ -665,6 +700,25 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn output_writes_preserve_the_callers_nosigpipe_flag() {
+        for flag in [0, 1] {
+            let (writer, _peer) = UnixStream::pair().unwrap();
+            let fd = writer.as_raw_fd();
+            assert_eq!(unsafe { libc::fcntl(fd, F_SETNOSIGPIPE, flag) }, 0);
+            let output = writer.try_clone().unwrap();
+
+            write_all(output.as_fd(), b"output").unwrap();
+            assert_eq!(unsafe { libc::fcntl(fd, F_GETNOSIGPIPE) }, flag);
+
+            writer.shutdown(Shutdown::Write).unwrap();
+            let error = write_all(output.as_fd(), b"output").unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+            assert_eq!(unsafe { libc::fcntl(fd, F_GETNOSIGPIPE) }, flag);
+        }
+    }
+
     #[test]
     fn closed_output_pipe_does_not_deliver_sigpipe() {
         const CHILD: &str = "KRUN_INIT_TEST_SIGPIPE_CHILD";
@@ -677,7 +731,7 @@ mod tests {
                 .env(CHILD, "1")
                 .status()
                 .unwrap();
-            assert!(status.success());
+            assert!(status.success(), "{status}");
             return;
         }
 

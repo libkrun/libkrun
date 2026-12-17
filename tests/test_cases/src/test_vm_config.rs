@@ -25,18 +25,22 @@ mod host {
     #[cfg(unix)]
     impl Test for TestInitFailure {
         fn start_vm(self: Box<Self>, test_setup: TestSetup) -> anyhow::Result<()> {
-            let builder = krun_init::Config::builder();
-            let config = match *self {
-                Self::MissingCommand => builder,
-                Self::EmptyCommand => builder.arg(""),
-                Self::UnknownCommand => builder.arg("no-such-program"),
+            let mut builder = krun_init::Config::builder();
+            match *self {
+                Self::MissingCommand => {}
+                Self::EmptyCommand => {
+                    builder.arg("");
+                }
+                Self::UnknownCommand => {
+                    builder.arg("no-such-program");
+                }
                 Self::UnsupportedResource => {
                     builder
                         .arg("/guest-agent")
-                        .rlimit(krun_init::Resource::Kqueues, 1, 2)
+                        .rlimit(krun_init::Resource::Kqueues, 1, 2);
                 }
             }
-            .build();
+            let config = builder.build();
             println!("Starting VM");
             setup_and_run_with_config(1, 256, test_setup, config)
         }

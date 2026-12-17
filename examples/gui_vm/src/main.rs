@@ -87,7 +87,7 @@ fn parse_display(display_string: &str) -> Result<DisplayArg, String> {
 #[derive(Parser, Debug)]
 struct Args {
     #[arg(long)]
-    root_dir: CString,
+    root_dir: PathBuf,
 
     executable: Option<CString>,
     argv: Vec<CString>,
@@ -136,18 +136,16 @@ fn krun_thread(
     krun::init_log(target, level, style, krun::LogOptions::empty())
         .map_err(|e| anyhow::anyhow!("init_log: {e}"))?;
 
-    let root_dir = args
-        .root_dir
-        .to_str()
-        .context("root_dir must be valid UTF-8")?;
     // The overlay borrows this config, so it must outlive the FsDevice.
     let exec = args.executable.as_ref().unwrap().to_str().unwrap();
     let argv_strs: Vec<&str> = args.argv.iter().map(|a| a.to_str().unwrap()).collect();
     let mut full_argv: Vec<&str> = vec![exec];
     full_argv.extend_from_slice(&argv_strs);
-    let init_config = krun_init::Config::builder().args(&full_argv).build();
+    let mut init_builder = krun_init::Config::builder();
+    init_builder.args(&full_argv);
+    let init_config = init_builder.build();
 
-    let mut rootfs = krun::FsDevice::new("/dev/root", root_dir)
+    let mut rootfs = krun::FsDevice::new("/dev/root", &args.root_dir)
         .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
 
     let mut payload =
@@ -214,9 +212,7 @@ fn krun_thread(
         let queue_sizes = [1024u16; 2];
         let mut vhost_gpu = krun::VhostUserDevice::new(
             VIRTIO_ID_GPU,
-            socket_path
-                .to_str()
-                .context("socket path must be valid UTF-8")?,
+            socket_path,
             "vhost-user-gpu",
             2,
             &queue_sizes,
@@ -226,8 +222,8 @@ fn krun_thread(
         devices.add(vhost_gpu);
     } else {
         let mut gpu = krun::GpuDevice::new(GpuCapset::VIRGL | GpuCapset::VENUS)
-            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?
-            .use_egl(true);
+            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?;
+        gpu.set_use_egl(true);
         gpu.set_display_backend(display_backend);
         devices.add(gpu);
     }
@@ -237,8 +233,8 @@ fn krun_thread(
             anyhow::bail!("vhost-user-gpu is only supported on Linux");
         }
         let mut gpu = krun::GpuDevice::new(GpuCapset::VIRGL | GpuCapset::VENUS)
-            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?
-            .use_egl(true);
+            .map_err(|e| anyhow::anyhow!("GpuDevice::new: {e}"))?;
+        gpu.set_use_egl(true);
         gpu.set_display_backend(display_backend);
         devices.add(gpu);
     }
@@ -264,18 +260,20 @@ fn krun_thread(
         devices.add(input_device);
     }
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(4)
         .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(4096)
         .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
         .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!("libkrun's VmmBuilder::run() should never return");
+    let error = vmm.run_and_exit().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
 }
 
 fn main() -> anyhow::Result<()> {

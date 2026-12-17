@@ -21,7 +21,6 @@ use std::path::PathBuf;
 use std::thread;
 
 use anyhow::Context;
-#[cfg(all(unix, feature = "dynamic-linking"))]
 use krun::DeviceManager;
 #[cfg(all(windows, feature = "static-linking"))]
 use windows_sys::Wdk::Storage::FileSystem::{NtSetEaFile, RtlNtStatusToDosErrorNoTeb};
@@ -69,7 +68,7 @@ impl ConsoleTestPort {
         let (input, output) = (self.input.as_handle(), self.output.as_handle());
         builder
             .add_inout_port(name, Some(input), Some(output), term_size)
-            .map_err(|err| anyhow::anyhow!("add_inout_port {name}: {err:?}"))?;
+            .map_err(|err| anyhow::anyhow!("add_inout_port {name}: {err}"))?;
         Ok(())
     }
 }
@@ -151,11 +150,12 @@ pub fn setup_rootfs(test_setup: &TestSetup) -> anyhow::Result<PathBuf> {
 
 /// Build an init config for running the guest-agent with the given test case.
 pub fn build_init_config(test_case: &str, guest_env: &[&str]) -> krun_init::Config {
-    krun_init::Config::builder()
+    let mut builder = krun_init::Config::builder();
+    builder
         .args(&["/guest-agent", test_case])
-        .workdir("/")
-        .env(guest_env)
-        .build()
+        .workdir(b"/")
+        .env_vars(guest_env);
+    builder.build()
 }
 
 /// Sets up the root filesystem, builds a VM, and enters it.
@@ -166,13 +166,19 @@ pub fn setup_and_run(num_cpus: u8, ram_mib: u32, test_setup: TestSetup) -> anyho
 
 /// Initialize libkrun logging.
 pub fn init_krun() -> anyhow::Result<()> {
+    #[cfg(feature = "dynamic-linking")]
     krun::init_log(
         None,
         krun::LogLevel::Trace,
         krun::LogStyle::Auto,
         krun::LogOptions::empty(),
     )
-    .map_err(|e| anyhow::anyhow!("init_log: {e:?}"))?;
+    .map_err(|e| anyhow::anyhow!("init_log: {e}"))?;
+
+    #[cfg(feature = "static-linking")]
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("trace"))
+        .try_init()
+        .map_err(|e| anyhow::anyhow!("init_log: {e}"))?;
     Ok(())
 }
 
@@ -200,18 +206,20 @@ pub fn setup_and_run_with_config(
     let (devices, payload) =
         setup_standard_devices(&test_setup, &init_config, &stdin, &stdout, &stderr)?;
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(num_cpus)
-        .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(ram_mib)
-        .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
-        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!()
+    let error = vmm.run_and_exit().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
 }
 
 /// Set up the standard test VM: rootfs + init config + console + balloon + rng.
@@ -220,10 +228,12 @@ pub fn setup_and_run_with_config(
 /// Create a base init config builder for the given test case.
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 pub fn init_config_builder(test_setup: &TestSetup, guest_env: &[&str]) -> krun_init::Builder {
-    krun_init::Config::builder()
+    let mut builder = krun_init::Config::builder();
+    builder
         .args(&["/guest-agent", &test_setup.test_case])
-        .workdir("/")
-        .env(guest_env)
+        .workdir(b"/")
+        .env_vars(guest_env);
+    builder
 }
 
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
@@ -276,10 +286,10 @@ fn setup_standard_devices_inner<'a>(
 ) -> anyhow::Result<(krun::MmioDeviceManager<'a>, krun::Payload)> {
     let root_dir = setup_rootfs(test_setup)?;
 
-    let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
-        .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
+    let mut rootfs = krun::FsDevice::new("/dev/root", &root_dir)
+        .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
     let mut payload =
-        krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+        krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
     let mut overlay = krun::FsOverlay::new();
     #[cfg(unix)]
     match vsock {
@@ -308,7 +318,7 @@ fn setup_standard_devices_inner<'a>(
             Some(stdout.as_fd()),
             Some(stderr.as_fd()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     #[cfg(windows)]
     console_builder
         .add_default_console(
@@ -316,16 +326,16 @@ fn setup_standard_devices_inner<'a>(
             Some(stdout.as_handle()),
             Some(stderr.as_handle()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     let console = console_builder
         .build()
-        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
     let mut devices = krun::MmioDeviceManager::new();
     devices.add(rootfs);
     devices.add(console);
-    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e:?}"))?);
-    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e:?}"))?);
+    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e}"))?);
+    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
 
     Ok((devices, payload))
 }
@@ -350,7 +360,7 @@ pub fn build_and_run<'a>(
             Some(stdout.as_fd()),
             Some(stderr.as_fd()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     #[cfg(windows)]
     console_builder
         .add_default_console(
@@ -358,27 +368,29 @@ pub fn build_and_run<'a>(
             Some(stdout.as_handle()),
             Some(stderr.as_handle()),
         )
-        .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
     let console = console_builder
         .build()
-        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("ConsoleDevice::build: {e}"))?;
 
     let mut devices = krun::MmioDeviceManager::new();
     devices.add(rootfs);
     devices.add(console);
-    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e:?}"))?);
-    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e:?}"))?);
+    devices.add(krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e}"))?);
+    devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
 
-    let vmm = krun::VmmBuilder::new()
+    let mut builder = krun::VmmBuilder::new();
+    builder
         .vcpus(num_cpus)
-        .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
         .ram_mib(ram_mib)
-        .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+        .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
         .payload(payload)
-        .devices(devices)
+        .devices(devices);
+    let vmm = builder
         .build()
-        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("VmmBuilder::build: {e}"))?;
 
-    vmm.run();
-    unreachable!()
+    let error = vmm.run_and_exit().unwrap_err();
+    Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
 }

@@ -160,12 +160,12 @@ fn setup_backend_with_socket(
 
     krun::NetDevice::new_unixgram_path(
         "net0",
-        socket_path_str,
-        &mac,
+        &socket_path,
+        mac,
         crate::test_net::COMPAT_NET_FEATURES,
         krun::NetFlags::VFKIT,
     )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))
 }
 
 pub(crate) fn setup_backend(test_setup: &TestSetup) -> anyhow::Result<krun::NetDevice> {

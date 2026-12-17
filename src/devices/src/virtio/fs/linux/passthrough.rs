@@ -10,8 +10,9 @@ use std::fs::File;
 use std::io;
 use std::mem::{self, MaybeUninit, size_of};
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use caps::{CapSet, Capability, has_cap};
@@ -28,13 +29,12 @@ use super::super::inode_alloc::InodeAllocator;
 use super::super::multikey::MultikeyBTreeMap;
 pub use super::super::{CachePolicy, PermissionSemantics};
 
-const CURRENT_DIR_CSTR: &[u8] = b".\0";
-const PARENT_DIR_CSTR: &[u8] = b"..\0";
 const EMPTY_CSTR: &[u8] = b"\0";
 const PROC_CSTR: &[u8] = b"/proc/self/fd\0";
 
 type Inode = u64;
 type Handle = u64;
+type OpenCacheKeys = Mutex<BTreeMap<Inode, [i64; 5]>>;
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
 struct InodeAltKey {
@@ -324,7 +324,7 @@ pub struct Config {
     /// The path of the root directory.
     ///
     /// The default is `/`.
-    pub root_dir: String,
+    pub root_dir: PathBuf,
 
     /// Whether the file system should support Extended Attributes (xattr). Enabling this feature may
     /// have a significant impact on performance, especially on write parallelism. This is the result
@@ -370,7 +370,7 @@ impl Default for Config {
             attr_timeout: Duration::from_secs(5),
             cache_policy: Default::default(),
             writeback: false,
-            root_dir: String::from("/"),
+            root_dir: PathBuf::from("/"),
             xattr: true,
             proc_sfd_rawfd: None,
             export_fsid: 0,
@@ -393,6 +393,9 @@ pub struct PassthroughFs {
     // do with an fd opened with this flag.
     inodes: RwLock<MultikeyBTreeMap<Inode, InodeAltKey, Arc<InodeData>>>,
     inode_alloc: Arc<InodeAllocator>,
+
+    // Hold the inode table lock while changing keys so an open cannot restore a forgotten key.
+    open_cache_keys: Option<OpenCacheKeys>,
 
     // File descriptors for open files and directories. Unlike the fds in `inodes`, these _can_ be
     // used for reading and writing data.
@@ -471,6 +474,8 @@ impl PassthroughFs {
         Ok(PassthroughFs {
             inodes: RwLock::new(MultikeyBTreeMap::new()),
             inode_alloc,
+            open_cache_keys: (cfg.cache_policy == CachePolicy::KeepUnchanged)
+                .then(|| Mutex::new(BTreeMap::new())),
 
             handles: RwLock::new(BTreeMap::new()),
             next_handle: AtomicU64::new(1),
@@ -484,6 +489,15 @@ impl PassthroughFs {
             cap_fowner,
             cfg,
         })
+    }
+
+    fn insert_inode(&self, alt_key: InodeAltKey, data: InodeData) {
+        let mut inodes = self.inodes.write().unwrap();
+        if let Some(replaced) = inodes.insert(data.inode, alt_key, Arc::new(data))
+            && let Some(keys) = &self.open_cache_keys
+        {
+            keys.lock().unwrap().remove(&replaced.inode);
+        }
     }
 
     fn open_inode(&self, inode: Inode, mut flags: i32) -> io::Result<(File, bool)> {
@@ -548,7 +562,7 @@ impl PassthroughFs {
         mut add_entry: F,
     ) -> io::Result<()>
     where
-        F: FnMut(DirEntry) -> io::Result<usize>,
+        F: FnMut(DirEntry, &CStr) -> io::Result<usize>,
     {
         if size == 0 {
             return Ok(());
@@ -598,6 +612,7 @@ impl PassthroughFs {
         }
 
         let mut rem = &buf[..];
+        let mut added = false;
         while !rem.is_empty() {
             // We only use debug asserts here because these values are coming from the kernel and we
             // trust them implicitly.
@@ -614,24 +629,17 @@ impl PassthroughFs {
             let namelen = dirent64.d_reclen as usize - size_of::<LinuxDirent64>();
             debug_assert!(namelen <= back.len(), "back is smaller than `namelen`");
 
-            let name = &back[..namelen];
-            let term = name
-                .iter()
-                .position(|&a| a == 0)
+            let name = CStr::from_bytes_until_nul(&back[..namelen])
                 .expect("LinuxDirent64 name not NUL-terminated");
-            let name = &name[..term];
-            let res = if name.starts_with(CURRENT_DIR_CSTR) || name.starts_with(PARENT_DIR_CSTR) {
-                // We don't want to report the "." and ".." entries. However, returning `Ok(0)` will
-                // break the loop so return `Ok` with a non-zero value instead.
-                Ok(1)
-            } else {
-                add_entry(DirEntry {
+            let res = add_entry(
+                DirEntry {
                     ino: dirent64.d_ino,
                     offset: dirent64.d_off as u64,
                     type_: u32::from(dirent64.d_ty),
-                    name,
-                })
-            };
+                    name: name.to_bytes(),
+                },
+                name,
+            );
 
             debug_assert!(
                 rem.len() >= dirent64.d_reclen as usize,
@@ -640,12 +648,40 @@ impl PassthroughFs {
 
             match res {
                 Ok(0) => break,
-                Ok(_) => rem = &rem[dirent64.d_reclen as usize..],
+                Ok(_) => {
+                    added = true;
+                    rem = &rem[dirent64.d_reclen as usize..];
+                }
+                // Failing the reply would drop the entries already in it, and the kernel
+                // would never forget them: send those instead, as the macOS backend does.
+                Err(_) if added => break,
                 Err(e) => return Err(e),
             }
         }
 
         Ok(())
+    }
+
+    /// Under `CachePolicy::Auto` the guest kernel drops a file's page cache on every open
+    /// (close-to-open consistency), including the pages other guest processes have mapped: a shared
+    /// library or a mapped data file is read from the host again whenever anything opens it, and every
+    /// process using it page-faults. `CachePolicy::KeepUnchanged` keeps the cache when the host file
+    /// is unchanged since its previous open (same mtime, ctime and size). See that policy for the
+    /// writes this cannot see.
+    fn keep_cache_on_open(&self, inode: Inode, file: &File) -> bool {
+        let Ok(st) = stat(file) else {
+            return false;
+        };
+        let key = [
+            st.st_mtime,
+            st.st_mtime_nsec,
+            st.st_ctime,
+            st.st_ctime_nsec,
+            st.st_size,
+        ];
+        let inodes = self.inodes.read().unwrap();
+        let keys = self.open_cache_keys.as_ref().unwrap();
+        inodes.get(&inode).is_some() && keys.lock().unwrap().insert(inode, key) == Some(key)
     }
 
     fn do_open(
@@ -671,17 +707,6 @@ impl PassthroughFs {
             };
             self.open_inode(inode, flags as i32)?
         };
-
-        let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
-        let data = HandleData {
-            inode,
-            file: RwLock::new(file),
-            append_only,
-            exported: Default::default(),
-        };
-
-        self.handles.write().unwrap().insert(handle, Arc::new(data));
-
         let mut opts = OpenOptions::empty();
         match self.cfg.cache_policy {
             // Writeback requests cannot distinguish an append from a positioned write.
@@ -698,8 +723,22 @@ impl PassthroughFs {
                     opts |= OpenOptions::CACHE_DIR;
                 }
             }
-            _ => {}
+            CachePolicy::KeepUnchanged => opts.set(
+                OpenOptions::KEEP_CACHE,
+                flags & (libc::O_DIRECTORY as u32) == 0 && self.keep_cache_on_open(inode, &file),
+            ),
+            CachePolicy::Auto => {}
         };
+
+        let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
+        let data = HandleData {
+            inode,
+            file: RwLock::new(file),
+            append_only,
+            exported: Default::default(),
+        };
+
+        self.handles.write().unwrap().insert(handle, Arc::new(data));
 
         Ok((Some(handle), opts))
     }
@@ -808,6 +847,7 @@ impl PassthroughFs {
 
 fn forget_one(
     inodes: &mut MultikeyBTreeMap<Inode, InodeAltKey, Arc<InodeData>>,
+    open_cache_keys: Option<&OpenCacheKeys>,
     inode: Inode,
     count: u64,
 ) {
@@ -837,6 +877,9 @@ fn forget_one(
                     // until we release the lock. So there's is no other release store for us to
                     // synchronize with before deleting the entry.
                     inodes.remove(&inode);
+                    if let Some(keys) = open_cache_keys {
+                        keys.lock().unwrap().remove(&inode);
+                    }
                 }
                 break;
             }
@@ -849,7 +892,7 @@ impl FileSystem for PassthroughFs {
     type Handle = Handle;
 
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
-        let root = CString::new(self.cfg.root_dir.as_str()).expect("CString::new failed");
+        let root = CString::new(self.cfg.root_dir.as_os_str().as_encoded_bytes())?;
 
         // Safe because this doesn't modify any memory and we check the return value.
         // We use `O_PATH` because we just want this for traversing the directory tree
@@ -875,23 +918,20 @@ impl FileSystem for PassthroughFs {
         // we want the client to be able to set all the bits in the mode.
         unsafe { libc::umask(0o000) };
 
-        let mut inodes = self.inodes.write().unwrap();
-
         // Not sure why the root inode gets a refcount of 2 but that's what libfuse does.
-        inodes.insert(
-            fuse::ROOT_ID,
+        self.insert_inode(
             InodeAltKey {
                 ino: st.st_ino,
                 dev: st.st_dev,
                 mnt_id,
             },
-            Arc::new(InodeData {
+            InodeData {
                 inode: fuse::ROOT_ID,
                 file: f,
                 dev: st.st_dev,
                 mnt_id,
                 refcount: AtomicU64::new(2),
-            }),
+            },
         );
 
         let mut opts = FsOptions::DO_READDIRPLUS | FsOptions::READDIRPLUS_AUTO;
@@ -910,7 +950,11 @@ impl FileSystem for PassthroughFs {
 
     fn destroy(&self) {
         self.handles.write().unwrap().clear();
-        self.inodes.write().unwrap().clear();
+        let mut inodes = self.inodes.write().unwrap();
+        inodes.clear();
+        if let Some(keys) = &self.open_cache_keys {
+            keys.lock().unwrap().clear();
+        }
     }
 
     fn statfs(&self, _ctx: Context, inode: Inode) -> io::Result<libc::statvfs64> {
@@ -985,20 +1029,19 @@ impl FileSystem for PassthroughFs {
             // into the inode list.  However, since each of those will get a unique Inode
             // value and unique file descriptors this shouldn't be that much of a problem.
             let inode = self.inode_alloc.next();
-            self.inodes.write().unwrap().insert(
-                inode,
+            self.insert_inode(
                 InodeAltKey {
                     ino: st.st_ino,
                     dev: st.st_dev,
                     mnt_id,
                 },
-                Arc::new(InodeData {
+                InodeData {
                     inode,
                     file: f,
                     dev: st.st_dev,
                     mnt_id,
                     refcount: AtomicU64::new(1),
-                }),
+                },
             );
 
             inode
@@ -1019,14 +1062,14 @@ impl FileSystem for PassthroughFs {
     fn forget(&self, _ctx: Context, inode: Inode, count: u64) {
         let mut inodes = self.inodes.write().unwrap();
 
-        forget_one(&mut inodes, inode, count)
+        forget_one(&mut inodes, self.open_cache_keys.as_ref(), inode, count)
     }
 
     fn batch_forget(&self, _ctx: Context, requests: Vec<(Inode, u64)>) {
         let mut inodes = self.inodes.write().unwrap();
 
         for (inode, count) in requests {
-            forget_one(&mut inodes, inode, count)
+            forget_one(&mut inodes, self.open_cache_keys.as_ref(), inode, count)
         }
     }
 
@@ -1091,12 +1134,12 @@ impl FileSystem for PassthroughFs {
         handle: Handle,
         size: u32,
         offset: u64,
-        add_entry: F,
+        mut add_entry: F,
     ) -> io::Result<()>
     where
         F: FnMut(DirEntry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, add_entry)
+        self.do_readdir(inode, handle, size, offset, |entry, _| add_entry(entry))
     }
 
     fn readdirplus<F>(
@@ -1111,17 +1154,24 @@ impl FileSystem for PassthroughFs {
     where
         F: FnMut(DirEntry, Entry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, |dir_entry| {
-            // Safe because the kernel guarantees that the buffer is nul-terminated. Additionally,
-            // the kernel will pad the name with '\0' bytes up to 8-byte alignment and there's no
-            // way for us to know exactly how many padding bytes there are. This would cause
-            // `CStr::from_bytes_with_nul` to return an error because it would think there are
-            // interior '\0' bytes. We trust the kernel to provide us with properly formatted data
-            // so we'll just skip the checks here.
-            let name = unsafe { CStr::from_bytes_with_nul_unchecked(dir_entry.name) };
-            let entry = self.lookup(ctx, inode, name)?;
-
-            add_entry(dir_entry, entry)
+        self.do_readdir(inode, handle, size, offset, |dir_entry, name| {
+            if dir_entry.name == b"." || dir_entry.name == b".." {
+                // Linux FUSE doesn't take lookup references for these names.
+                return add_entry(dir_entry, Entry::without_attributes());
+            }
+            let entry = match self.lookup(ctx, inode, name) {
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                    return add_entry(dir_entry, Entry::without_attributes());
+                }
+                entry => entry?,
+            };
+            let looked_up = entry.inode;
+            let added = add_entry(dir_entry, entry);
+            // The kernel never sees an entry that is not added, so it never forgets it.
+            if !matches!(added, Ok(n) if n > 0) {
+                self.forget(ctx, looked_up, 1);
+            }
+            added
         })
     }
 
@@ -2135,7 +2185,6 @@ impl FileSystem for PassthroughFs {
         _arg: u64,
         _in_size: u32,
         out_size: u32,
-        _exit_code: &Arc<AtomicI32>,
     ) -> io::Result<Vec<u8>> {
         const VIRTIO_IOC_MAGIC: u8 = b'v';
 
@@ -2185,6 +2234,10 @@ impl FileSystem for PassthroughFs {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use utils::tempdir::TempDir;
+
     use super::*;
 
     // A non-zero uid the server can be made to run as, plus a guest
@@ -2194,6 +2247,69 @@ mod tests {
     const SERVER_UID: libc::uid_t = 1;
     const SERVER_GID: libc::gid_t = 1;
     const GUEST_UID: libc::uid_t = 1000;
+
+    /// What repeated opens of one host file report, with the file changed on the host before the
+    /// last open.
+    fn keep_cache_per_open(policy: CachePolicy) -> [bool; 3] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.as_path().join("file");
+        fs::write(&path, b"one").unwrap();
+
+        let cfg = Config {
+            root_dir: dir.as_path().to_path_buf(),
+            cache_policy: policy,
+            ..Default::default()
+        };
+        let fs = PassthroughFs::new(cfg, Arc::new(InodeAllocator::new())).unwrap();
+        fs.init(FsOptions::empty()).unwrap();
+        let ctx = Context {
+            uid: 0,
+            gid: 0,
+            pid: 0,
+        };
+        let inode = fs.lookup(ctx, fuse::ROOT_ID, c"file").unwrap().inode;
+        let keep = || {
+            let (handle, opts) = fs.open(ctx, inode, false, libc::O_RDONLY as u32).unwrap();
+            fs.release(ctx, inode, 0, handle.unwrap(), false, false, None)
+                .unwrap();
+            opts.contains(OpenOptions::KEEP_CACHE)
+        };
+
+        let first = keep();
+        let unchanged = keep();
+        fs::write(&path, b"two, a different size").unwrap();
+        let changed = keep();
+
+        assert_eq!(
+            fs.open_cache_keys.is_some(),
+            policy == CachePolicy::KeepUnchanged
+        );
+        if let Some(keys) = &fs.open_cache_keys {
+            assert_eq!(fs.lookup(ctx, fuse::ROOT_ID, c"file").unwrap().inode, inode);
+            fs.forget(ctx, inode, 1);
+            assert!(keys.lock().unwrap().contains_key(&inode));
+            fs.batch_forget(ctx, vec![(inode, 1)]);
+            assert!(keys.lock().unwrap().is_empty());
+        }
+
+        [first, unchanged, changed]
+    }
+
+    #[test]
+    fn keep_unchanged_keeps_the_cache_until_the_host_file_changes() {
+        assert_eq!(
+            keep_cache_per_open(CachePolicy::KeepUnchanged),
+            [false, true, false]
+        );
+    }
+
+    #[test]
+    fn auto_never_keeps_the_cache() {
+        assert_eq!(
+            keep_cache_per_open(CachePolicy::Auto),
+            [false, false, false]
+        );
+    }
 
     /// Regression test for the `scoped_cred` credential restore.
     ///

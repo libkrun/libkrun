@@ -8,7 +8,6 @@ const ROWS: u16 = 43;
 #[host]
 mod host {
     use super::*;
-    #[cfg(feature = "dynamic-linking")]
     use krun::DeviceManager;
 
     #[cfg(unix)]
@@ -24,10 +23,10 @@ mod host {
             let root_dir = setup_rootfs(&test_setup)?;
             let init_config = build_init_config(&test_setup.test_case, &[]);
 
-            let mut rootfs = krun::FsDevice::new("/dev/root", root_dir.to_str().unwrap())
-                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e:?}"))?;
+            let mut rootfs = krun::FsDevice::new("/dev/root", &root_dir)
+                .map_err(|e| anyhow::anyhow!("FsDevice::new: {e}"))?;
             let mut payload =
-                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e:?}"))?;
+                krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
             let mut overlay = krun::FsOverlay::new();
             init_config
                 .apply(&mut overlay, &mut payload)
@@ -42,10 +41,10 @@ mod host {
             let output = stdout.as_handle();
             default_console
                 .add_default_console(None, Some(output), None)
-                .map_err(|e| anyhow::anyhow!("add_default_console: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("add_default_console: {e}"))?;
             let default_console = default_console
                 .build()
-                .map_err(|e| anyhow::anyhow!("build default console: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build default console: {e}"))?;
 
             let port_console = ConsoleTestPort::new()?;
             let port_data = ConsoleTestPort::new()?;
@@ -58,25 +57,25 @@ mod host {
             port_data.add_to(&mut test_console, "data-port", None)?;
             let test_console = test_console
                 .build()
-                .map_err(|e| anyhow::anyhow!("build test console: {e:?}"))?;
+                .map_err(|e| anyhow::anyhow!("build test console: {e}"))?;
 
             let mut devices = krun::MmioDeviceManager::new();
             devices.add(rootfs);
             devices.add(default_console);
             devices.add(test_console);
 
-            let vmm = krun::VmmBuilder::new()
+            let mut builder = krun::VmmBuilder::new();
+            builder
                 .vcpus(1)
-                .map_err(|e| anyhow::anyhow!("vcpus: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("vcpus: {e}"))?
                 .ram_mib(1024)
-                .map_err(|e| anyhow::anyhow!("ram_mib: {e:?}"))?
+                .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
-                .devices(devices)
-                .build()
-                .map_err(|e| anyhow::anyhow!("build: {e:?}"))?;
+                .devices(devices);
+            let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
-            vmm.run();
-            unreachable!()
+            let error = vmm.run_and_exit().unwrap_err();
+            Err(anyhow::anyhow!("Vmm::run_and_exit: {error}"))
         }
     }
 }

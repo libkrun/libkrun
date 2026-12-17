@@ -158,9 +158,9 @@ pub(crate) fn setup_backend(test_setup: &TestSetup) -> anyhow::Result<krun::NetD
     krun::NetDevice::new_unixgram_fd(
         "net0",
         config.fd,
-        &config.mac,
+        config.mac,
         VMNET_NET_FEATURES,
         krun::NetFlags::empty(),
     )
-    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+    .map_err(|e| anyhow::anyhow!("NetDevice: {e}"))
 }
