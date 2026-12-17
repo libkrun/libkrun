@@ -130,6 +130,10 @@ struct Args {
     #[arg(long)]
     acpi: bool,
 
+    /// Connect virtio-net to a passt Unix stream socket
+    #[arg(long)]
+    passt_socket: Option<PathBuf>,
+
     // Display specifications in the format WIDTHxHEIGHT[@FPS][:DPIdpi|:PHYSICAL_WIDTHxPHYSICAL_HEIGHTmm]
     #[clap(long, value_parser = parse_display)]
     display: Vec<DisplayArg>,
@@ -303,6 +307,20 @@ fn krun_thread(
                 .map_err(|e| anyhow::anyhow!("BlockDevice::new: {e}"))?;
         devices.add(disk);
     }
+    if let Some(socket) = &args.passt_socket {
+        let mac = [0x52, 0x54, 0x00, 0x44, 0x00, 0x01];
+        let features = (1 << 0) | (1 << 1) | (1 << 7) | (1 << 10) | (1 << 11) | (1 << 14);
+        let network = krun::NetDevice::new_unixstream_path(
+            "net0",
+            socket,
+            mac,
+            features,
+            krun::NetFlags::empty(),
+        )
+        .map_err(|e| anyhow::anyhow!("NetDevice::new_unixstream_path: {e}"))?;
+        devices.add(network);
+    }
+
     devices.add(console);
 
     #[cfg(target_os = "linux")]
