@@ -18,7 +18,7 @@ includedir=@includedir@
 
 Name: @PACKAGE_NAME@
 Version: @PACKAGE_VERSION@
-Description: Library providing Virtualization-based process isolation
+Description: An embeddable, general-purpose virtual machine monitor with Rust and C APIs
 Requires:
 Cflags: -I${includedir}
 Libs: -L${libdir} -lkrun

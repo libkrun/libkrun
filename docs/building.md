@@ -12,8 +12,8 @@ The default installation provides two libraries with independent ABIs.
 Use `pkg-config --cflags --libs libkrun` to build a C application against
 the VMM. Add `libkrun_init` to the command if you also use the guest init API.
 
-The libkrun 2.0 development branch requires **libkrunfw ABI 6** for bundled
-kernels, including SEV/TDX variants. `Payload::load_krunfw()` checks the exported
+libkrun 2.0 requires **libkrunfw ABI 6** for bundled kernels, including
+SEV/TDX variants. `Payload::load_krunfw()` checks the exported
 `krunfw_get_version()` before accessing kernel data and rejects any value other
 than 6. Linux loads `libkrunfw.so.6`, `libkrunfw-sev.so.6` or
 `libkrunfw-tdx.so.6`; macOS loads `libkrunfw.6.dylib`. Windows keeps the unversioned
@@ -32,7 +32,7 @@ TSI version from an arbitrary kernel image.
 
 ### Prerequisites
 
-- [libkrunfw](https://github.com/libkrun/libkrunfw)
+- [libkrunfw](https://github.com/libkrun/libkrunfw) at runtime when using the bundled kernel.
 - A working [Rust](https://www.rust-lang.org/) toolchain with the musl cross-target for the guest init binary:
   ```bash
   rustup target add x86_64-unknown-linux-musl   # on x86_64
@@ -116,7 +116,7 @@ sudo make TDX=1 install
 - macOS 14 (Sonoma) or newer.
 - Working Rust toolchain (`aarch64-apple-darwin`).
 - Linux guest init target: `rustup target add aarch64-unknown-linux-musl`.
-- `libkrunfw` for running guests (see [the macOS test setup](../tests/README.md#running-on-macos)).
+- `libkrunfw` for guests using the bundled kernel (see [the macOS test setup](../tests/README.md#running-on-macos)).
 - Homebrew packages:
   ```bash
   brew install lld xz

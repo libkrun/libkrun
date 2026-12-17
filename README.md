@@ -6,112 +6,131 @@
 
 # libkrun
 
-```libkrun``` is a dynamic library that allows programs to easily acquire the ability to run processes in a partially isolated environment using [KVM](https://www.kernel.org/doc/Documentation/virtual/kvm/api.txt) Virtualization on Linux, [HVF](https://developer.apple.com/documentation/hypervisor) on macOS/ARM64, and [WHP](https://learn.microsoft.com/en-us/virtualization/api/) on Windows (upcoming).
+libkrun is a general-purpose virtual machine monitor (VMM) that runs inside
+your Rust or C application. You can boot a disk image with UEFI, load a
+kernel and initramfs directly, or run a single command in a microVM. Your
+application chooses the guest's vCPUs, memory and devices.
 
-It integrates a VMM (Virtual Machine Monitor, the userspace side of an Hypervisor) with the minimum amount of emulated devices required to its purpose, abstracting most of the complexity that comes from Virtual Machine management, offering users either a Rust or C API.
+Guests can use their own init system. For process and container workloads,
+the optional [libkrun_init](docs/init.md) library supplies a Linux guest
+init binary and lets you configure the workload from the host.
 
 > [!NOTE]
-> The `main` branch is now **libkrun 2.0**, which will not be backwards
-> compatible with the 1.x API/ABI. The 2.0 API is also still under active
-> development and may change further before the first stable release. If
-> you are building from source for production use, please use the newest
-> [`stable-*` release branch](https://github.com/libkrun/libkrun/branches)
-> instead.
+> **libkrun 2.0 breaks API and ABI compatibility with 1.x.** See the
+> [C API porting guide](docs/vm-lifecycle.md#porting-from-1x) before rebuilding
+> your application. If you still depend on the 1.x API, use
+> the [stable-1.19.x branch](https://github.com/libkrun/libkrun/tree/stable-1.19.x).
 
 > [!CAUTION]
-> The VM boundary does not restrict host resources exposed through devices. Limit the VMM's host permissions and exposed paths. Read the [Security Model](docs/security-model.md) before embedding or deploying `libkrun`.
+> The VM boundary does not restrict host resources exposed through devices.
+> Limit the VMM's host permissions and exposed paths. Read the
+> [security model](docs/security-model.md) before embedding or deploying libkrun.
 
-## Use cases
+## Choosing a boot method
 
-* [crun](https://github.com/containers/crun/blob/main/krun.1.md): Adding virtualization-based isolation to container and confidential workloads (used by Podman via `--runtime=krun` or OCI annotations).
-* [krunkit](https://github.com/containers/krunkit): Running GPU-enabled (via [venus](https://docs.mesa3d.org/drivers/venus.html)) lightweight VMs on macOS.
-* [muvm](https://github.com/AsahiLinux/muvm): Launching a microVM with GPU acceleration (via [native context](https://www.youtube.com/watch?v=9sFP_yddLLQ)) for running games that require 4k pages.
-* [virtx](https://github.com/brekkylab/virtx): Running isolated microVM sandboxes for AI agents on Linux, macOS and Windows.
+| Workload | Boot source | Example |
+| --- | --- | --- |
+| Boot an installed OS from a virtual disk | UEFI firmware and a bootable disk image | [boot_efi.c](examples/boot_efi.c) |
+| Boot a custom kernel | Kernel image, command line and optional initramfs | [external_kernel.c](examples/external_kernel.c) |
+| Run a command in a guest filesystem | [libkrunfw](https://github.com/libkrun/libkrunfw) kernel, virtio-fs and krun-init | [chroot_vm.c](examples/chroot_vm.c) |
+| Embed a graphical VM in a GTK application | libkrunfw kernel, krun-init and a display backend | [gui_vm](examples/gui_vm/src/main.rs) |
 
-For details on common workload models and boot strategies, see [Common Workload Models & Use Cases](docs/workloads.md).
+The bundled kernel requires **libkrunfw ABI 6**. You can boot your own kernel
+or firmware without installing libkrunfw.
 
-## Variants
+In Rust, a `Payload` describes the boot source. Add devices to a device manager,
+then pass both to `VmmBuilder` along with the CPU and memory settings. The
+[C API](include/libkrun.h) follows the same steps. See the
+[VM lifecycle guide](docs/vm-lifecycle.md) for runtime control and how
+`run_and_exit` ends the host process when the guest shuts down.
 
-This project provides the following variants of the library:
+## Platforms
 
-- **libkrun**: Generic variant compatible with all Virtualization-capable systems.
-- **libkrun-sev**: Variant including support for AMD SEV (SEV, SEV-ES and SEV-SNP) memory encryption and remote attestation. Requires an SEV-capable CPU.
-- **libkrun-tdx**: Variant including support for Intel TDX memory encryption. Requires a TDX-capable CPU.
+libkrun uses hardware virtualization. The guest and host must use the same
+CPU architecture.
 
-Each variant generates a dynamic library with a different name (and ```soname```), so both can be installed at the same time in the same system.
+| Host | Architecture | Hypervisor |
+| --- | --- | --- |
+| Linux | x86_64, aarch64, experimental riscv64 | [KVM](https://www.kernel.org/doc/Documentation/virtual/kvm/api.txt) |
+| macOS | Apple silicon (aarch64) | [Hypervisor.framework](https://developer.apple.com/documentation/hypervisor) |
+| Windows (in development) | x86_64 | [Windows Hypervisor Platform](https://learn.microsoft.com/en-us/virtualization/api/) |
 
-## Supported Virtio devices
-* virtio-console
-* virtio-block
-* virtio-fs
-* virtio-gpu (venus and native-context)
-* virtio-net
-* virtio-vsock (for TSI and socket redirection)
-* virtio-balloon (only free-page reporting)
-* virtio-rng
-* virtio-rtc (implicit on Linux/riscv64; opt-in on other Linux/KVM hosts via `RtcDevice`)
-* other virtio devices via vhost-user support
+Linux is the primary guest OS. [FreeBSD guest support](tests/README.md#freebsd-guest-tests)
+is experimental.
 
-## Networking
+On Linux, you can also build [separate libraries](docs/building.md#linux-amd-sev--intel-tdx-variants)
+for AMD SEV (`libkrun-sev`) and Intel TDX (`libkrun-tdx`) on compatible hardware.
+Each has its own soname and can coexist with the standard library.
 
-In `libkrun`, guest networking can use two approaches:
-- **Transparent Socket Impersonation (TSI)**: Hooks guest socket syscalls over `virtio-vsock` to share host network connectivity without a virtual network interface.
+## Devices and networking
 
-  > [!CAUTION]
-  > TSI uses the VMM's host network access. Restrict the VMM's network permissions; see [Security Model](docs/security-model.md).
+libkrun supports virtio consoles, block devices, shared filesystems, graphics,
+input, networking, vsock, random number generation and free-page reporting
+through virtio-balloon. Linux hosts also support virtio-rtc and external
+device backends through vhost-user. Some devices require
+[build options](docs/building.md#optional-build-features).
 
-- **Virtual Network Interface (`virtio-net`)**: Connects a virtual Ethernet interface inside the guest to a userspace network proxy like [`passt`](https://passt.top/passt/about/) or [`gvproxy`](https://github.com/containers/gvisor-tap-vsock).
+For networking, attach a **virtio-net** interface to a userspace proxy such as
+[passt](https://passt.top/passt/about/) or
+[gvproxy](https://github.com/containers/gvisor-tap-vsock). With a TSIv4-capable
+guest kernel, **Transparent Socket Impersonation (TSI)** can also forward guest
+socket operations over virtio-vsock without a virtual network interface.
+TSI uses the VMM's host network permissions. See the
+[networking guide](docs/networking.md) for configuration and port forwarding.
 
-For full configuration details, port forwarding, and security models, see [Networking](docs/networking.md).
+## Linux quickstart
 
-## Linux Quickstart
+The [chroot_vm](examples/chroot_vm.c) example starts a shell in a Linux VM
+using a Fedora root filesystem. You need access to `/dev/kvm`, the
+[Linux build prerequisites](docs/building.md#linux), a C compiler, pkg-config,
+Podman and a copy of `libkrunfw.so.6` on the dynamic linker's search path.
 
-Build and install `libkrun`, then run a shell inside an isolated microVM using the `chroot_vm` example:
-
-### 1. Build and install libkrun
+From the repository root, build and install the libraries to a user-owned
+prefix. The example references optional device APIs even when the guest
+doesn't use those devices.
 
 ```bash
-# Build with common features, then install to a user-owned prefix
-make -j11 BLK=1 NET=1 VHOST_USER=1
-make -j11 BLK=1 NET=1 VHOST_USER=1 PREFIX="$HOME/.local" install
+make BLK=1 NET=1 GPU=1 VHOST_USER=1
+make BLK=1 NET=1 GPU=1 VHOST_USER=1 PREFIX="$HOME/.local" install
 ```
 
-> For complete prerequisites, platform instructions (macOS / SEV / TDX), and feature flags, see [Building and Installing libkrun](docs/building.md).
-
-### 2. Build the example and prepare a rootfs
+Use the pkg-config files generated by `make install` in the repository root
+to find the headers and libraries for this build.
 
 ```bash
+export PKG_CONFIG_PATH="$PWD"
 cd examples
-gcc -O2 -g -I"$HOME/.local/include" -L"$HOME/.local/lib64" \
-    -o chroot_vm chroot_vm.c -lkrun -lkrun_init
-make rootfs  # extracts a Fedora root filesystem (requires podman)
+gcc -O2 -g -o chroot_vm chroot_vm.c $(pkg-config --cflags --libs libkrun libkrun_init)
+make rootfs
 ```
 
-The `-I` and `-L` flags use headers and libraries installed in `$HOME/.local`, without a system-wide libkrun installation. Running the VM also requires [libkrunfw](https://github.com/containers/libkrunfw) to be installed and discoverable by the dynamic linker.
-
-### 3. Run an isolated process
+The example forwards its environment to the guest. Start with a minimal
+environment and type `exit` to leave the guest shell.
 
 ```bash
-LD_LIBRARY_PATH="$HOME/.local/lib64" ./chroot_vm ./rootfs_fedora /bin/sh
+env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$(pkg-config --variable=libdir libkrun)" \
+    ./chroot_vm ./rootfs_fedora /bin/sh
 ```
 
-If you installed to another prefix, use its `include` directory for `-I` and its `lib64` directory for `-L` and `LD_LIBRARY_PATH`.
+## Projects using libkrun
 
-## Architecture & Development Guides
+- [crun](https://github.com/containers/crun/blob/main/krun.1.md) runs OCI containers in microVMs, including confidential workloads.
+- [krunkit](https://github.com/containers/krunkit) runs GPU-accelerated VMs on macOS using [Venus](https://docs.mesa3d.org/drivers/venus.html).
+- [muvm](https://github.com/AsahiLinux/muvm) runs applications that need 4 KiB pages in a GPU-accelerated VM on hosts with larger pages.
+- [virtx](https://github.com/brekkylab/virtx) runs AI agents in microVM sandboxes on Linux, macOS and Windows.
 
-`libkrun` provides both a native Rust API and an autogenerated C API defined in [include/libkrun.h](include/libkrun.h) and [include/libkrun_init.h](include/libkrun_init.h).
+## Further reading
 
-- [Building & Installation](docs/building.md): Complete platform prerequisites, confidential computing variants, and feature toggles.
-- [Common Workload Models & Use Cases](docs/workloads.md): Supported workload patterns and consumers.
-- [VM Lifecycle & Execution](docs/vm-lifecycle.md): Configuration pipeline and runtime control.
-- [Guest Init Subsystem](docs/init.md): Guest PID 1, OCI spec conversion, and overlay injection.
-- [Networking Architecture](docs/networking.md): Transparent Socket Impersonation (TSI), virtio-net, and proxy integration.
-- [Security Model](docs/security-model.md): Isolation strategy, mount boundaries, and device security considerations.
-- [Bindings Generation (ffier)](docs/bindings-generation.md): ffier schema derivation and C/Rust bindings regeneration.
+- [Building and installing libkrun](docs/building.md) covers platform prerequisites, device options and the AMD SEV and Intel TDX library variants.
+- [Workloads and boot strategies](docs/workloads.md) covers containers, UEFI, custom kernels, GPU acceleration, confidential VMs and AWS Nitro Enclaves.
+- [Guest initialization](docs/init.md) describes krun-init, OCI configuration and the [libkrun_init C API](include/libkrun_init.h).
+- [Bindings generation](docs/bindings-generation.md) explains how the Rust API, C headers and dynamically linked Rust clients fit together.
+- [Testing](tests/README.md) describes how to run the integration suite.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on submitting changes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on submitting changes
+and [AUTHORS](AUTHORS) for the people who have contributed to libkrun.
 
 ## Getting in contact
 
@@ -121,4 +140,4 @@ The main communication channel is the [libkrun Matrix channel](https://matrix.to
 
 ## Acknowledgments
 
-```libkrun``` incorporates code from [Firecracker](https://github.com/firecracker-microvm/firecracker), [rust-vmm](https://github.com/rust-vmm/) and [Cloud-Hypervisor](https://github.com/cloud-hypervisor/).
+libkrun incorporates code from [Firecracker](https://github.com/firecracker-microvm/firecracker), [rust-vmm](https://github.com/rust-vmm/) and [Cloud-Hypervisor](https://github.com/cloud-hypervisor/).
