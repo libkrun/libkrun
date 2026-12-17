@@ -116,6 +116,11 @@ mod test_vsock_unix_half_close;
 ))]
 use test_vsock_unix_half_close::TestVsockUnixHalfClose;
 
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_vsock_unix_slow_reader;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_vsock_unix_slow_reader::TestVsockUnixSlowReader;
+
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
 mod test_tsi_tcp_guest_connect;
 #[cfg(any(unix, all(windows, feature = "static-linking")))]
@@ -400,6 +405,8 @@ fn unix_test_cases() -> Vec<TestCase> {
         ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("init-control", Box::new(TestInitControl { pid1: false })),
+        #[cfg(any(feature = "host", target_os = "linux"))]
+        TestCase::new("vsock-unix-slow-reader", Box::new(TestVsockUnixSlowReader)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new(
             "init-control-pid1",
