@@ -44,6 +44,8 @@ use devices::virtio::gpu::GpuBackendConfig;
 #[cfg(all(feature = "gpu", target_os = "linux"))]
 use devices::virtio::gpu::GpuError;
 use devices::virtio::{PortDescription, VirtioDevice, VirtioShmRegion, VmmExitObserver, port_io};
+#[cfg(all(unix, feature = "input"))]
+use krun_input::InputBackend;
 use polly::event_manager::{EventManager, Subscriber};
 use vm_memory::GuestMemoryMmap;
 #[cfg(any(feature = "gpu", not(any(feature = "tee", feature = "aws-nitro"))))]
@@ -2616,131 +2618,60 @@ impl<'vmm> AttachDevice<'vmm> for VhostUserDevice {
     }
 }
 
+#[cfg(all(unix, feature = "input"))]
+type AttachInput =
+    Box<dyn FnOnce(&mut AttachContext<'_, '_>) -> Result<(), ConfigurationError> + Send>;
+
 /// A virtio input device forwarding host input events to the guest.
-#[cfg(feature = "input")]
-pub struct InputDevice<'vmm> {
-    config_backend: krun_input::InputConfigBackend<'vmm>,
-    events_backend: krun_input::InputEventProviderBackend<'vmm>,
-    _lifetime: PhantomData<&'vmm ()>,
+#[cfg(all(unix, feature = "input"))]
+pub struct InputDevice {
+    attach: AttachInput,
 }
 
 #[cfg_attr(
     feature = "ffi",
-    ffier::export(send, covariant('vmm), cfg = "feature = \"input\"")
+    ffier::export(send, cfg = "all(feature = \"input\", unix)")
 )]
-#[cfg_attr(not(feature = "ffi"), cfg(feature = "input"))]
-impl<'vmm> InputDevice<'vmm> {
-    /// Create from opaque config/events backend vtables.
-    ///
-    /// # Safety
-    ///
-    /// `config_backend` must point to a valid `InputConfigBackend` struct of at
-    /// least `config_backend_size` bytes, and `event_provider_backend` must
-    /// point to a valid `InputEventProviderBackend` struct of at least
-    /// `event_provider_backend_size` bytes. Both structs are copied — the
-    /// caller retains ownership of the originals.
-    pub fn new(
-        config_backend: *const std::ffi::c_void,
-        config_backend_size: usize,
-        event_provider_backend: *const std::ffi::c_void,
-        event_provider_backend_size: usize,
-    ) -> Result<Self, ConfigurationError> {
-        if config_backend_size < std::mem::size_of::<krun_input::InputConfigBackend<'_>>() {
-            return Err(ConfigurationError::invalid_arg(
-                "config_backend_size",
-                "smaller than krun_input_config_backend",
-            ));
+#[cfg_attr(not(feature = "ffi"), cfg(all(unix, feature = "input")))]
+impl InputDevice {
+    /// Takes ownership of the input backend.
+    pub fn new(backend: impl InputBackend + 'static) -> Self {
+        Self {
+            attach: Box::new(move |ctx| {
+                use devices::virtio::input::Input;
+                let device = Input::new(backend).map_err(|e| {
+                    ConfigurationError::Internal(
+                        format!("cannot create the input device: {e:?}").into(),
+                    )
+                })?;
+                ctx.register(Arc::new(Mutex::new(device)))
+            }),
         }
-        if event_provider_backend_size
-            < std::mem::size_of::<krun_input::InputEventProviderBackend<'_>>()
-        {
-            return Err(ConfigurationError::invalid_arg(
-                "event_provider_backend_size",
-                "smaller than krun_input_event_provider_backend",
-            ));
-        }
-        let config_backend: krun_input::InputConfigBackend<'vmm> =
-            unsafe { std::ptr::read_unaligned(config_backend as *const _) };
-        if !config_backend.verify() {
-            return Err(ConfigurationError::invalid_arg(
-                "config_backend",
-                "not a valid krun_input_config_backend",
-            ));
-        }
-        let events_backend: krun_input::InputEventProviderBackend<'vmm> =
-            unsafe { std::ptr::read_unaligned(event_provider_backend as *const _) };
-        if !events_backend.verify() {
-            return Err(ConfigurationError::invalid_arg(
-                "event_provider_backend",
-                "not a valid krun_input_event_provider_backend",
-            ));
-        }
-        Ok(Self {
-            config_backend,
-            events_backend,
-            _lifetime: PhantomData,
-        })
     }
 
-    /// Create a passthrough input device from an evdev fd.
-    ///
-    /// The fd must refer to a Linux `/dev/input/eventN` device and remain open
-    /// for the lifetime of the returned device. The caller retains ownership.
+    /// Duplicates a Linux evdev descriptor and sets it to nonblocking mode.
     #[cfg(target_os = "linux")]
-    pub fn new_from_fd(input_fd: BorrowedFd<'vmm>) -> Result<Self, ConfigurationError> {
+    pub fn new_from_fd(input_fd: BorrowedFd<'_>) -> Result<Self, ConfigurationError> {
         use devices::virtio::input::passthrough::PassthroughInputBackend;
-        use krun_input::{IntoInputConfig, IntoInputEvents};
 
-        // The backend ABI stores userdata as a raw pointer. This leaks only the
-        // borrowed wrapper, not the descriptor; the caller-owned descriptor is
-        // kept alive by `'vmm`.
-        // FIXME: Remove this wrapper leak when the manual vtable/userdata ABI is
-        // replaced with an ffier-exported input backend type.
-        let userdata: &'vmm BorrowedFd<'vmm> = Box::leak(Box::new(input_fd));
-
-        let config_backend = PassthroughInputBackend::into_input_config(Some(userdata));
-        let events_backend = PassthroughInputBackend::into_input_events(Some(userdata));
-
-        Ok(Self {
-            config_backend,
-            events_backend,
-            _lifetime: PhantomData,
-        })
+        let backend = PassthroughInputBackend::new(input_fd)
+            .map_err(os_error("set up the evdev input backend"))?;
+        Ok(Self::new(backend))
     }
 }
 
-#[cfg(feature = "input")]
-impl sealed::Device for InputDevice<'_> {}
+#[cfg(all(feature = "input", unix))]
+impl sealed::Device for InputDevice {}
 
-#[cfg_attr(feature = "ffi", ffier::export(cfg = "feature = \"input\""))]
-#[cfg_attr(not(feature = "ffi"), cfg(feature = "input"))]
-impl<'vmm> AttachDevice<'vmm> for InputDevice<'vmm> {
+#[cfg_attr(feature = "ffi", ffier::export(cfg = "all(feature = \"input\", unix)"))]
+#[cfg_attr(not(feature = "ffi"), cfg(all(unix, feature = "input")))]
+impl<'vmm> AttachDevice<'vmm> for InputDevice {
     #[cfg_attr(feature = "ffi", ffier(skip))]
     fn attach(
         self: Box<Self>,
         ctx: &mut AttachContext<'_, 'vmm>,
     ) -> Result<(), ConfigurationError> {
-        use devices::virtio::input::Input;
-        // FIXME: Input spawns a worker thread that requires `'static` backends.
-        // Keep the API lifetime above, but extend it internally until the worker
-        // architecture can carry the actual lifetime.
-        let config_backend = unsafe {
-            std::mem::transmute::<
-                krun_input::InputConfigBackend<'vmm>,
-                krun_input::InputConfigBackend<'static>,
-            >(self.config_backend)
-        };
-        let events_backend = unsafe {
-            std::mem::transmute::<
-                krun_input::InputEventProviderBackend<'vmm>,
-                krun_input::InputEventProviderBackend<'static>,
-            >(self.events_backend)
-        };
-        let input = Input::new(config_backend, events_backend).map_err(|e| {
-            ConfigurationError::Internal(format!("cannot create the input device: {e:?}").into())
-        })?;
-        let inner = Arc::new(Mutex::new(input));
-        ctx.register(inner)
+        (self.attach)(ctx)
     }
 }
 

@@ -25,6 +25,7 @@ typedef void* KrunPayloadError;
 typedef void* KrunStartError;
 typedef void* KrunVmControlError;
 typedef void* KrunLogError;
+typedef void* KrunInputBackendError;
 typedef void* KrunMmioDeviceManager;
 typedef void* KrunPciDeviceManager;
 typedef void* KrunFsDevice;
@@ -50,13 +51,15 @@ typedef void* KrunInputDevice;
 typedef void* KrunEventRx;
 typedef void* KrunAttachDevice; /* KrunRtcDevice | KrunFsDevice | KrunConsoleDevice | KrunBlockDevice | KrunNetDevice | KrunGpuDevice | KrunInputDevice | KrunVhostUserDevice | KrunBalloonDevice | KrunRngDevice | KrunVsockDevice */
 typedef void* KrunDeviceManager; /* KrunMmioDeviceManager | KrunPciDeviceManager */
-typedef void* KrunError; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunVtableError */
+typedef void* KrunError; /* KrunInputBackendError | KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunVtableError */
+typedef void* KrunInputBackend; /* KrunVtableInputBackend */
+typedef void* KrunInputEventSource; /* KrunVtableInputEventSource */
 typedef void* KrunPushStr; /* KrunVtablePushStr */
 
 #ifndef KRUN_PRIMITIVES_DEFINED
 #define KRUN_PRIMITIVES_DEFINED
 
-typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice | KrunEventRx */
+typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunInputBackendError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice | KrunEventRx */
 
 typedef uint64_t KrunResult;
 #define KRUN_RESULT_SUCCESS 0
@@ -169,6 +172,43 @@ typedef struct {
     uint16_t cols;
     uint16_t rows;
 } KrunTermSize;
+
+#if (defined(__unix__) || defined(__APPLE__))
+typedef struct {
+    uint16_t type_;
+    uint16_t code;
+    int32_t value;
+} KrunInputEvent;
+
+typedef struct {
+    uint16_t bustype;
+    uint16_t vendor;
+    uint16_t product;
+    uint16_t version;
+} KrunInputDeviceIds;
+
+typedef struct {
+    int32_t min;
+    int32_t max;
+    int32_t fuzz;
+    int32_t flat;
+    int32_t res;
+} KrunInputAbsInfo;
+
+/* ========================================================================
+ * InputEventType
+ * ======================================================================== */
+
+#define KRUN_INPUT_EVENT_TYPE_SYN 0
+#define KRUN_INPUT_EVENT_TYPE_KEY 1
+#define KRUN_INPUT_EVENT_TYPE_REL 2
+#define KRUN_INPUT_EVENT_TYPE_ABS 3
+#define KRUN_INPUT_EVENT_TYPE_MSC 4
+#define KRUN_INPUT_EVENT_TYPE_SW 5
+#define KRUN_INPUT_EVENT_TYPE_LED 17
+#define KRUN_INPUT_EVENT_TYPE_SND 18
+#define KRUN_INPUT_EVENT_TYPE_REP 20
+#endif
 
 /* ========================================================================
  * KernelFormat
@@ -327,6 +367,14 @@ typedef struct {
 #define KRUN_ERROR_LOG_ALREADY_INITIALIZED ((uint64_t)16777252 << 32 | 1)
 #define KRUN_ERROR_LOG_TARGET ((uint64_t)16777252 << 32 | 2)
 #define KRUN_ERROR_LOG_INTERNAL ((uint64_t)16777252 << 32 | 3)
+
+/* ========================================================================
+ * InputBackendError
+ * ======================================================================== */
+
+#define KRUN_ERROR_INPUT_BACKEND_UNSPECIFIED_ERROR ((uint64_t)16777245 << 32 | 1)
+#define KRUN_ERROR_INPUT_BACKEND_METHOD_NOT_SUPPORTED ((uint64_t)16777245 << 32 | 2)
+#define KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM ((uint64_t)16777245 << 32 | 3)
 
 /* ========================================================================
  * MmioDeviceManager
@@ -1282,31 +1330,17 @@ typedef KrunResult (*krun_gpu_device_set_drm_render_node_fn)(KrunGpuDevice handl
 void krun_gpu_device_destroy(KrunGpuDevice handle);
 typedef void (*krun_gpu_device_destroy_fn)(KrunGpuDevice handle);
 
+#if (defined(__unix__) || defined(__APPLE__))
 /* ========================================================================
  * InputDevice
  * ======================================================================== */
 
-/**
- * Create from opaque config/events backend vtables.
- *
- * # Safety
- *
- * `config_backend` must point to a valid `InputConfigBackend` struct of at
- * least `config_backend_size` bytes, and `event_provider_backend` must
- * point to a valid `InputEventProviderBackend` struct of at least
- * `event_provider_backend_size` bytes. Both structs are copied — the
- * caller retains ownership of the originals.
- */
-KrunInputDevice krun_input_device_new(const void* config_backend, size_t config_backend_size, const void* event_provider_backend, size_t event_provider_backend_size, KrunError* err_out);
-typedef KrunInputDevice (*krun_input_device_new_fn)(const void* config_backend, size_t config_backend_size, const void* event_provider_backend, size_t event_provider_backend_size, KrunError* err_out);
+/** Takes ownership of the input backend. */
+KrunInputDevice krun_input_device_new(KrunInputBackend backend /* owned callback; valid until release; Send; value bounds: 'static */);
+typedef KrunInputDevice (*krun_input_device_new_fn)(KrunInputBackend backend /* owned callback; valid until release; Send; value bounds: 'static */);
 
 #if (defined(__linux__) && !defined(__ANDROID__))
-/**
- * Create a passthrough input device from an evdev fd.
- *
- * The fd must refer to a Linux `/dev/input/eventN` device and remain open
- * for the lifetime of the returned device. The caller retains ownership.
- */
+/** Duplicates a Linux evdev descriptor and sets it to nonblocking mode. */
 KrunInputDevice krun_input_device_new_from_fd(int input_fd, KrunError* err_out);
 typedef KrunInputDevice (*krun_input_device_new_from_fd_fn)(int input_fd, KrunError* err_out);
 #endif
@@ -1314,7 +1348,6 @@ typedef KrunInputDevice (*krun_input_device_new_from_fd_fn)(int input_fd, KrunEr
 void krun_input_device_destroy(KrunInputDevice handle);
 typedef void (*krun_input_device_destroy_fn)(KrunInputDevice handle);
 
-#if (defined(__unix__) || defined(__APPLE__))
 /* ========================================================================
  * EventRx
  * ======================================================================== */
@@ -1350,6 +1383,125 @@ typedef void (*krun_device_manager_add_fn)(KrunDeviceManager handle, KrunAttachD
 
 void krun_device_manager_destroy(KrunDeviceManager handle);
 typedef void (*krun_device_manager_destroy_fn)(KrunDeviceManager handle);
+
+#if (defined(__unix__) || defined(__APPLE__))
+/* ========================================================================
+ * KrunInputBackendVtable
+ * ======================================================================== */
+
+#define KRUN_INPUT_BACKEND_TYPE_TAG 16777246
+
+typedef struct {
+    uint16_t _num_slots; /* number of virtual method slots (excluding drop), including reserved gaps */
+    uint16_t _reserved1; /* must be zero */
+    uint32_t _reserved2; /* must be zero */
+    /* Releases transferred user_data exactly once; never called for borrowed parameters. */
+    void (*drop)(void* self_data);
+    /* On success, return 0, write *result, and leave *err_out NULL.
+     * On error, return one of the KrunInputBackendError result constants and either
+     * store an owned KrunInputBackendError for that result in *err_out or, for a
+     * payload-free error, leave *err_out NULL. */
+    KrunResult (*device_name)(void* self_data, KrunBytesMut name_buf, uint8_t* result, KrunError* err_out);
+    /* On success, return 0, write *result, and leave *err_out NULL.
+     * On error, return one of the KrunInputBackendError result constants and either
+     * store an owned KrunInputBackendError for that result in *err_out or, for a
+     * payload-free error, leave *err_out NULL. */
+    KrunResult (*serial_number)(void* self_data, KrunBytesMut name_buf, uint8_t* result, KrunError* err_out);
+    /* On success, return 0 and leave *err_out NULL.
+     * On error, return one of the KrunInputBackendError result constants and either
+     * store an owned KrunInputBackendError for that result in *err_out or, for a
+     * payload-free error, leave *err_out NULL. */
+    KrunResult (*device_ids)(void* self_data, KrunInputDeviceIds* ids, KrunError* err_out);
+    /* On success, return 0, write *result, and leave *err_out NULL.
+     * On error, return one of the KrunInputBackendError result constants and either
+     * store an owned KrunInputBackendError for that result in *err_out or, for a
+     * payload-free error, leave *err_out NULL. */
+    KrunResult (*event_capabilities)(void* self_data, uint8_t event_type, KrunBytesMut bitmap_buf, uint8_t* result, KrunError* err_out);
+    /* On success, return 0 and leave *err_out NULL.
+     * On error, return one of the KrunInputBackendError result constants and either
+     * store an owned KrunInputBackendError for that result in *err_out or, for a
+     * payload-free error, leave *err_out NULL. */
+    KrunResult (*abs_info)(void* self_data, uint8_t abs_axis, KrunInputAbsInfo* abs_info, KrunError* err_out);
+    /* On success, return 0, write *result, and leave *err_out NULL.
+     * On error, return one of the KrunInputBackendError result constants and either
+     * store an owned KrunInputBackendError for that result in *err_out or, for a
+     * payload-free error, leave *err_out NULL. */
+    KrunResult (*properties)(void* self_data, KrunBytesMut properties, uint8_t* result, KrunError* err_out);
+    /* Self::EventSource: the library takes ownership of the returned KrunInputEventSource.
+     * Create it with krun_vtable_handle_new(KRUN_INPUT_EVENT_SOURCE_TYPE_TAG, ...);
+     * any other handle aborts.
+     * On success, return an owned handle and leave *err_out NULL.
+     * On error, return NULL and store an owned KrunInputBackendError in *err_out. */
+    KrunInputEventSource (*create_event_source)(void* self_data, KrunError* err_out);
+} KrunInputBackendVtable;
+
+/* ========================================================================
+ * InputBackend (dispatch)
+ * ======================================================================== */
+
+KrunResult krun_input_backend_device_name(KrunInputBackend handle, KrunBytesMut name_buf, uint8_t* result, KrunError* err_out);
+typedef KrunResult (*krun_input_backend_device_name_fn)(KrunInputBackend handle, KrunBytesMut name_buf, uint8_t* result, KrunError* err_out);
+
+KrunResult krun_input_backend_serial_number(KrunInputBackend handle, KrunBytesMut name_buf, uint8_t* result, KrunError* err_out);
+typedef KrunResult (*krun_input_backend_serial_number_fn)(KrunInputBackend handle, KrunBytesMut name_buf, uint8_t* result, KrunError* err_out);
+
+KrunResult krun_input_backend_device_ids(KrunInputBackend handle, KrunInputDeviceIds* ids, KrunError* err_out);
+typedef KrunResult (*krun_input_backend_device_ids_fn)(KrunInputBackend handle, KrunInputDeviceIds* ids, KrunError* err_out);
+
+KrunResult krun_input_backend_event_capabilities(KrunInputBackend handle, uint8_t event_type, KrunBytesMut bitmap_buf, uint8_t* result, KrunError* err_out);
+typedef KrunResult (*krun_input_backend_event_capabilities_fn)(KrunInputBackend handle, uint8_t event_type, KrunBytesMut bitmap_buf, uint8_t* result, KrunError* err_out);
+
+KrunResult krun_input_backend_abs_info(KrunInputBackend handle, uint8_t abs_axis, KrunInputAbsInfo* abs_info, KrunError* err_out);
+typedef KrunResult (*krun_input_backend_abs_info_fn)(KrunInputBackend handle, uint8_t abs_axis, KrunInputAbsInfo* abs_info, KrunError* err_out);
+
+KrunResult krun_input_backend_properties(KrunInputBackend handle, KrunBytesMut properties, uint8_t* result, KrunError* err_out);
+typedef KrunResult (*krun_input_backend_properties_fn)(KrunInputBackend handle, KrunBytesMut properties, uint8_t* result, KrunError* err_out);
+
+void krun_input_backend_destroy(KrunInputBackend handle);
+typedef void (*krun_input_backend_destroy_fn)(KrunInputBackend handle);
+
+/* ========================================================================
+ * KrunInputEventSourceVtable
+ * ======================================================================== */
+
+#define KRUN_INPUT_EVENT_SOURCE_TYPE_TAG 16777247
+
+typedef struct {
+    uint16_t _num_slots; /* number of virtual method slots (excluding drop), including reserved gaps */
+    uint16_t _reserved1; /* must be zero */
+    uint32_t _reserved2; /* must be zero */
+    /* Releases transferred user_data exactly once; never called for borrowed parameters. */
+    void (*drop)(void* self_data);
+    /* On success, return an owned handle and leave *err_out NULL.
+     * On error, return NULL and store an owned KrunInputBackendError in *err_out. */
+    KrunEventRx (*notification_event)(void* self_data, KrunError* err_out);
+    /* On success, return 0, set *result_is_some, write *result when
+     * present, and leave *err_out NULL.
+     * On error, return one of the KrunInputBackendError result constants and either
+     * store an owned KrunInputBackendError for that result in *err_out or, for a
+     * payload-free error, leave *err_out NULL. */
+    KrunResult (*next_event)(void* self_data, bool* result_is_some, KrunInputEvent* result, KrunError* err_out);
+} KrunInputEventSourceVtable;
+
+/* ========================================================================
+ * InputEventSource (dispatch)
+ * ======================================================================== */
+
+/**
+ * Return a readiness-only event (read_size = 0). The descriptor must
+ * remain valid until the source is dropped. The source clears readiness
+ * as events are consumed.
+ */
+KrunEventRx krun_input_event_source_notification_event(KrunInputEventSource handle, KrunError* err_out);
+typedef KrunEventRx (*krun_input_event_source_notification_event_fn)(KrunInputEventSource handle, KrunError* err_out);
+
+/** Returns immediately, with None when no events are available. */
+KrunResult krun_input_event_source_next_event(KrunInputEventSource handle, bool* result_is_some, KrunInputEvent* result, KrunError* err_out);
+typedef KrunResult (*krun_input_event_source_next_event_fn)(KrunInputEventSource handle, bool* result_is_some, KrunInputEvent* result, KrunError* err_out);
+
+void krun_input_event_source_destroy(KrunInputEventSource handle);
+typedef void (*krun_input_event_source_destroy_fn)(KrunInputEventSource handle);
+#endif
 
 /* ========================================================================
  * AttachDevice (dispatch)
@@ -1430,6 +1582,12 @@ typedef void (*krun_mmio_device_manager_add_fn)(KrunMmioDeviceManager handle, Kr
 void krun_pci_device_manager_add(KrunPciDeviceManager handle, KrunAttachDevice device /* owned callback; valid until release; Send; trait arguments: 'vmm */);
 typedef void (*krun_pci_device_manager_add_fn)(KrunPciDeviceManager handle, KrunAttachDevice device /* owned callback; valid until release; Send; trait arguments: 'vmm */);
 #endif
+
+uint32_t krun_input_backend_error_code(KrunInputBackendError handle);
+typedef uint32_t (*krun_input_backend_error_code_fn)(KrunInputBackendError handle);
+
+void krun_input_backend_error_message(KrunInputBackendError handle, KrunPushStr writer /* mutable borrowed callback; call-scoped */);
+typedef void (*krun_input_backend_error_message_fn)(KrunInputBackendError handle, KrunPushStr writer /* mutable borrowed callback; call-scoped */);
 
 uint32_t krun_configuration_error_code(KrunConfigurationError handle);
 typedef uint32_t (*krun_configuration_error_code_fn)(KrunConfigurationError handle);
