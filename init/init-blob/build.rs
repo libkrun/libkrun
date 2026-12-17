@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn musl_target_for_host() -> &'static str {
@@ -63,9 +63,8 @@ fn find_musl_rustc(default_rustc: &str) -> Option<PathBuf> {
 }
 
 fn build_rust_init() -> PathBuf {
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let workspace_root = manifest_dir.join("../..");
-    let init_manifest = workspace_root.join("init/init-binary/Cargo.toml");
+    let init_dir = Path::new(krun_init_src::MANIFEST_DIR);
+    let init_manifest = init_dir.join("Cargo.toml");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // Separate target dir avoids conflicting with the parent workspace cargo lock.
@@ -77,19 +76,11 @@ fn build_rust_init() -> PathBuf {
     let default_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let default_rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
 
-    println!(
-        "cargo:rerun-if-changed={}",
-        workspace_root.join("init/init-binary/src").display()
-    );
+    println!("cargo:rerun-if-changed={}", init_dir.join("src").display());
     println!("cargo:rerun-if-changed={}", init_manifest.display());
-    // The guest shares the config schema with this crate.
     println!(
         "cargo:rerun-if-changed={}",
-        workspace_root.join("init/common/src").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        workspace_root.join("init/common/Cargo.toml").display()
+        init_dir.join("Cargo.lock").display()
     );
     // Resolve which rustc (and paired cargo) to use for the init binary.
     let (rustc, cargo, use_musl) = match find_musl_rustc(&default_rustc) {
@@ -113,6 +104,7 @@ fn build_rust_init() -> PathBuf {
 
     let mut cmd = Command::new(&cargo);
     cmd.arg("build")
+        .args(["--bin", "krun-init"])
         .arg("--manifest-path")
         .arg(&init_manifest)
         .arg("--target-dir")

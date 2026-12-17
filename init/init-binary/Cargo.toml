@@ -6,21 +6,27 @@ description = "PID-1 init binary for libkrun guest VMs"
 license = "Apache-2.0"
 repository = "https://github.com/libkrun/libkrun"
 
+[lib]
+name = "krun_init_src"
+
 [[bin]]
 name = "krun-init"
 path = "src/main.rs"
+required-features = ["binary"]
 
 [features]
+default = ["binary"]
+binary = ["dep:anyhow", "dep:libc", "dep:nix", "dep:serde_json"]
 amd-sev = []
 tdx = []
 timesync = []
 
 [dependencies]
-anyhow = "1"
+anyhow = { version = "1", optional = true }
 krun-init-common = { version = "=0.1.0-2.0.0", path = "../common", default-features = false }
-libc = "0.2"
-nix = { version = "0.30", features = ["fs", "hostname", "ioctl", "mount", "net", "process", "reboot", "resource", "signal", "socket", "term", "time", "uio"] }
-serde_json = "1"
+libc = { version = "0.2", optional = true }
+nix = { version = "0.30", optional = true, features = ["fs", "hostname", "ioctl", "mount", "net", "process", "reboot", "resource", "signal", "socket", "term", "time", "uio"] }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 krun-init-common = { version = "=0.1.0-2.0.0", path = "../common", features = ["client"] }

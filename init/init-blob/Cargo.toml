@@ -20,6 +20,9 @@ default = ["krun"]
 # that client is the final binary's choice, so nothing is selected here.
 ffi = ["dep:libkrun-via-cdylib", "krun-init-common/ffi"]
 
+[build-dependencies]
+krun-init = { version = "=0.1.0-2.0.0", path = "../init-binary", default-features = false }
+
 [dependencies]
 ffier = { workspace = true }
 krun-init-common = { version = "=0.1.0-2.0.0", path = "../common" }
