@@ -1,10 +1,9 @@
 use super::scanout_paintable::ScanoutPaintable;
 use crate::{Axis, DisplayEvent, DisplayInputOptions, TouchArea, TouchScreenOptions};
-use krun::{InputEvent, InputEventType};
-use krun_display::DisplayBackendError;
+use krun::Rect;
 #[cfg(target_os = "linux")]
-use krun_display::DmabufExport;
-use krun_display::Rect;
+use krun::{DisplayBackendError, DmabufInfo};
+use krun::{InputEvent, InputEventType};
 use log::{debug, trace, warn};
 use std::cell::RefCell;
 #[cfg(target_os = "linux")]
@@ -14,6 +13,8 @@ use std::iter;
 #[cfg(target_os = "linux")]
 use std::ops::Deref;
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
+use std::os::fd::{OwnedFd, RawFd};
 use std::rc::Rc;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
@@ -40,9 +41,11 @@ use gtk::{
     graphene::Point,
     prelude::*,
 };
-use krun_display::MAX_DISPLAYS;
 
 type EventSender = PollableChannelSender<InputEvent>;
+
+/// Matches `VIRTIO_GPU_MAX_SCANOUTS`, the most scanouts a guest can ask for.
+const MAX_DISPLAYS: usize = 16;
 
 #[derive(Debug)]
 struct FingerState {
@@ -694,42 +697,38 @@ fn build_overlay(window: &Window) -> Overlay {
 }
 
 #[cfg(target_os = "linux")]
-struct DmabufInner(DmabufExport);
-
-#[cfg(target_os = "linux")]
-impl Drop for DmabufInner {
-    fn drop(&mut self) {
-        for &fd in self.0.dmabuf_fds.iter().take(self.0.n_planes as usize) {
-            unsafe { libc::close(fd) };
-        }
-    }
+#[derive(Debug)]
+struct DmabufInner {
+    fd: OwnedFd,
+    info: DmabufInfo,
 }
 
 #[cfg(target_os = "linux")]
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct SharedDmabuf(Arc<DmabufInner>);
 
 #[cfg(target_os = "linux")]
 impl SharedDmabuf {
-    fn new(dmabuf_export: DmabufExport) -> Result<Self, DisplayBackendError> {
-        for &fd in dmabuf_export
-            .dmabuf_fds
-            .iter()
-            .take(dmabuf_export.n_planes as usize)
-        {
-            if fd < 0 {
-                return Err(DisplayBackendError::InvalidParam);
-            }
-        }
-        Ok(Self(Arc::new(DmabufInner(dmabuf_export))))
+    pub fn new(fds: [Option<OwnedFd>; 4], info: DmabufInfo) -> Result<Self, DisplayBackendError> {
+        let [Some(fd), None, None, None] = fds else {
+            return Err(DisplayBackendError::InvalidParam);
+        };
+        Ok(Self(Arc::new(DmabufInner { fd, info })))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl AsRawFd for SharedDmabuf {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.fd.as_raw_fd()
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Deref for SharedDmabuf {
-    type Target = DmabufExport;
+    type Target = DmabufInfo;
     fn deref(&self) -> &Self::Target {
-        &self.0.0
+        &self.0.info
     }
 }
 
@@ -821,17 +820,11 @@ impl DisplayWorker {
                     }
                 }
                 #[cfg(target_os = "linux")]
-                DisplayEvent::ImportDmabuf {
-                    dmabuf_id,
-                    dmabuf_export,
-                } => {
-                    self.imported_dmabufs.borrow_mut().insert(
-                        dmabuf_id,
-                        SharedDmabuf::new(dmabuf_export).expect("invalid DMABUF FD"),
-                    );
+                DisplayEvent::ImportDmabuf { dmabuf_id, dmabuf } => {
+                    self.imported_dmabufs.borrow_mut().insert(dmabuf_id, dmabuf);
                 }
                 #[cfg(target_os = "linux")]
-                DisplayEvent::UnrefDmabuf { dmabuf_id } => {
+                DisplayEvent::ReleaseDmabuf { dmabuf_id } => {
                     self.imported_dmabufs.borrow_mut().remove(&dmabuf_id);
                 }
                 #[cfg(target_os = "linux")]
@@ -937,7 +930,7 @@ impl DisplayWorker {
     }
 
     /// Run a GTK application in the current thread handling the krun_gtk_display events send over the channel.
-    /// The events are produces by the `DisplayBackend` which is hooked up into libkrun.
+    /// The display context sends these events from the GPU thread.
     pub fn run(
         app_name: String,
         rx: PollableChannelReciever<DisplayEvent>,

@@ -733,8 +733,8 @@ impl From<RutabagaError> for GpuResponse {
 impl From<DisplayBackendError> for GpuResponse {
     fn from(err: DisplayBackendError) -> GpuResponse {
         match err {
-            DisplayBackendError::InternalError => {
-                error!("Unknown internal error occurred in display implementation");
+            DisplayBackendError::UnspecifiedError => {
+                error!("Unspecified error occurred in display implementation");
                 GpuResponse::ErrUnspec
             }
             DisplayBackendError::MethodNotSupported => {
@@ -751,6 +751,10 @@ impl From<DisplayBackendError> for GpuResponse {
             }
             DisplayBackendError::InvalidScanoutId => GpuResponse::ErrInvalidScanoutId,
             DisplayBackendError::InvalidParam => GpuResponse::ErrInvalidParameter,
+            _ => {
+                error!("Unhandled display backend error: {err}");
+                GpuResponse::ErrUnspec
+            }
         }
     }
 }

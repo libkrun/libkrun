@@ -50,8 +50,6 @@ pub use device_builders::RtcDevice;
 pub use device_builders::VhostUserDevice;
 pub use device_builders::{AttachDevice, DeviceManager, MmioDeviceManager, TsiFlags, VsockDevice};
 pub use device_builders::{ConsoleBuilder, ConsoleDevice, TermSize};
-#[cfg(any(feature = "gpu", feature = "vhost-user"))]
-pub use device_builders::{DisplayBackend, DisplayInfoBuilder};
 #[cfg(feature = "gpu")]
 pub use device_builders::{GpuCapset, GpuDevice};
 #[cfg(all(feature = "gpu", target_os = "linux"))]
@@ -69,6 +67,15 @@ pub use error::{
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
 pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
+
+#[cfg(any(feature = "gpu", feature = "vhost-user", feature = "ffi"))]
+#[cfg_attr(feature = "ffi", ffier::reexport)]
+pub use krun_display::DisplayContext;
+#[cfg(any(feature = "gpu", feature = "vhost-user", feature = "ffi"))]
+pub use krun_display::{
+    DisplayBackend, DisplayBackendError, DisplayFeatures, DisplayInfoWriter, DmabufInfo,
+    DmabufPlane, Rect, ResourceFormat,
+};
 
 #[cfg(any(feature = "input", feature = "ffi"))]
 pub use krun_input::InputBackendError;
@@ -131,12 +138,8 @@ ffier::library_definition!("krun", library_tag = 1,
     crate::api::device_builders::NetDevice = 18,
     #[cfg(feature = "net")]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::NetDevice,
-    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-    crate::api::device_builders::DisplayInfoBuilder = 19,
     #[cfg(all(feature = "vhost-user", target_os = "linux"))]
     crate::api::device_builders::VhostUserDevice = 20,
-    #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-    crate::api::device_builders::DisplayBackend = 22,
     #[cfg(feature = "gpu")]
     crate::api::device_builders::GpuDevice = 23,
     #[cfg(feature = "gpu")]
@@ -153,6 +156,16 @@ ffier::library_definition!("krun", library_tag = 1,
     #[cfg(not(feature = "tee"))]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::RngDevice,
     crate::api::device_builders::AttachDevice for crate::api::device_builders::VsockDevice,
+    krun_display::DisplayBackendError = 37,
+    Error for krun_display::DisplayBackendError,
+    trait krun_display::DisplayBackend = 38,
+    trait krun_display::DisplayContext = 39,
+    value krun_display::Rect,
+    value krun_display::DmabufPlane,
+    value krun_display::DmabufInfo,
+    enum krun_display::ResourceFormat,
+    bitflags krun_display::DisplayFeatures,
+    krun_display::DisplayInfoWriter<'_> = 40,
     #[cfg(unix)]
     utils::event::EventRx<'_> = 42,
     // On Unix, the ABI includes the input callbacks even without the device.

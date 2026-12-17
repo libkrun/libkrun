@@ -871,12 +871,11 @@ mod tests {
     fn duplicate_gpu_shm_is_rejected() {
         use std::path::Path;
 
-        use crate::api::{DisplayBackend, GpuCapset, GpuDevice, MmioDeviceManager};
+        use crate::api::{GpuCapset, GpuDevice, MmioDeviceManager};
 
         let mut devices = MmioDeviceManager::new();
         for _ in 0..2 {
-            let mut gpu = GpuDevice::new(GpuCapset::empty()).unwrap();
-            gpu.set_display_backend(DisplayBackend::new_noop());
+            let gpu = GpuDevice::new(GpuCapset::empty()).unwrap();
             devices.add(gpu);
         }
 

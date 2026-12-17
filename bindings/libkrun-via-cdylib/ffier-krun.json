@@ -5,13 +5,6 @@
   "prefix": "krun",
   "primitives_prefix": "krun",
   "type_registry": {
-    "*const core::ffi::c_void": {
-      "kind": {
-        "primitive": {
-          "c_type": "const void*"
-        }
-      }
-    },
     "AttachDevice": {
       "kind": {
         "trait": {
@@ -143,19 +136,62 @@
     },
     "DisplayBackend": {
       "kind": {
-        "handle": {
+        "trait": {
           "c_name": "KrunDisplayBackend"
         }
       },
-      "type_tag": 16777238
+      "type_tag": 16777254
     },
-    "DisplayInfoBuilder": {
+    "DisplayBackendError": {
       "kind": {
-        "handle": {
-          "c_name": "KrunDisplayInfoBuilder"
+        "error": {
+          "c_name": "KrunDisplayBackendError"
         }
       },
-      "type_tag": 16777235
+      "type_tag": 16777253
+    },
+    "DisplayContext": {
+      "kind": {
+        "trait": {
+          "c_name": "KrunDisplayContext"
+        }
+      },
+      "type_tag": 16777255
+    },
+    "DisplayFeatures": {
+      "kind": {
+        "bitflags": {
+          "alias_of": "u64"
+        }
+      }
+    },
+    "DisplayInfoWriter": {
+      "kind": {
+        "handle": {
+          "c_name": "KrunDisplayInfoWriter"
+        }
+      },
+      "type_tag": 16777256,
+      "lifetime_params": [
+        {
+          "name": "a",
+          "variance": "invariant"
+        }
+      ]
+    },
+    "DmabufInfo": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunDmabufInfo"
+        }
+      }
+    },
+    "DmabufPlane": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunDmabufPlane"
+        }
+      }
     },
     "Error": {
       "kind": {
@@ -472,6 +508,20 @@
         }
       },
       "bless": "raw_handle"
+    },
+    "Rect": {
+      "kind": {
+        "value_struct": {
+          "c_name": "KrunRect"
+        }
+      }
+    },
+    "ResourceFormat": {
+      "kind": {
+        "enum": {
+          "alias_of": "u32"
+        }
+      }
     },
     "RngDevice": {
       "kind": {
@@ -3147,149 +3197,6 @@
       }
     },
     {
-      "name": "DisplayInfoBuilder",
-      "destroy_ffi_name": "krun_display_info_builder_destroy",
-      "methods": [
-        {
-          "name": "new",
-          "receiver": "none",
-          "params": [
-            {
-              "name": "width",
-              "param_kind": "regular",
-              "type": "u32"
-            },
-            {
-              "name": "height",
-              "param_kind": "regular",
-              "type": "u32"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "DisplayInfoBuilder"
-          },
-          "ffi_name": "krun_display_info_builder_new"
-        },
-        {
-          "name": "edid",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "edid",
-              "param_kind": "regular",
-              "type": "[u8]",
-              "ref_kind": "shared"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_edid"
-        },
-        {
-          "name": "dpi",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "dpi",
-              "param_kind": "regular",
-              "type": "u32"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_dpi"
-        },
-        {
-          "name": "physical_size",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "width_mm",
-              "param_kind": "regular",
-              "type": "u16"
-            },
-            {
-              "name": "height_mm",
-              "param_kind": "regular",
-              "type": "u16"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_physical_size"
-        },
-        {
-          "name": "refresh_rate",
-          "receiver": "value",
-          "params": [
-            {
-              "name": "rate",
-              "param_kind": "regular",
-              "type": "u32"
-            }
-          ],
-          "ret": {
-            "return_kind": "value",
-            "type": "Self"
-          },
-          "ffi_name": "krun_display_info_builder_refresh_rate"
-        },
-        {
-          "name": "edid_name",
-          "doc": [
-            " Set the PNP manufacturer ID and product name of the generated EDID.",
-            "",
-            " `manufacturer` must be exactly 3 ASCII uppercase letters and",
-            " `display_name` at most 13 bytes, matching the EDID descriptor limits."
-          ],
-          "receiver": "value",
-          "params": [
-            {
-              "name": "manufacturer",
-              "param_kind": "regular",
-              "type": "str",
-              "ref_kind": "shared"
-            },
-            {
-              "name": "display_name",
-              "param_kind": "regular",
-              "type": "str",
-              "ref_kind": "shared"
-            }
-          ],
-          "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "Self"
-            },
-            "err_type": "ConfigurationError",
-            "c_convention": "out_param"
-          },
-          "ffi_name": "krun_display_info_builder_edid_name"
-        }
-      ],
-      "cfg": {
-        "kind": "any",
-        "value": [
-          {
-            "kind": "feature",
-            "value": "gpu"
-          },
-          {
-            "kind": "feature",
-            "value": "vhost-user"
-          }
-        ]
-      }
-    },
-    {
       "name": "VhostUserDevice",
       "destroy_ffi_name": "krun_vhost_user_device_destroy",
       "thread_safety": {
@@ -3365,14 +3272,19 @@
         {
           "name": "set_display_backend",
           "doc": [
-            " Set the display backend for this device (for vhost-user GPU devices)."
+            " The vhost-user GPU takes ownership of the display backend and drops",
+            " any previous backend. It creates the context on the thread that will",
+            " drive it."
           ],
           "receiver": "mut",
           "params": [
             {
               "name": "backend",
-              "param_kind": "regular",
-              "type": "DisplayBackend"
+              "param_kind": "impl_trait",
+              "trait_name": "DisplayBackend",
+              "lifetime_bounds": [
+                "static"
+              ]
             }
           ],
           "ret": {
@@ -3416,91 +3328,6 @@
       }
     },
     {
-      "name": "DisplayBackend",
-      "destroy_ffi_name": "krun_display_backend_destroy",
-      "methods": [
-        {
-          "name": "new",
-          "doc": [
-            " Create from the opaque pre-ffier `krun_display_backend` vtable pointer.",
-            "",
-            " # Safety",
-            "",
-            " `vtable` must point to a valid `krun_display_backend` struct of at least",
-            " `vtable_size` bytes. The struct is copied — the caller retains ownership",
-            " of the original."
-          ],
-          "receiver": "none",
-          "params": [
-            {
-              "name": "vtable",
-              "param_kind": "regular",
-              "type": "*const core::ffi::c_void"
-            },
-            {
-              "name": "vtable_size",
-              "param_kind": "regular",
-              "type": "usize"
-            }
-          ],
-          "ret": {
-            "return_kind": "result",
-            "ok": {
-              "type": "DisplayBackend"
-            },
-            "err_type": "ConfigurationError",
-            "c_convention": "handle_or_null"
-          },
-          "ffi_name": "krun_display_backend_new"
-        },
-        {
-          "name": "new_noop",
-          "doc": [
-            " Create a display backend without a display, for headless GPU",
-            " acceleration.",
-            "",
-            " No scanouts can be configured: every scanout operation is rejected, so",
-            " the GPU is only usable for off-screen rendering."
-          ],
-          "receiver": "none",
-          "params": [],
-          "ret": {
-            "return_kind": "value",
-            "type": "DisplayBackend"
-          },
-          "ffi_name": "krun_display_backend_new_noop"
-        },
-        {
-          "name": "add_display",
-          "receiver": "mut",
-          "params": [
-            {
-              "name": "display",
-              "param_kind": "regular",
-              "type": "DisplayInfoBuilder"
-            }
-          ],
-          "ret": {
-            "return_kind": "void"
-          },
-          "ffi_name": "krun_display_backend_add_display"
-        }
-      ],
-      "cfg": {
-        "kind": "any",
-        "value": [
-          {
-            "kind": "feature",
-            "value": "gpu"
-          },
-          {
-            "kind": "feature",
-            "value": "vhost-user"
-          }
-        ]
-      }
-    },
-    {
       "name": "GpuDevice",
       "destroy_ffi_name": "krun_gpu_device_destroy",
       "thread_safety": {
@@ -3539,14 +3366,19 @@
         {
           "name": "set_display_backend",
           "doc": [
-            " Replace the display backend and its scanouts."
+            " Display output requires `DisplayFeatures::BASIC_FRAMEBUFFER`.",
+            " The GPU takes ownership of the display backend and drops any previous",
+            " backend. It creates the context on the thread that will drive it."
           ],
           "receiver": "mut",
           "params": [
             {
               "name": "backend",
-              "param_kind": "regular",
-              "type": "DisplayBackend"
+              "param_kind": "impl_trait",
+              "trait_name": "DisplayBackend",
+              "lifetime_bounds": [
+                "static"
+              ]
             }
           ],
           "ret": {
@@ -3893,6 +3725,177 @@
       }
     },
     {
+      "name": "DisplayInfoWriter",
+      "destroy_ffi_name": "krun_display_info_writer_destroy",
+      "methods": [
+        {
+          "name": "enabled",
+          "doc": [
+            " Sets whether the guest sees the display as connected. Defaults to true.",
+            " Disabling the display preserves its preferred size and EDID."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "enabled",
+              "param_kind": "regular",
+              "type": "bool"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_enabled"
+        },
+        {
+          "name": "size",
+          "doc": [
+            " Sets the preferred width and height in pixels without changing whether",
+            " the display is enabled."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "width",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "height",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_size"
+        },
+        {
+          "name": "edid",
+          "doc": [
+            " Copies the supplied EDID bytes to replace the generated EDID.",
+            " Supply one to eight complete 128-byte blocks (1024 bytes maximum).",
+            " Any other length returns InvalidParam and leaves the EDID unchanged.",
+            " The caller is responsible for the contents, including extension counts",
+            " and checksums.",
+            "",
+            " Set the preferred size separately. Once a raw EDID is supplied,",
+            " changes to the generated EDID parameters have no effect."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "edid",
+              "param_kind": "regular",
+              "type": "[u8]",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_info_writer_edid"
+        },
+        {
+          "name": "dpi",
+          "doc": [
+            " Sets the pixel density in dots per inch for the generated EDID.",
+            " This replaces any physical dimensions set in millimeters."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "dpi",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_dpi"
+        },
+        {
+          "name": "physical_size",
+          "doc": [
+            " Sets physical dimensions in millimeters for the generated EDID.",
+            " This replaces any previously supplied pixel density."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "width_mm",
+              "param_kind": "regular",
+              "type": "u16"
+            },
+            {
+              "name": "height_mm",
+              "param_kind": "regular",
+              "type": "u16"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_physical_size"
+        },
+        {
+          "name": "refresh_rate",
+          "doc": [
+            " Sets the refresh rate in hertz for the generated EDID. Defaults to 60."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "rate",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_info_writer_refresh_rate"
+        },
+        {
+          "name": "edid_name",
+          "doc": [
+            " Sets the PNP manufacturer ID and product name of the generated EDID.",
+            "",
+            " `manufacturer` must be exactly 3 ASCII uppercase letters and",
+            " `display_name` must be 1 to 13 bytes. The writer validates both",
+            " arguments even when a raw EDID overrides these settings."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "manufacturer",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            },
+            {
+              "name": "display_name",
+              "param_kind": "regular",
+              "type": "str",
+              "ref_kind": "shared"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_info_writer_edid_name"
+        }
+      ]
+    },
+    {
       "name": "EventRx",
       "destroy_ffi_name": "krun_event_rx_destroy",
       "methods": [
@@ -3960,6 +3963,69 @@
         {
           "name": "rows",
           "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "Rect",
+      "c_name": "KrunRect",
+      "fields": [
+        {
+          "name": "x",
+          "type": "u32"
+        },
+        {
+          "name": "y",
+          "type": "u32"
+        },
+        {
+          "name": "width",
+          "type": "u32"
+        },
+        {
+          "name": "height",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DmabufPlane",
+      "c_name": "KrunDmabufPlane",
+      "fields": [
+        {
+          "name": "stride",
+          "type": "u32"
+        },
+        {
+          "name": "offset",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "DmabufInfo",
+      "c_name": "KrunDmabufInfo",
+      "fields": [
+        {
+          "name": "planes",
+          "type": "DmabufPlane",
+          "array_len": 4
+        },
+        {
+          "name": "width",
+          "type": "u32"
+        },
+        {
+          "name": "height",
+          "type": "u32"
+        },
+        {
+          "name": "fourcc",
+          "type": "u32"
+        },
+        {
+          "name": "modifier",
+          "type": "u64"
         }
       ]
     },
@@ -4276,6 +4342,56 @@
       ]
     },
     {
+      "name": "DisplayBackendError",
+      "variants": [
+        {
+          "name": "UnspecifiedError",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_UNSPECIFIED_ERROR",
+          "code": 1,
+          "message": "UnspecifiedError",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "MethodNotSupported",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_METHOD_NOT_SUPPORTED",
+          "code": 2,
+          "message": "MethodNotSupported",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "InvalidScanoutId",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_INVALID_SCANOUT_ID",
+          "code": 3,
+          "message": "InvalidScanoutId",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "InvalidParam",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_INVALID_PARAM",
+          "code": 4,
+          "message": "InvalidParam",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "OutOfBuffers",
+          "c_name": "KRUN_ERROR_DISPLAY_BACKEND_OUT_OF_BUFFERS",
+          "code": 5,
+          "message": "OutOfBuffers",
+          "data": {
+            "kind": "fieldless"
+          }
+        }
+      ]
+    },
+    {
       "name": "InputBackendError",
       "variants": [
         {
@@ -4309,6 +4425,51 @@
     }
   ],
   "enum_constants": [
+    {
+      "name": "ResourceFormat",
+      "variants": [
+        {
+          "name": "BGRA",
+          "c_name": "KRUN_RESOURCE_FORMAT_B_G_R_A",
+          "value": 1
+        },
+        {
+          "name": "BGRX",
+          "c_name": "KRUN_RESOURCE_FORMAT_B_G_R_X",
+          "value": 2
+        },
+        {
+          "name": "ARGB",
+          "c_name": "KRUN_RESOURCE_FORMAT_A_R_G_B",
+          "value": 3
+        },
+        {
+          "name": "XRGB",
+          "c_name": "KRUN_RESOURCE_FORMAT_X_R_G_B",
+          "value": 4
+        },
+        {
+          "name": "RGBA",
+          "c_name": "KRUN_RESOURCE_FORMAT_R_G_B_A",
+          "value": 67
+        },
+        {
+          "name": "XBGR",
+          "c_name": "KRUN_RESOURCE_FORMAT_X_B_G_R",
+          "value": 68
+        },
+        {
+          "name": "ABGR",
+          "c_name": "KRUN_RESOURCE_FORMAT_A_B_G_R",
+          "value": 121
+        },
+        {
+          "name": "RGBX",
+          "c_name": "KRUN_RESOURCE_FORMAT_R_G_B_X",
+          "value": 134
+        }
+      ]
+    },
     {
       "name": "InputEventType",
       "variants": [
@@ -4630,6 +4791,21 @@
   ],
   "bitflags_constants": [
     {
+      "name": "DisplayFeatures",
+      "variants": [
+        {
+          "name": "BASIC_FRAMEBUFFER",
+          "c_name": "KRUN_DISPLAY_FEATURES_BASIC_FRAMEBUFFER",
+          "value": 1
+        },
+        {
+          "name": "DMABUF_FRAMEBUFFER",
+          "c_name": "KRUN_DISPLAY_FEATURES_DMABUF_FRAMEBUFFER",
+          "value": 2
+        }
+      ]
+    },
+    {
       "name": "LogOptions",
       "variants": [
         {
@@ -4899,6 +5075,494 @@
       "own_method_count": 1,
       "num_slots": 1,
       "no_vtable": true
+    },
+    {
+      "name": "DisplayBackend",
+      "destroy_ffi_name": "krun_display_backend_destroy",
+      "type_tag_constant": "KRUN_DISPLAY_BACKEND_TYPE_TAG",
+      "vtable_struct_c_name": "KrunDisplayBackendVtable",
+      "wrapper_c_name": "KrunVtableDisplayBackend",
+      "vtable_struct_name": "DisplayBackendVtable",
+      "wrapper_name": "VtableDisplayBackend",
+      "thread_safety": {
+        "send": true
+      },
+      "associated_types": [
+        {
+          "name": "Context",
+          "bound": "DisplayContext"
+        }
+      ],
+      "methods": [
+        {
+          "name": "max_displays",
+          "doc": [
+            " Returns the fixed number of display slots, from 0 to 16. Zero means",
+            " headless. Individual slots may be disconnected."
+          ],
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_display_backend_max_displays",
+          "trait_definition": {
+            "index": 0,
+            "has_default": false
+          }
+        },
+        {
+          "name": "features",
+          "doc": [
+            " Returns the supported scanout paths. The built-in GPU requires",
+            " `BASIC_FRAMEBUFFER` for non-headless displays. A vhost-user GPU can",
+            " use either path. Headless backends may return an empty set."
+          ],
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "DisplayFeatures"
+          },
+          "ffi_name": "krun_display_backend_features",
+          "trait_definition": {
+            "index": 1,
+            "has_default": false
+          }
+        },
+        {
+          "name": "create_context",
+          "doc": [
+            " Creates a context on the thread that will use and drop it."
+          ],
+          "receiver": "mut",
+          "params": [],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "DisplayContext",
+              "associated_type": "Context"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "handle_or_null"
+          },
+          "trait_definition": {
+            "index": 2,
+            "has_default": false
+          }
+        }
+      ],
+      "own_method_count": 3,
+      "num_slots": 3
+    },
+    {
+      "name": "DisplayContext",
+      "destroy_ffi_name": "krun_display_context_destroy",
+      "type_tag_constant": "KRUN_DISPLAY_CONTEXT_TYPE_TAG",
+      "vtable_struct_c_name": "KrunDisplayContextVtable",
+      "wrapper_c_name": "KrunVtableDisplayContext",
+      "vtable_struct_name": "DisplayContextVtable",
+      "wrapper_name": "VtableDisplayContext",
+      "methods": [
+        {
+          "name": "display_info",
+          "doc": [
+            " Describes the display at zero-based `index` through `info`.",
+            " Displays default to enabled. Use the writer's `enabled` setter to",
+            " report a disconnected display. If this call fails, the device discards",
+            " the supplied properties and reports the display as disconnected.",
+            "",
+            " The backend may use the writer only during this call. A C backend",
+            " must call `krun_display_info_writer_destroy(info)` exactly once before",
+            " returning, including on error. Rust drops the writer automatically."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "index",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "info",
+              "param_kind": "regular",
+              "type": "DisplayInfoWriter",
+              "type_args": [
+                "_"
+              ]
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_display_info",
+          "trait_definition": {
+            "index": 0,
+            "has_default": false
+          }
+        },
+        {
+          "name": "configure_scanout_frame",
+          "doc": [
+            " Configures a writable framebuffer for `scanout_id`.",
+            "",
+            " Use `width` and `height` in pixels for the frame layout. The preferred",
+            " display size reported by `display_info` may differ.",
+            " `format` specifies the order of the four bytes in each pixel."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "width",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "height",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "format",
+              "param_kind": "regular",
+              "type": "ResourceFormat"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_configure_scanout_frame",
+          "trait_definition": {
+            "index": 1,
+            "has_default": true
+          }
+        },
+        {
+          "name": "disable_scanout",
+          "doc": [
+            " Stops displaying `scanout_id` and releases its scanout state.",
+            " Imported DMA-BUF IDs have a separate lifetime managed by `release_dmabuf`."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_disable_scanout",
+          "trait_definition": {
+            "index": 2,
+            "has_default": false
+          }
+        },
+        {
+          "name": "alloc_frame",
+          "doc": [
+            " Allocates a writable frame for `scanout_id`. Return an ID distinct",
+            " from all other live frame IDs. The device uses this ID to access",
+            " the buffer and to present or release the frame.",
+            "",
+            " A backend with no free frames can return `OutOfBuffers`."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u32"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_alloc_frame",
+          "trait_definition": {
+            "index": 3,
+            "has_default": true
+          }
+        },
+        {
+          "name": "frame_buffer",
+          "doc": [
+            " Lends the device exclusive write access to the pixels of `frame_id`.",
+            " The backend owns the storage. The device must finish using the buffer",
+            " before calling the backend again. C callers must never free it.",
+            "",
+            " Provide at least `width * height * 4` bytes in the configured format,",
+            " with tightly packed rows of `width * 4` bytes. A partial update writes",
+            " only the affected pixels. For partial updates, the backend must",
+            " preserve the previous image outside the updated region."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "frame_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "[u8]",
+              "ref_kind": "mut"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_frame_buffer",
+          "trait_definition": {
+            "index": 4,
+            "has_default": true
+          }
+        },
+        {
+          "name": "present_frame",
+          "doc": [
+            " Presents `frame_id` on the scanout for which it was allocated.",
+            " The call consumes the frame ID even if presentation fails. The backend",
+            " can recycle the storage once it finishes reading the frame.",
+            "",
+            " `damage_area` is an optional hint in pixels. Without a hint, refresh",
+            " the whole frame. Copy the rectangle if needed after the call."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "frame_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "damage_area",
+              "param_kind": "regular",
+              "type": "Rect",
+              "ref_kind": "shared",
+              "optional": true
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_present_frame",
+          "trait_definition": {
+            "index": 5,
+            "has_default": true
+          }
+        },
+        {
+          "name": "release_frame",
+          "doc": [
+            " Releases a frame ID without presenting its pixels.",
+            "",
+            " Implement this callback if an abandoned frame would keep a buffer",
+            " or an allocation slot in use. The default does nothing."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "_frame_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_context_release_frame",
+          "trait_definition": {
+            "index": 6,
+            "has_default": true
+          }
+        },
+        {
+          "name": "import_dmabuf",
+          "doc": [
+            " Imports a DMA-BUF. Return an ID distinct from all other live imports.",
+            " The device can present the same import repeatedly until `release_dmabuf`.",
+            "",
+            " The backend takes ownership of all supplied descriptors and must close",
+            " them when no longer needed, including on import failure.",
+            "",
+            " Supply one to four independently owned descriptors in plane order,",
+            " starting at index zero with no gaps. Fill remaining slots with `None`",
+            " (-1 in C). All four slots may be occupied.",
+            "",
+            " A C backend can iterate the active planes with",
+            " `for (int i = 0; i < 4 && fds[i] != -1; ++i)`."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "fds",
+              "param_kind": "fixed_array",
+              "element": {
+                "type": "OwnedFd",
+                "optional": true,
+                "array_len": 4
+              }
+            },
+            {
+              "name": "dmabuf_info",
+              "param_kind": "regular",
+              "type": "DmabufInfo"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": {
+              "type": "u32"
+            },
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_import_dmabuf",
+          "trait_definition": {
+            "index": 7,
+            "has_default": true
+          },
+          "cfg": {
+            "kind": "unix"
+          }
+        },
+        {
+          "name": "release_dmabuf",
+          "doc": [
+            " Releases the device's reference to `dmabuf_id`. The backend must",
+            " keep any resources needed by pending presentations alive until those",
+            " presentations finish."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "dmabuf_id",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_release_dmabuf",
+          "trait_definition": {
+            "index": 8,
+            "has_default": true
+          }
+        },
+        {
+          "name": "configure_scanout_dmabuf",
+          "doc": [
+            " Attaches an existing import to `scanout_id`. `src_rect` selects a",
+            " region of the imported image in pixels. If omitted, use the whole image.",
+            "",
+            " Copy the rectangle if needed after the call. Attaching an import",
+            " does not consume its ID."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "dmabuf_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "src_rect",
+              "param_kind": "regular",
+              "type": "Rect",
+              "ref_kind": "shared",
+              "optional": true
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_configure_scanout_dmabuf",
+          "trait_definition": {
+            "index": 9,
+            "has_default": true
+          }
+        },
+        {
+          "name": "present_dmabuf",
+          "doc": [
+            " Presents the DMA-BUF attached to `scanout_id` without releasing it.",
+            " `damage_area` is an optional hint in pixels. Without a hint, refresh",
+            " the whole image. Copy the rectangle if needed after the call."
+          ],
+          "receiver": "mut",
+          "params": [
+            {
+              "name": "scanout_id",
+              "param_kind": "regular",
+              "type": "u32"
+            },
+            {
+              "name": "damage_area",
+              "param_kind": "regular",
+              "type": "Rect",
+              "ref_kind": "shared",
+              "optional": true
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "DisplayBackendError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_display_context_present_dmabuf",
+          "trait_definition": {
+            "index": 10,
+            "has_default": true
+          }
+        }
+      ],
+      "own_method_count": 11,
+      "num_slots": 11
     },
     {
       "name": "InputBackend",
@@ -5573,6 +6237,38 @@
         "vmm"
       ],
       "methods": []
+    },
+    {
+      "trait_name": "Error",
+      "struct_name": "DisplayBackendError",
+      "methods": [
+        {
+          "name": "code",
+          "receiver": "ref",
+          "params": [],
+          "ret": {
+            "return_kind": "value",
+            "type": "u32"
+          },
+          "ffi_name": "krun_display_backend_error_code"
+        },
+        {
+          "name": "message",
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "writer",
+              "param_kind": "impl_trait",
+              "trait_name": "PushStr",
+              "ref_kind": "mut"
+            }
+          ],
+          "ret": {
+            "return_kind": "void"
+          },
+          "ffi_name": "krun_display_backend_error_message"
+        }
+      ]
     },
     {
       "trait_name": "Error",

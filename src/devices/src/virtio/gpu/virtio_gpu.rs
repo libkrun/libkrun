@@ -20,9 +20,7 @@ use super::protocol::{
 use crate::virtio::CrossDomainChannel;
 #[cfg(target_os = "macos")]
 use crossbeam_channel::{Sender, unbounded};
-use krun_display::{
-    DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendInstance, Rect, ResourceFormat,
-};
+use krun_display::{DisplayBackend, DisplayContext, Rect, ResourceFormat};
 use libc::c_void;
 use nix::sys::stat::fstat;
 #[cfg(target_os = "linux")]
@@ -39,7 +37,7 @@ use utils::worker_message::WorkerMessage;
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
 use super::{GpuError, Result};
-use crate::display::DisplayInfo;
+use crate::display::{DisplayInfo, edid_bytes, query_displays};
 use crate::virtio::fs::ExportTable;
 use crate::virtio::gpu::protocol::VIRTIO_GPU_FLAG_INFO_RING_IDX;
 use crate::virtio::{InterruptTransport, VirtioShmRegion};
@@ -309,7 +307,9 @@ pub struct VirtioGpuScanout {
     height: u32,
 }
 
-pub struct VirtioGpu {
+/// The GPU state on the worker thread, which creates the display backend `B`
+/// and keeps it there.
+pub struct VirtioGpu<B> {
     rutabaga: Rutabaga,
     resources: BTreeMap<u32, VirtioGpuResource>,
     fence_state: Arc<Mutex<FenceState>>,
@@ -317,10 +317,10 @@ pub struct VirtioGpu {
     map_sender: Sender<WorkerMessage>,
     scanouts: [Option<VirtioGpuScanout>; VIRTIO_GPU_MAX_SCANOUTS as usize],
     displays: Box<[DisplayInfo]>,
-    display_backend: DisplayBackendInstance,
+    display_context: B,
 }
 
-impl VirtioGpu {
+impl<B: DisplayContext> VirtioGpu<B> {
     fn create_fence_handler(
         mem: GuestMemoryMmap,
         queue_ctl: Arc<Mutex<VirtQueue>>,
@@ -440,8 +440,8 @@ impl VirtioGpu {
         config: GpuBackendConfig,
         #[cfg(target_os = "macos")] map_sender: Sender<WorkerMessage>,
         export_table: Option<ExportTable>,
-        displays: Box<[DisplayInfo]>,
-        display_backend: DisplayBackend,
+        num_scanouts: u32,
+        display_backend: &mut impl DisplayBackend<Context = B>,
     ) -> Self {
         let fence_state = Arc::new(Mutex::new(Default::default()));
 
@@ -468,9 +468,10 @@ impl VirtioGpu {
             }
         };
 
-        let display_backend = display_backend
-            .create_instance()
-            .expect("Failed to create display backend instance!");
+        let mut display_context = display_backend
+            .create_context()
+            .expect("Failed to create display context");
+        let displays = query_displays(&mut display_context, num_scanouts);
 
         Self {
             rutabaga,
@@ -478,7 +479,7 @@ impl VirtioGpu {
             fence_state,
             scanouts: Default::default(),
             displays,
-            display_backend,
+            display_context,
             #[cfg(target_os = "macos")]
             map_sender,
         }
@@ -569,6 +570,9 @@ impl VirtioGpu {
         width: u32,
         height: u32,
     ) -> VirtioGpuResult {
+        if scanout_id as usize >= self.displays.len() {
+            return Err(ErrInvalidScanoutId);
+        }
         let scanout = self
             .scanouts
             .get_mut(scanout_id as usize)
@@ -589,7 +593,7 @@ impl VirtioGpu {
         if resource_id == 0 {
             debug!("Disabling scanout {scanout_id:?}");
             *scanout = None;
-            self.display_backend.disable_scanout(scanout_id)?;
+            self.display_context.disable_scanout(scanout_id)?;
             return Ok(OkNoData);
         }
 
@@ -605,19 +609,8 @@ impl VirtioGpu {
             return Err(ErrUnspec);
         };
 
-        let display_info = self
-            .displays
-            .get(scanout_id as usize)
-            .ok_or(ErrInvalidScanoutId)?;
-
-        self.display_backend.configure_scanout(
-            scanout_id,
-            display_info.width,
-            display_info.height,
-            width,
-            height,
-            format,
-        )?;
+        self.display_context
+            .configure_scanout_frame(scanout_id, width, height, format)?;
 
         *scanout = Some(VirtioGpuScanout {
             resource_id,
@@ -666,12 +659,20 @@ impl VirtioGpu {
             let Some(Some(scanout)) = self.scanouts.get(scanout_id as usize) else {
                 continue;
             };
-            let (frame_id, buffer) = self.display_backend.alloc_frame(scanout_id)?;
-            let read = Self::read_2d_resource(&mut self.rutabaga, resource, scanout, buffer);
-            // Present the frame even if the read failed: the display API has no
-            // way to release it, and a backend may not hand out another one.
-            self.display_backend
-                .present_frame(scanout_id, frame_id, Some(&rect))?;
+            let frame_id = self.display_context.alloc_frame(scanout_id)?;
+            let read = {
+                let buffer = self.display_context.frame_buffer(frame_id)?;
+                Self::read_2d_resource(&mut self.rutabaga, resource, scanout, buffer)
+            };
+            if read.is_err() {
+                // Release the frame instead of presenting a half-written
+                // buffer; the backend is free to ignore this and reclaim the
+                // frame on the next allocation.
+                self.display_context.release_frame(frame_id);
+            } else {
+                self.display_context
+                    .present_frame(scanout_id, frame_id, Some(&rect))?;
+            }
             if let Err(e) = read {
                 log::error!("Failed to read resource {resource_id} for scanout {scanout_id}: {e}");
                 return Err(ErrUnspec);
@@ -692,7 +693,7 @@ impl VirtioGpu {
         let display_info = self
             .displays
             .iter()
-            .map(|d| (d.width, d.height, true))
+            .map(|d| (d.width, d.height, d.is_connected()))
             .collect();
 
         Ok(OkDisplayInfo(display_info))
@@ -704,7 +705,7 @@ impl VirtioGpu {
             .get(scanout_id as usize)
             .ok_or(ErrInvalidScanoutId)?;
 
-        Ok(OkEdid(display.edid_bytes()))
+        Ok(OkEdid(edid_bytes(display)))
     }
 
     /// Copies data to host resource from the attached iovecs. Can also be used to flush caches.
@@ -1106,13 +1107,12 @@ mod test {
     #[test]
     fn blob_can_remap_after_unmap_failure() {
         use super::VirtioGpu;
-        use crate::display::NoopDisplayBackend;
+        use crate::display::NoopDisplay;
         use crate::virtio::VirtioShmRegion;
         use crate::virtio::gpu::protocol::GpuResponse::{
             ErrInvalidParameter, ErrUnspec, OkMapInfo, OkNoData,
         };
         use crossbeam_channel::unbounded;
-        use krun_display::IntoDisplayBackend;
         use rutabaga_gfx::{
             RUTABAGA_BLOB_FLAG_USE_MAPPABLE, RUTABAGA_BLOB_FLAG_USE_SHAREABLE,
             RUTABAGA_BLOB_MEM_HOST3D, RUTABAGA_CAPSET_CROSS_DOMAIN, ResourceCreateBlob,
@@ -1145,9 +1145,7 @@ mod test {
             map_sender,
             scanouts: Default::default(),
             displays: Box::new([]),
-            display_backend: NoopDisplayBackend::into_display_backend(None)
-                .create_instance()
-                .unwrap(),
+            display_context: NoopDisplay,
         };
         gpu.rutabaga
             .create_context(1, RUTABAGA_CAPSET_CROSS_DOMAIN, None)
@@ -1424,7 +1422,13 @@ mod test {
             height: 2,
         };
         let mut frame = [0u8; 2 * 2 * 4];
-        VirtioGpu::read_2d_resource(&mut rutabaga, resource, &scanout, &mut frame).unwrap();
+        VirtioGpu::<crate::display::NoopDisplay>::read_2d_resource(
+            &mut rutabaga,
+            resource,
+            &scanout,
+            &mut frame,
+        )
+        .unwrap();
 
         let row = |y: usize| &guest[y * 4 * 4..][..2 * 4];
         assert_eq!(frame[..2 * 4], *row(0));
