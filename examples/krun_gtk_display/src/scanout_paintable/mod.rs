@@ -10,7 +10,10 @@ use gtk::{
     prelude::*,
     subclass::prelude::*,
 };
-use krun_display::{Rect, ResourceFormat};
+use krun::Rect;
+
+/// Every supported [`ResourceFormat`] is 32 bits per pixel.
+const BYTES_PER_PIXEL: usize = 4;
 
 glib::wrapper! {
     pub struct ScanoutPaintable(ObjectSubclass<imp::ScanoutPaintable>) @implements gdk::Paintable;
@@ -59,7 +62,7 @@ impl ScanoutPaintable {
             .set_width(width)
             .set_height(height)
             .set_format(format)
-            .set_stride(width as usize * ResourceFormat::BYTES_PER_PIXEL)
+            .set_stride(width as usize * BYTES_PER_PIXEL)
             .set_bytes(Some(&buffer));
 
         let region_ref = imp.update_region.borrow();

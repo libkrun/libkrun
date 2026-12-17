@@ -11,7 +11,9 @@ use gtk::{
     subclass::prelude::*,
 };
 #[cfg(target_os = "linux")]
-use krun_display::Rect as KrunRect;
+use krun::Rect as KrunRect;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 
 use log::debug;
 use std::cell::{Cell, RefCell};
@@ -56,17 +58,14 @@ pub fn build_dmabuf_texture(
     let dmabuf = update.dmabuf;
     let damage_area = update.damage_area;
 
-    let n_planes = dmabuf.n_planes;
-    if n_planes != 1 {
-        log::warn!("Multi-plane DMABUFs not yet supported");
-        return None;
-    }
     let mut builder = DmabufTextureBuilder::new()
         .set_width(dmabuf.width)
         .set_height(dmabuf.height)
         .set_fourcc(dmabuf.fourcc)
         .set_modifier(dmabuf.modifier)
-        .set_n_planes(n_planes);
+        .set_n_planes(1)
+        .set_stride(0, dmabuf.planes[0].stride)
+        .set_offset(0, dmabuf.planes[0].offset);
 
     if let Some(damage) = damage_area
         && let Some(old_tex) = old_texture
@@ -84,18 +83,9 @@ pub fn build_dmabuf_texture(
             .set_update_region(Some(&region));
     }
 
-    for i in 0..n_planes as usize {
-        let stride = dmabuf.strides[i];
-        let offset = dmabuf.offsets[i];
-        let fd = dmabuf.dmabuf_fds[i];
-
-        builder = builder
-            .set_stride(i as u32, stride)
-            .set_offset(i as u32, offset);
-        // SAFETY: Safe, the lifetime of the fd (on the display side) is managed by reference counting.
-        unsafe {
-            builder = builder.set_fd(i as u32, fd);
-        }
+    // SAFETY: The release callback keeps the descriptor alive for the texture.
+    unsafe {
+        builder = builder.set_fd(0, dmabuf.as_raw_fd());
     }
 
     match unsafe {
@@ -112,9 +102,8 @@ pub fn build_dmabuf_texture(
         }
         Err(e) => {
             log::error!(
-                "Failed to build dmabuf texture: {e} (n_planes={}, fds={:?}, fourcc=0x{:08x}, modifier=0x{:016x})",
-                dmabuf.n_planes,
-                &dmabuf.dmabuf_fds[..dmabuf.n_planes as usize],
+                "Failed to build dmabuf texture: {e} (fd={}, fourcc=0x{:08x}, modifier=0x{:016x})",
+                dmabuf.as_raw_fd(),
                 dmabuf.fourcc,
                 dmabuf.modifier
             );

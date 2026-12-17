@@ -6,15 +6,15 @@
 //! This module provides a wrapper around the vhost crate's Frontend,
 //! adapting it to work with libkrun's VirtioDevice trait.
 
+use std::collections::HashMap;
 use std::io::{self, ErrorKind, IoSlice, IoSliceMut, Read, Result as IoResult, Write};
 use std::mem;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
 use krun_display::{
-    DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendInstance, DmabufExport,
-    ResourceFormat,
+    DisplayBackend, DisplayContext, DisplayFeatures, DmabufInfo, DmabufPlane, ResourceFormat,
 };
 use log::{debug, error, warn};
 use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recvmsg, sendmsg};
@@ -37,7 +37,7 @@ use vhost::{VhostBackend, VhostUserMemoryRegionInfo, VringConfigData};
 use vm_memory::{Address, ByteValued, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
 use vmm_sys_util::eventfd::EventFd as VhostEventFd;
 
-use crate::display::DisplayInfo;
+use crate::display::{DisplayInfo, NoopDisplayBackend, edid_bytes, query_displays};
 use crate::virtio::{
     ActivateError, ActivateResult, DeviceQueue, DeviceState, InterruptTransport, QueueConfig,
     VirtioDevice, VirtioShmRegion,
@@ -54,12 +54,6 @@ struct BorrowedFd(RawFd);
 impl AsRawFd for BorrowedFd {
     fn as_raw_fd(&self) -> RawFd {
         self.0
-    }
-}
-
-fn close_fds_on_error(fds: Vec<RawFd>) {
-    for fd in fds {
-        unsafe { libc::close(fd) };
     }
 }
 
@@ -216,8 +210,9 @@ impl VhostUserFrontendReqHandlerMut for BackendReqInner {
 /// Generic vhost-user device wrapper.
 ///
 /// This wraps a vhost-user backend connection and implements the VirtioDevice
-/// trait, allowing it to be used like any other virtio device in libkrun.
-pub struct VhostUserDevice {
+/// trait, allowing it to be used like any other virtio device in libkrun. A
+/// GPU device presents its scanouts through a display context created by `F`.
+pub struct VhostUserDevice<F: DisplayBackend = NoopDisplayBackend> {
     /// Vhost-user frontend connection
     frontend: Arc<Mutex<Frontend>>,
 
@@ -254,24 +249,30 @@ pub struct VhostUserDevice {
     /// GPU socket for receiving GPU protocol messages (GPU devices only)
     gpu_socket: Option<UnixStream>,
 
-    /// User-configured display resolutions for GPU devices (indexed by scanout_id).
-    gpu_display_info: Vec<DisplayInfo>,
+    /// The displays the backend reported when the display context was
+    /// created, indexed by scanout_id.
+    gpu_display_info: Box<[DisplayInfo]>,
 
     /// Shared memory region for devices that need it (e.g., media, GPU)
     shm_region: Option<VirtioShmRegion>,
 
     /// Handler for backend-to-frontend requests (BACKEND_REQ protocol feature)
     backend_req_handler: Option<FrontendReqHandler<Mutex<BackendReqInner>>>,
-    display_backend: Option<DisplayBackend<'static>>,
+    display_backend: Option<F>,
+    display_features: DisplayFeatures,
 
-    display_instance: Option<EpollThreadLocal<DisplayBackendInstance>>,
+    /// Created and used on the epoll thread that processes this device.
+    display_context: Option<EpollThreadLocal<F::Context>>,
+    /// The dmabuf currently attached to each scanout, so it can be released once
+    /// the backend switches to a new one.
+    scanout_dmabufs: HashMap<u32, u32>,
 }
 
 struct EpollThreadLocal<T>(T);
 
 // SAFETY: VhostUserDevice is registered with a single EventManager and its
 // Subscriber::process() is always called from the same epoll thread. The
-// DisplayBackendInstance inside is created and used exclusively in that
+// display context inside is created and used exclusively in that
 // callback, so it never actually crosses a thread boundary.
 unsafe impl<T> Send for EpollThreadLocal<T> {}
 
@@ -288,7 +289,7 @@ impl<T> std::ops::DerefMut for EpollThreadLocal<T> {
     }
 }
 
-impl VhostUserDevice {
+impl VhostUserDevice<NoopDisplayBackend> {
     /// Create a new vhost-user device by connecting to a socket.
     ///
     /// # Arguments
@@ -308,8 +309,6 @@ impl VhostUserDevice {
         device_name: String,
         num_queues: u16,
         queue_sizes: &[u16],
-        gpu_displays: Vec<DisplayInfo>,
-        display_backend: Option<DisplayBackend<'static>>,
     ) -> IoResult<Self> {
         debug!(
             "Connecting to vhost-user backend at {}",
@@ -387,13 +386,6 @@ impl VhostUserDevice {
             })
             .collect();
 
-        let gpu_display_info = if device_type == VIRTIO_ID_GPU {
-            // Allow headless mode: no default display if None provided
-            gpu_displays
-        } else {
-            Vec::new()
-        };
-
         Ok(Self {
             frontend: Arc::new(Mutex::new(frontend)),
             device_type,
@@ -407,18 +399,18 @@ impl VhostUserDevice {
             activate_evt: EventFd::new(EFD_NONBLOCK)?,
             vring_call_event: None,
             gpu_socket: None,
-            gpu_display_info,
+            gpu_display_info: Box::new([]),
             shm_region: None,
             backend_req_handler: None,
-            display_backend: if device_type == VIRTIO_ID_GPU {
-                display_backend
-            } else {
-                None
-            },
-            display_instance: None,
+            display_backend: None,
+            display_features: DisplayFeatures::empty(),
+            display_context: None,
+            scanout_dmabufs: HashMap::new(),
         })
     }
+}
 
+impl<F: DisplayBackend> VhostUserDevice<F> {
     pub fn device_type(&self) -> u32 {
         self.device_type
     }
@@ -427,12 +419,32 @@ impl VhostUserDevice {
         self.shm_region = Some(region);
     }
 
-    pub fn set_gpu_display_info(&mut self, displays: Vec<DisplayInfo>) {
-        self.gpu_display_info = displays;
-    }
-
-    pub fn set_display_backend(&mut self, backend: DisplayBackend<'static>) {
-        self.display_backend = Some(backend);
+    pub fn with_display_backend<G: DisplayBackend>(self, display_backend: G) -> VhostUserDevice<G> {
+        VhostUserDevice {
+            frontend: self.frontend,
+            device_type: self.device_type,
+            device_name: self.device_name,
+            queue_configs: self.queue_configs,
+            avail_features: self.avail_features,
+            has_protocol_features: self.has_protocol_features,
+            negotiated_protocol_features: self.negotiated_protocol_features,
+            acked_features: self.acked_features,
+            device_state: self.device_state,
+            activate_evt: self.activate_evt,
+            vring_call_event: self.vring_call_event,
+            gpu_socket: self.gpu_socket,
+            gpu_display_info: self.gpu_display_info,
+            shm_region: self.shm_region,
+            backend_req_handler: self.backend_req_handler,
+            display_backend: if self.device_type == VIRTIO_ID_GPU {
+                Some(display_backend)
+            } else {
+                None
+            },
+            display_features: DisplayFeatures::empty(),
+            display_context: None,
+            scanout_dmabufs: self.scanout_dmabufs,
+        }
     }
 
     pub fn query_shmem_size(&self) -> Option<usize> {
@@ -656,7 +668,7 @@ impl VhostUserDevice {
     }
 }
 
-impl VirtioDevice for VhostUserDevice {
+impl<F: DisplayBackend + 'static> VirtioDevice for VhostUserDevice<F> {
     fn device_type(&self) -> u32 {
         self.device_type
     }
@@ -808,7 +820,7 @@ impl VirtioDevice for VhostUserDevice {
     }
 }
 
-impl VhostUserDevice {
+impl<F: DisplayBackend> VhostUserDevice<F> {
     fn handle_gpu_socket_event(&mut self, event: &EpollEvent) {
         debug!("{}: GPU socket event received", self.device_name);
         let event_set = event.event_set();
@@ -843,7 +855,7 @@ impl VhostUserDevice {
             // Step 1: recvmsg() with exact header size - receives header + FDs
             // Matches vhost crate's recv_header() pattern
             let mut header_buf = [0u8; HEADER_SIZE];
-            let mut fds = Vec::new();
+            let mut fds: Vec<OwnedFd> = Vec::new();
 
             let mut iov = [IoSliceMut::new(&mut header_buf)];
             let mut cmsg_buf = nix::cmsg_space!([RawFd; 4]);
@@ -858,7 +870,13 @@ impl VhostUserDevice {
                     if let Ok(cmsgs) = msg.cmsgs() {
                         for cmsg in cmsgs {
                             if let ControlMessageOwned::ScmRights(received_fds) = cmsg {
-                                fds = received_fds;
+                                // SCM_RIGHTS installed fresh descriptors in this
+                                // process, so own them from here on and let Drop
+                                // close any that are not handed to the backend.
+                                fds = received_fds
+                                    .into_iter()
+                                    .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
+                                    .collect();
                             }
                         }
                     }
@@ -912,7 +930,7 @@ impl VhostUserDevice {
         &mut self,
         request: GpuBackendReq,
         payload: &[u8],
-        fds: Vec<RawFd>,
+        fds: Vec<OwnedFd>,
     ) {
         debug!(
             "{}: GPU message: request={:?}, payload_len={}, fds={}",
@@ -979,6 +997,7 @@ impl VhostUserDevice {
         let mut display_info = VirtioGpuRespDisplayInfo::default();
         display_info.hdr.type_ = VIRTIO_GPU_RESP_OK_DISPLAY_INFO;
 
+        self.get_display_context();
         for (idx, display) in self.gpu_display_info.iter().enumerate() {
             if idx >= display_info.pmodes.len() {
                 break;
@@ -990,7 +1009,7 @@ impl VhostUserDevice {
                     width: display.width,
                     height: display.height,
                 },
-                enabled: 1,
+                enabled: display.is_connected().into(),
                 flags: 0,
             };
         }
@@ -1000,25 +1019,30 @@ impl VhostUserDevice {
         }
     }
 
-    fn get_display_instance(&mut self) -> Option<&mut DisplayBackendInstance> {
-        if self.display_instance.is_none()
-            && let Some(backend) = self.display_backend.take()
+    fn get_display_context(&mut self) -> Option<&mut F::Context> {
+        if self.display_context.is_none()
+            && let Some(backend) = self.display_backend.as_mut()
         {
-            match backend.create_instance() {
-                Ok(instance) => self.display_instance = Some(EpollThreadLocal(instance)),
+            self.display_features = backend.features();
+            match backend.create_context() {
+                Ok(mut context) => {
+                    self.gpu_display_info = query_displays(&mut context, backend.max_displays());
+                    self.display_context = Some(EpollThreadLocal(context));
+                }
                 Err(e) => {
                     error!(
-                        "{}: failed to create display instance: {e}",
+                        "{}: failed to create display context: {e}",
                         self.device_name
                     );
                     return None;
                 }
             }
         }
-        self.display_instance.as_deref_mut()
+        self.display_context.as_deref_mut()
     }
 
-    fn is_valid_scanout_id(&self, scanout_id: u32) -> bool {
+    fn is_valid_scanout_id(&mut self, scanout_id: u32) -> bool {
+        self.get_display_context();
         if scanout_id as usize >= self.gpu_display_info.len() {
             error!(
                 "{}: invalid scanout_id {} (max {})",
@@ -1051,11 +1075,22 @@ impl VhostUserDevice {
 
         if scanout.width == 0 || scanout.height == 0 {
             debug!("{}: disabling scanout {scanout_id}", self.device_name);
-            if let Some(display) = self.get_display_instance()
+            if let Some(display) = self.get_display_context()
                 && let Err(e) = display.disable_scanout(scanout_id)
             {
                 error!("{}: disable_scanout failed: {e}", self.device_name);
             }
+            return;
+        }
+
+        if !self
+            .display_features
+            .contains(DisplayFeatures::BASIC_FRAMEBUFFER)
+        {
+            warn!(
+                "{}: unsupported BASIC_FRAMEBUFFER scanout",
+                self.device_name
+            );
             return;
         }
 
@@ -1064,21 +1099,15 @@ impl VhostUserDevice {
             self.device_name, scanout.width, scanout.height
         );
 
-        let display_info = &self.gpu_display_info[scanout_id as usize];
-        let display_width = display_info.width;
-        let display_height = display_info.height;
-
-        if let Some(display) = self.get_display_instance()
-            && let Err(e) = display.configure_scanout(
+        if let Some(display) = self.get_display_context()
+            && let Err(e) = display.configure_scanout_frame(
                 scanout_id,
-                display_width,
-                display_height,
                 scanout.width,
                 scanout.height,
                 ResourceFormat::BGRX,
             )
         {
-            error!("{}: configure_scanout failed: {e}", self.device_name);
+            error!("{}: configure_scanout_frame failed: {e}", self.device_name);
         }
     }
 
@@ -1101,7 +1130,11 @@ impl VhostUserDevice {
         let update_width = update.width as usize;
         let update_height = update.height as usize;
 
-        if !self.is_valid_scanout_id(scanout_id) {
+        if !self.is_valid_scanout_id(scanout_id)
+            || !self
+                .display_features
+                .contains(DisplayFeatures::BASIC_FRAMEBUFFER)
+        {
             return;
         }
 
@@ -1129,32 +1162,43 @@ impl VhostUserDevice {
             return;
         }
 
-        let Some(display) = self.get_display_instance() else {
+        let device_name = self.device_name.clone();
+        let Some(display) = self.get_display_context() else {
             return;
         };
 
-        let (frame_id, buffer) = match display.alloc_frame(scanout_id) {
-            Ok(frame) => frame,
+        let frame_id = match display.alloc_frame(scanout_id) {
+            Ok(frame_id) => frame_id,
             Err(e) => {
-                error!("{}: alloc_frame failed: {e}", self.device_name);
+                error!("{device_name}: alloc_frame failed: {e}");
                 return;
             }
         };
 
-        // UPDATE carries a rectangular region (x, y, width, height). For partial updates,
-        // pixel_data contains only the update rectangle, packed row-by-row. Copy each row
-        // into the correct position in the full-frame buffer.
-        for row in 0..update_height {
-            let dst_offset = ((update_y + row) * scanout_width + update_x) * bytes_per_pixel;
-            let src_offset = row * update_width * bytes_per_pixel;
-            let row_bytes = update_width * bytes_per_pixel;
+        let filled = display.frame_buffer(frame_id).map(|buffer| {
+            // UPDATE carries a rectangular region (x, y, width, height). For partial
+            // updates, pixel_data contains only the update rectangle, packed row-by-row.
+            // Copy each row into the correct position in the full-frame buffer.
+            for row in 0..update_height {
+                let dst_offset = ((update_y + row) * scanout_width + update_x) * bytes_per_pixel;
+                let src_offset = row * update_width * bytes_per_pixel;
+                let row_bytes = update_width * bytes_per_pixel;
 
-            buffer[dst_offset..dst_offset + row_bytes]
-                .copy_from_slice(&pixel_data[src_offset..src_offset + row_bytes]);
-        }
+                buffer[dst_offset..dst_offset + row_bytes]
+                    .copy_from_slice(&pixel_data[src_offset..src_offset + row_bytes]);
+            }
+        });
 
-        if let Err(e) = display.present_frame(scanout_id, frame_id, None) {
-            error!("{}: present_frame failed: {e}", self.device_name);
+        match filled {
+            Ok(()) => {
+                if let Err(e) = display.present_frame(scanout_id, frame_id, None) {
+                    error!("{device_name}: present_frame failed: {e}");
+                }
+            }
+            Err(e) => {
+                display.release_frame(frame_id);
+                error!("{device_name}: frame_buffer failed: {e}");
+            }
         }
     }
 
@@ -1171,9 +1215,10 @@ impl VhostUserDevice {
         let mut edid_resp = VirtioGpuRespGetEdid::default();
         edid_resp.hdr.type_ = VIRTIO_GPU_RESP_OK_EDID;
 
-        // Return empty EDID for scanouts beyond configured displays
+        // Return empty EDID for scanouts beyond the backend's displays
+        self.get_display_context();
         if let Some(display_info) = self.gpu_display_info.get(scanout_id as usize) {
-            let edid_bytes = display_info.edid_bytes();
+            let edid_bytes = edid_bytes(display_info);
             edid_resp.size = edid_bytes.len() as u32;
             let copy_len = edid_bytes.len().min(edid_resp.edid.len());
             edid_resp.edid[..copy_len].copy_from_slice(&edid_bytes[..copy_len]);
@@ -1192,7 +1237,7 @@ impl VhostUserDevice {
         &mut self,
         request: GpuBackendReq,
         payload: &[u8],
-        fds: Vec<RawFd>,
+        fds: Vec<OwnedFd>,
     ) {
         let header_size = mem::size_of::<VhostUserGpuDMABUFScanout>();
         if payload.len() < header_size {
@@ -1207,28 +1252,36 @@ impl VhostUserDevice {
 
         let scanout_id = scanout.scanout_id;
         if !self.is_valid_scanout_id(scanout_id) {
-            close_fds_on_error(fds);
             return;
         }
 
         // If no FD, this is a disable scanout message
         if fds.is_empty() {
-            if let Some(display) = self.get_display_instance()
+            if let Some(display) = self.get_display_context()
                 && let Err(e) = display.disable_scanout(scanout_id)
             {
                 error!("{}: disable_scanout failed: {e}", self.device_name);
             }
-            close_fds_on_error(fds);
             return;
         }
 
         if scanout.width == 0 || scanout.height == 0 {
-            if let Some(display) = self.get_display_instance()
+            if let Some(display) = self.get_display_context()
                 && let Err(e) = display.disable_scanout(scanout_id)
             {
                 error!("{}: disable_scanout failed: {e}", self.device_name);
             }
-            close_fds_on_error(fds);
+            return;
+        }
+
+        if !self
+            .display_features
+            .contains(DisplayFeatures::DMABUF_FRAMEBUFFER)
+        {
+            warn!(
+                "{}: unsupported DMABUF_FRAMEBUFFER scanout",
+                self.device_name
+            );
             return;
         }
 
@@ -1236,7 +1289,6 @@ impl VhostUserDevice {
         let modifier = if request == GpuBackendReq::DMABUF_SCANOUT2 {
             if payload.len() < mem::size_of::<VhostUserGpuDMABUFScanout2>() {
                 error!("{}: DMABUF_SCANOUT2 payload too short", self.device_name);
-                close_fds_on_error(fds);
                 return;
             }
             let mut scanout2 = VhostUserGpuDMABUFScanout2::default();
@@ -1248,42 +1300,51 @@ impl VhostUserDevice {
             0xffffffffffffff // DRM_FORMAT_MOD_INVALID
         };
 
-        let display_info = &self.gpu_display_info[scanout_id as usize];
-        let display_width = display_info.width;
-        let display_height = display_info.height;
-
-        let Some(display) = self.get_display_instance() else {
-            close_fds_on_error(fds);
+        let device_name = self.device_name.clone();
+        let Some(display) = self.get_display_context() else {
             return;
         };
 
-        let dmabuf_export = DmabufExport {
-            dmabuf_fds: [fds.first().copied().unwrap_or(-1), -1, -1, -1],
-            n_planes: 1,
+        let mut planes = [DmabufPlane::default(); 4];
+        planes[0] = DmabufPlane {
+            stride: scanout.fd_stride,
+            offset: 0,
+        };
+        let dmabuf_info = DmabufInfo {
+            planes,
             width: scanout.fd_width,
             height: scanout.fd_height,
             fourcc: scanout.fd_drm_fourcc,
             modifier,
-            strides: [scanout.fd_stride, 0, 0, 0],
-            offsets: [0, 0, 0, 0],
         };
 
-        match display.import_dmabuf(&dmabuf_export) {
+        let plane_fds = [fds.into_iter().next(), None, None, None];
+        let imported = match display.import_dmabuf(plane_fds, dmabuf_info) {
             Ok(dmabuf_id) => {
-                mem::forget(fds);
-                if let Err(e) = display.configure_scanout_dmabuf(
-                    scanout_id,
-                    display_width,
-                    display_height,
-                    dmabuf_id,
-                    None,
-                ) {
-                    error!("{}: configure_scanout_dmabuf failed: {e}", self.device_name);
+                if let Err(e) = display.configure_scanout_dmabuf(scanout_id, dmabuf_id, None) {
+                    error!("{device_name}: configure_scanout_dmabuf failed: {e}");
+                    let _ = display.release_dmabuf(dmabuf_id);
+                    return;
                 }
+                Some(dmabuf_id)
             }
             Err(e) => {
-                error!("{}: import_dmabuf failed: {e}", self.device_name);
+                error!("{device_name}: import_dmabuf failed: {e}");
+                None
             }
+        };
+
+        // Nothing can still be presenting the previous dmabuf once the backend
+        // accepted the new one, so release it.
+        let Some(dmabuf_id) = imported else {
+            return;
+        };
+        let previous = self.scanout_dmabufs.insert(scanout_id, dmabuf_id);
+        if let Some(previous) = previous
+            && let Some(display) = self.get_display_context()
+            && let Err(e) = display.release_dmabuf(previous)
+        {
+            error!("{device_name}: release_dmabuf failed: {e}");
         }
     }
 
@@ -1299,7 +1360,11 @@ impl VhostUserDevice {
         rect.as_mut_slice()
             .copy_from_slice(&payload[4..4 + mem::size_of::<VirtioGpuRect>()]);
 
-        if !self.is_valid_scanout_id(scanout_id) {
+        if !self.is_valid_scanout_id(scanout_id)
+            || !self
+                .display_features
+                .contains(DisplayFeatures::DMABUF_FRAMEBUFFER)
+        {
             self.send_gpu_empty_response(request);
             return;
         }
@@ -1315,7 +1380,7 @@ impl VhostUserDevice {
             None
         };
 
-        if let Some(display) = self.get_display_instance()
+        if let Some(display) = self.get_display_context()
             && let Err(e) = display.present_dmabuf(scanout_id, damage.as_ref())
         {
             error!("{}: present_dmabuf failed: {e}", self.device_name);
@@ -1343,11 +1408,11 @@ impl VhostUserDevice {
             )
         };
 
-        if let Some(socket) = &mut self.gpu_socket {
-            if let Err(e) = socket.write_all(header_bytes) {
-                error!("{}: failed to send empty ACK: {}", self.device_name, e);
-                self.gpu_socket = None;
-            }
+        if let Some(socket) = &mut self.gpu_socket
+            && let Err(e) = socket.write_all(header_bytes)
+        {
+            error!("{}: failed to send empty ACK: {}", self.device_name, e);
+            self.gpu_socket = None;
         }
     }
 
@@ -1494,7 +1559,7 @@ impl VhostUserDevice {
     }
 }
 
-impl Subscriber for VhostUserDevice {
+impl<F: DisplayBackend + 'static> Subscriber for VhostUserDevice<F> {
     fn process(&mut self, event: &EpollEvent, event_manager: &mut EventManager) {
         let source = event.fd();
         let activate_evt_fd = self.activate_evt.as_raw_fd();

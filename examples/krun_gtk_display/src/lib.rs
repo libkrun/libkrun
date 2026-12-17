@@ -9,8 +9,9 @@ use crate::input_backend::GtkInputConfig;
 use anyhow::Context;
 pub use display_backend::DisplayEvent;
 pub use display_backend::GtkDisplayBackend;
+pub use display_backend::{DisplaySettings, PhysicalSize};
+use krun::DisplayBackend;
 use krun::{InputAbsInfo, InputEvent};
-use krun_display::{DisplayBackend, IntoDisplayBackend};
 use utils::pollable_channel::{PollableChannelReciever, PollableChannelSender, pollable_channel};
 
 pub struct DisplayBackendHandle {
@@ -18,8 +19,8 @@ pub struct DisplayBackendHandle {
 }
 
 impl DisplayBackendHandle {
-    pub fn get(&self) -> DisplayBackend<'_> {
-        GtkDisplayBackend::into_display_backend(Some(&self.tx))
+    pub fn get(&self, displays: &[DisplaySettings]) -> impl DisplayBackend + 'static {
+        GtkDisplayBackend::new(self.tx.clone(), displays.into())
     }
 }
 
