@@ -30,6 +30,19 @@ While the virtio-fs root is available, init reports exit code 127 if the command
 
 ### 2. `init/init-blob` (Host Configuration & Embedding)
 
+The `krun-init-blob` package uses the matching `krun-init` package as a
+build dependency. Cargo supplies the guest sources from the checkout or
+the registry. The build script compiles the guest binary for the Linux
+musl target matching the VMM architecture, using the guest package's
+lockfile. Install the [musl target and linker](building.md) before building.
+To embed a prebuilt guest init, set `KRUN_INIT_BINARY_PATH` to its absolute
+path. Use a binary built for the same architecture and release.
+
+When publishing, release `krun-init-common` first, then `krun-init`.
+Publish `krun-init-blob` once those packages, `libkrun` and
+`libkrun-via-cdylib` are available at the versions in its manifest.
+Keep the lockfile in the `krun-init` package for the guest build.
+
 `init-blob` is the host-side manager and configuration builder:
 
 - **Host Payload Ownership**: The host `init-blob` crate owns the embedded guest binary data and the serialized configuration buffer (`Config`).

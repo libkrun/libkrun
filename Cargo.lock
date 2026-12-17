@@ -722,10 +722,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "krun-init"
+version = "0.1.0-2.0.0"
+dependencies = [
+ "krun-init-common",
+]
+
+[[package]]
 name = "krun-init-blob"
 version = "0.1.0-2.0.0"
 dependencies = [
  "ffier",
+ "krun-init",
  "krun-init-common",
  "libkrun",
  "libkrun-via-cdylib",
