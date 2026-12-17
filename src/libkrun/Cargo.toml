@@ -21,7 +21,7 @@ input = ["krun_input", "devices/input"]
 aws-nitro = ["devices/aws-nitro", "dep:aws-nitro", "aws-nitro/aws-nitro", "dep:nitro-enclaves"]
 vhost-user = ["devices/vhost-user", "krun_display"]
 timesync = ["devices/timesync"]
-ffi = ["serde_json", "dep:env_logger", "dep:ffier", "dep:ffier-builtins", "devices/ffi"]
+ffi = ["serde_json", "dep:env_logger", "dep:ffier", "dep:ffier-builtins", "devices/ffi", "utils/ffi"]
 tsi-fault-injection = ["devices/tsi-fault-injection"]
 
 [dependencies]

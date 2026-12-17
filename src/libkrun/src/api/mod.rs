@@ -68,6 +68,8 @@ pub use error::{
 #[cfg(feature = "ffi")]
 pub use logging::{LogLevel, LogOptions, LogStyle, init_log};
 pub use payload::{KernelFormat, Payload};
+#[cfg(all(unix, any(feature = "input", feature = "ffi")))]
+pub use utils::event::EventRx;
 pub use vmm_builder::{Vmm, VmmBuilder, VmmHandle, check_nested_virt};
 
 #[cfg(feature = "ffi")]
@@ -143,6 +145,8 @@ ffier::library_definition!("krun", library_tag = 1,
     #[cfg(not(feature = "tee"))]
     crate::api::device_builders::AttachDevice for crate::api::device_builders::RngDevice,
     crate::api::device_builders::AttachDevice for crate::api::device_builders::VsockDevice,
+    #[cfg(unix)]
+    utils::event::EventRx<'_> = 42,
     trait crate::api::device_builders::AttachDevice = 28,
     trait ffier_builtins::PushStr = 12,
     trait ffier_builtins::Error = 13,

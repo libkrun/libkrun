@@ -166,6 +166,20 @@
       "type_tag": 16777229,
       "bless": "error_trait"
     },
+    "EventRx": {
+      "kind": {
+        "handle": {
+          "c_name": "KrunEventRx"
+        }
+      },
+      "type_tag": 16777258,
+      "lifetime_params": [
+        {
+          "name": "a",
+          "variance": "covariant"
+        }
+      ]
+    },
     "FfierObject": {
       "kind": {
         "primitive": {
@@ -3848,6 +3862,61 @@
       "cfg": {
         "kind": "feature",
         "value": "input"
+      }
+    },
+    {
+      "name": "EventRx",
+      "destroy_ffi_name": "krun_event_rx_destroy",
+      "methods": [
+        {
+          "name": "from_fd",
+          "doc": [
+            " Wraps a descriptor that becomes readable when the event fires.",
+            "",
+            " The caller retains ownership and keeps the descriptor open while the",
+            " returned value is in use. A positive `read_size` gives the number of",
+            " bytes to request per read when draining (8 for an eventfd) and requires",
+            " the descriptor to remain nonblocking. With `read_size` set to 0, the",
+            " consumer only waits for readiness and the caller resets the descriptor.",
+            " `flags` is reserved and must be 0.",
+            "",
+            " # Panics",
+            "",
+            " Panics if `flags` is nonzero or `read_size` exceeds 8."
+          ],
+          "receiver": "none",
+          "params": [
+            {
+              "name": "fd",
+              "param_kind": "regular",
+              "type": "BorrowedFd",
+              "type_args": [
+                "a"
+              ]
+            },
+            {
+              "name": "read_size",
+              "param_kind": "regular",
+              "type": "usize"
+            },
+            {
+              "name": "flags",
+              "param_kind": "regular",
+              "type": "u64"
+            }
+          ],
+          "ret": {
+            "return_kind": "value",
+            "type": "EventRx",
+            "type_args": [
+              "a"
+            ]
+          },
+          "ffi_name": "krun_event_rx_from_fd"
+        }
+      ],
+      "cfg": {
+        "kind": "unix"
       }
     }
   ],
