@@ -4,6 +4,7 @@ version = "2.0.0-dev"
 edition = "2024"
 description = "Rust client for libkrun (links libkrun.so)"
 license = "Apache-2.0"
+repository = "https://github.com/libkrun/libkrun"
 build = "build.rs"
 
 [features]

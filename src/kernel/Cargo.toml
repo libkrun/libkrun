@@ -4,7 +4,7 @@ version = "0.1.0-2.0.0-dev"
 edition = "2024"
 description = "Kernel loading support for libkrun"
 license = "Apache-2.0"
-repository = "https://github.com/containers/libkrun"
+repository = "https://github.com/libkrun/libkrun"
 
 [dependencies]
 vm-memory = { version = "0.18", default-features = false, features = ["backend-mmap"] }

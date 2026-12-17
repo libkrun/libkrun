@@ -211,7 +211,7 @@ rustup target add x86_64-unknown-linux-musl
 ```
 
 The runner links libkrun statically, so the only external binary is an ABI 6
-`libkrunfw.dll` built from the [libkrunfw](https://github.com/containers/libkrunfw)
+`libkrunfw.dll` built from the [libkrunfw](https://github.com/libkrun/libkrunfw)
 sources. From the repository root, run the PowerShell launcher with its path:
 `tests/run.ps1` is the Windows counterpart of `run.sh`. It cross-builds the
 Linux guest agent with LLVM and runs every case registered for Windows hosts;

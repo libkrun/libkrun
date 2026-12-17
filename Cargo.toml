@@ -32,7 +32,6 @@ resolver = "2"
 [workspace.dependencies]
 ffier = "0.4.1"
 ffier-builtins = "0.4.1"
-ffier-gen-rust-client = "0.4.1"
 
 [profile.release]
 #panic = "abort"

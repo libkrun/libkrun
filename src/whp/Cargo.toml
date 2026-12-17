@@ -5,7 +5,7 @@ authors = ["The libkrun Authors"]
 edition = "2024"
 description = "Windows Hypervisor Platform backend for libkrun"
 license = "Apache-2.0"
-repository = "https://github.com/containers/libkrun"
+repository = "https://github.com/libkrun/libkrun"
 
 [dependencies]
 log = "0.4.0"

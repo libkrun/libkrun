@@ -32,7 +32,7 @@ TSI version from an arbitrary kernel image.
 
 ### Prerequisites
 
-- [libkrunfw](https://github.com/containers/libkrunfw)
+- [libkrunfw](https://github.com/libkrun/libkrunfw)
 - A working [Rust](https://www.rust-lang.org/) toolchain with the musl cross-target for the guest init binary:
   ```bash
   rustup target add x86_64-unknown-linux-musl   # on x86_64
@@ -88,7 +88,7 @@ The confidential computing variants produce standalone libraries (`libkrun-sev.s
 
 ### Requirements
 
-- The corresponding variant of [libkrunfw](https://github.com/containers/libkrunfw) (`libkrunfw-sev.so` or `libkrunfw-tdx.so`).
+- The corresponding variant of [libkrunfw](https://github.com/libkrun/libkrunfw) (`libkrunfw-sev.so` or `libkrunfw-tdx.so`).
 - Rust toolchain with musl target.
 
 ### Compiling & Installing AMD SEV
