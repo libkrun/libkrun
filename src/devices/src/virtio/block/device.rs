@@ -498,18 +498,17 @@ impl VirtioDevice for Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::tempfile;
 
-    use utils::tempfile::TempFile;
+    fn backing_file() -> File {
+        let file = tempfile().expect("create backing file");
+        file.set_len(SECTOR_SIZE).expect("size backing file");
+        file
+    }
 
     #[test]
     fn disk_image_id_prefers_supplied_block_id() {
-        let backing = TempFile::new().expect("create backing file");
-        backing
-            .as_file()
-            .set_len(SECTOR_SIZE)
-            .expect("size backing file");
-
-        let image_id = DiskProperties::build_disk_image_id(backing.as_file(), "workload-rootfs");
+        let image_id = DiskProperties::build_disk_image_id(&backing_file(), "workload-rootfs");
 
         assert_eq!(image_id.len(), VIRTIO_BLK_ID_BYTES as usize);
         assert_eq!(&image_id[..b"workload-rootfs".len()], b"workload-rootfs");
@@ -522,14 +521,9 @@ mod tests {
 
     #[test]
     fn disk_image_id_truncates_supplied_block_id_to_virtio_limit() {
-        let backing = TempFile::new().expect("create backing file");
-        backing
-            .as_file()
-            .set_len(SECTOR_SIZE)
-            .expect("size backing file");
         let long_id = "volume-name-that-is-longer-than-virtio-limit";
 
-        let image_id = DiskProperties::build_disk_image_id(backing.as_file(), long_id);
+        let image_id = DiskProperties::build_disk_image_id(&backing_file(), long_id);
 
         assert_eq!(image_id.len(), VIRTIO_BLK_ID_BYTES as usize);
         assert_eq!(
@@ -540,13 +534,7 @@ mod tests {
 
     #[test]
     fn disk_image_id_accepts_empty_block_id() {
-        let backing = TempFile::new().expect("create backing file");
-        backing
-            .as_file()
-            .set_len(SECTOR_SIZE)
-            .expect("size backing file");
-
-        let image_id = DiskProperties::build_disk_image_id(backing.as_file(), "");
+        let image_id = DiskProperties::build_disk_image_id(&backing_file(), "");
 
         assert_eq!(image_id.len(), VIRTIO_BLK_ID_BYTES as usize);
     }

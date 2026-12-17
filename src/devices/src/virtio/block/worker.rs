@@ -622,17 +622,16 @@ mod tests {
     use crate::virtio::queue::tests::VirtQueue;
     use imago::{DynStorage, FormatAccess, Storage, StorageOpenOptions, file::File, raw::Raw};
     use std::sync::{Arc, RwLock};
-    use utils::tempfile::TempFile;
+    use tempfile::NamedTempFile;
     use vm_memory::Bytes;
 
     fn test_disk(direct_io: bool) -> DiskProperties {
-        let backing = TempFile::new().unwrap();
-        let mut file = backing.as_file();
-        file.write_all(&[0x11; 512]).unwrap();
-        file.write_all(&[0x22; 512]).unwrap();
+        let mut backing = NamedTempFile::new().unwrap();
+        backing.write_all(&[0x11; 512]).unwrap();
+        backing.write_all(&[0x22; 512]).unwrap();
         let file = File::open(
             StorageOpenOptions::new()
-                .filename(backing.as_path().to_str().unwrap())
+                .filename(backing.path())
                 .write(true)
                 .direct(direct_io),
         )

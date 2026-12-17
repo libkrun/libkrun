@@ -81,3 +81,6 @@ windows-sys = { version = "0.61.2", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
 ] }
+
+[dev-dependencies]
+tempfile = "3.27"
