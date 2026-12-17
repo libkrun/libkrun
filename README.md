@@ -52,6 +52,58 @@ Each variant generates a dynamic library with a different name (and ```soname```
 * virtio-rtc (implicit on Linux/riscv64; opt-in on other Linux/KVM hosts via `RtcDevice`)
 * other virtio devices via vhost-user support
 
+## Snapshot and restore (experimental)
+
+On macOS with HVF, use [examples/snapshot.c](examples/snapshot.c) to save a
+running guest and resume it in a fresh process. Wait until the guest has
+finished booting before requesting capture from a separate thread.
+
+```c
+krun_vmm_handle_snapshot(handle, KRUN_STR("/path/to/snapshot"), 0, &err);
+```
+
+For restore, configure the same VM with fresh host file descriptors and call
+the following before `krun_vmm_builder_build()`.
+
+```c
+krun_vmm_builder_restore_from(&builder, KRUN_STR("/path/to/snapshot"), &err);
+```
+
+The snapshot directory contains `manifest.json`, `vmstate` and `memory.img`.
+The builder checks the architecture, CPU count, memory size and ordered
+device types against the manifest. Host file descriptors are never saved.
+
+### Limitations
+
+- **macOS/HVF, aarch64 only.** The KVM vCPU and GIC paths are stubs.
+- **Single vCPU.** Restoring a snapshot with more is rejected: the GIC blob must
+  be written once after every redistributor exists, and all vCPUs must share one
+  vtimer offset.
+- **No nested virtualization.** EL2 registers are not captured, so restoring a
+  nested VM is rejected.
+- Snapshots support block, virtio-fs without DAX, console, RNG and balloon.
+  Pending balloon page reclamation prevents capture. Network, vsock, GPU
+  and input devices cannot yet stop their workers for a snapshot.
+- **Per-device internal state is not captured** beyond the virtio queues and the
+  console's open ports. A device holding host-side state across a snapshot
+  (in-flight block requests, vsock connections, virtio-fs open fids) will not
+  have it restored.
+- **A partially consumed descriptor is not serialized.** Devices are quiesced at
+  a descriptor boundary, so a request the guest had submitted but the device had
+  not finished is not preserved.
+- **Capture exits the process.** Pass zero for flags.
+- Restore copies `memory.img` into guest RAM, so RSS is the full VM size.
+
+### Planned
+
+- Quiesce support for the remaining devices (net, vsock, gpu, input).
+- Multi-vCPU restore (a GIC barrier across the vCPU threads, one shared vtimer
+  offset).
+- Per-device internal state, and serializing a partially consumed descriptor.
+- Resume execution after capture.
+- `MAP_PRIVATE` of `memory.img` so a restored VM demand-pages instead of copying,
+  which is also what makes cloning many VMs from one snapshot cheap.
+
 ## Networking
 
 In `libkrun`, guest networking can use two approaches:

@@ -40,6 +40,8 @@ pub struct VmmBuilder<'a> {
     acpi: bool,
     smbios_oem_strings: Vec<String>,
     shutdown_support: bool,
+    #[cfg(target_os = "macos")]
+    restore_from: Option<std::path::PathBuf>,
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(invariant('a)))]
@@ -205,6 +207,22 @@ impl<'a> VmmBuilder<'a> {
         self
     }
 
+    /// Restore a single-vCPU HVF guest from a snapshot directory at build time.
+    /// The VM configuration and device order must match the captured guest.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    pub fn restore_from(mut self, path: &str) -> Result<Self, VmmError> {
+        #[cfg(target_os = "macos")]
+        {
+            self.restore_from = Some(path.into());
+            Ok(self)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (self, path);
+            Err(VmmError::FeatureDisabled())
+        }
+    }
+
     pub fn build(self) -> Result<Vmm<'a>, VmmError> {
         build_vm(self).inspect_err(|e| log::error!("{e}"))
     }
@@ -265,6 +283,29 @@ impl Clone for VmmHandle {
 
 #[cfg_attr(feature = "ffi", ffier::export(send))]
 impl VmmHandle {
+    /// Queue a snapshot to the given directory, then exit the VM process.
+    /// Only macOS/HVF supports capture. Pass zero for flags. Resume after
+    /// capture (flag 1) is currently unsupported.
+    pub fn snapshot(&self, path: &str, flags: u32) -> Result<(), VmmError> {
+        #[cfg(target_os = "macos")]
+        {
+            use crate::vmm::snapshot::SnapshotFlags;
+            let flags = match SnapshotFlags::from_bits(flags) {
+                Some(SnapshotFlags::Exit) => SnapshotFlags::Exit,
+                Some(SnapshotFlags::Resume) => return Err(VmmError::FeatureDisabled()),
+                None => return Err(VmmError::InvalidParam()),
+            };
+            self.vm_ctl_tx
+                .send(VmCtl::Snapshot(path.into(), flags))
+                .map_err(|e| VmmError::Internal(format!("snapshot: {e}")))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, flags);
+            Err(VmmError::FeatureDisabled())
+        }
+    }
+
     /// Request a VM pause. Success means the request was queued.
     /// The VMM processes it asynchronously and logs any execution failures.
     ///
@@ -546,6 +587,8 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, VmmError> {
         #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
         None,
         sender.clone(),
+        #[cfg(target_os = "macos")]
+        builder_cfg.restore_from.as_deref(),
         device_manager,
     )
     .map_err(|e| VmmError::BootError(format!("{e:?}")))?;

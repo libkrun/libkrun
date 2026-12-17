@@ -13,6 +13,7 @@ use super::device::{InterruptHandler, InterruptType, VirtioTransportState};
 use super::*;
 use crate::bus::BusDevice;
 use crate::legacy::IrqChip;
+use crate::snapshot::{DeviceState, Snapshottable};
 use utils::{byte_order, eventfd::EventFd};
 use vm_memory::{GuestAddress, GuestMemoryMmap};
 
@@ -56,6 +57,8 @@ impl Display for CreateMmioTransportError {
 /// and inner virtio device.
 pub struct MmioTransport {
     state: VirtioTransportState,
+    name: String,
+    paused_queues: Option<Vec<DeviceQueue>>,
     shm_region_select: u32,
     interrupt: MmioInterrupt,
     device_interrupt: InterruptTransport,
@@ -193,6 +196,8 @@ impl MmioTransport {
         let device_interrupt = interrupt.device_interrupt();
 
         Ok(MmioTransport {
+            name: device_name,
+            paused_queues: None,
             state,
             interrupt,
             device_interrupt,
@@ -411,6 +416,149 @@ impl BusDevice for MmioTransport {
         // constructor.
         // write() is safe to unwrap because the inner syscall is tailored to be safe as well.
         self.interrupt.event().write(1).unwrap();
+        Ok(())
+    }
+}
+
+/// Version of the transport snapshot encoding.
+const TRANSPORT_SNAPSHOT_VERSION: u8 = 3;
+
+/// Resume-critical virtio-mmio negotiation state. The inner device's threads,
+/// fds, and per-port state are rebuilt by re-activation on restore.
+#[derive(bincode::Encode, bincode::Decode)]
+struct TransportState {
+    device_status: u32,
+    acked_features: u64,
+    // virtio-mmio InterruptStatus: an unacked used-buffer IRQ must survive, or
+    // the restored handler reads 0 and never reaps the ring.
+    interrupt_status: u32,
+    queues: Vec<Option<QueueSnapshot>>,
+    // Opaque device-specific state (see `VirtioDevice::save_state`).
+    device: Vec<u8>,
+}
+
+impl Snapshottable for MmioTransport {
+    fn id(&self) -> &str {
+        &self.name
+    }
+
+    fn pause(&mut self) -> Result<(), crate::Error> {
+        if !self.locked_device().is_activated() {
+            return Ok(());
+        }
+        let queues = self
+            .locked_device()
+            .pause()
+            .map_err(|e| crate::Error::Snapshot(format!("{}: {e}", self.name)))?;
+        self.paused_queues = Some(queues);
+        Ok(())
+    }
+
+    fn save(&self) -> Result<DeviceState, crate::Error> {
+        // Snapshot the indices off the paused queues, not the running device.
+        let queues: Vec<Option<QueueSnapshot>> = if self.locked_device().is_activated() {
+            let Some(paused) = &self.paused_queues else {
+                return Err(crate::Error::Snapshot(format!(
+                    "{}: save before pause; the device's workers still own the queues",
+                    self.name
+                )));
+            };
+            paused.iter().map(|dq| Some(dq.queue.snapshot())).collect()
+        } else {
+            Vec::new()
+        };
+        // Separate lets: two `locked_device()` temporaries in one struct literal
+        // would both be live and self-deadlock on the device mutex.
+        let acked_features = self.locked_device().acked_features();
+        let device = self.locked_device().save_state();
+        let state = TransportState {
+            device_status: self.state.device_status,
+            acked_features,
+            interrupt_status: self.interrupt.status() as u32,
+            queues,
+            device,
+        };
+        let bytes = bincode::encode_to_vec(&state, bincode::config::standard())
+            .map_err(|e| crate::Error::Snapshot(e.to_string()))?;
+        Ok(DeviceState {
+            version: TRANSPORT_SNAPSHOT_VERSION,
+            bytes,
+        })
+    }
+
+    fn restore(&mut self, state: &DeviceState) -> Result<(), crate::Error> {
+        if state.version != TRANSPORT_SNAPSHOT_VERSION {
+            return Err(crate::Error::Snapshot(format!(
+                "mmio transport: unsupported state version {}",
+                state.version
+            )));
+        }
+        let (ts, _): (TransportState, _) =
+            bincode::decode_from_slice(&state.bytes, bincode::config::standard())
+                .map_err(|e| crate::Error::Snapshot(format!("mmio transport: {e}")))?;
+
+        self.locked_device().set_acked_features(ts.acked_features);
+        *self.interrupt.0.status.lock().unwrap() = ts.interrupt_status as usize;
+
+        // Reject a short queue list: the zip below would leave the missing queues
+        // zeroed (and not `ready`, so is_valid skips them) and the device would
+        // silently answer nothing.
+        if (ts.device_status & device_status::DRIVER_OK) != 0
+            && ts.queues.len() != self.state.queue_config.len()
+        {
+            return Err(crate::Error::Snapshot(format!(
+                "mmio transport: snapshot has {} queues, device has {}",
+                ts.queues.len(),
+                self.state.queue_config.len()
+            )));
+        }
+
+        let mut queues = VirtioTransportState::create_queues(&self.state.queue_config);
+        for (queue, snapshot) in queues.iter_mut().zip(&ts.queues) {
+            if let Some(snapshot) = snapshot {
+                queue.restore(snapshot);
+            }
+        }
+        // Ring addresses come from an untrusted snapshot; workers `unwrap()`
+        // guest-memory access, so validate before use, don't panic on first kick.
+        for queue in queues.iter().filter(|q| q.ready) {
+            if !queue.is_valid(&self.state.mem) {
+                return Err(crate::Error::Snapshot(
+                    "mmio transport: restored queue failed validation".into(),
+                ));
+            }
+        }
+        self.state.device_status = ts.device_status;
+        self.locked_device().restore_state(&ts.device)?;
+
+        if (ts.device_status & device_status::DRIVER_OK) != 0
+            && !self.locked_device().is_activated()
+        {
+            // Hold the queues for `resume`, which runs after the vCPUs restore
+            // the GIC — a worker started now would raise IRQs the GIC blob wipes.
+            self.paused_queues = Some(self.state.device_queues(queues));
+            self.state.queues = None;
+        } else {
+            self.state.queues = Some(queues);
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self) -> Result<(), crate::Error> {
+        let Some(queues) = self.paused_queues.take() else {
+            return Ok(());
+        };
+        let (mem, interrupt) = (self.state.mem.clone(), self.device_interrupt.clone());
+        self.locked_device()
+            .resume(mem, interrupt, queues)
+            .map_err(|e| crate::Error::Snapshot(format!("{}: device resume: {e:?}", self.name)))?;
+
+        // Kick every queue: the restored eventfds start at 0, and a descriptor
+        // the guest made available but the worker hadn't consumed left no
+        // notification behind (and won't be re-kicked under suppression).
+        for event in self.queue_evts() {
+            let _ = event.write(1);
+        }
         Ok(())
     }
 }

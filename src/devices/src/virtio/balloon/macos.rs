@@ -46,6 +46,10 @@ enum ReclaimRequest {
 }
 
 impl FreePageReclaim {
+    pub(super) fn has_pending_reports(&self) -> bool {
+        self.reclaimer.as_ref().is_some_and(|r| r.in_flight != 0)
+    }
+
     /// Whether a range of a report is to be reclaimed rather than madvise()d.
     fn reclaims(&self, range: &FreeRange) -> bool {
         self.reclaimer.is_some() && reclaimable(range.guest_addr, range.len)
@@ -467,6 +471,7 @@ mod tests {
         };
         assert_eq!((guest_addr, len), (0x40_0000, 2 << 20));
 
+        assert!(dev.balloon.pause().is_err());
         // The guest mustn't get the pages back before they are mapped again.
         dev.handle_reclaim_done();
         assert_eq!(dev.used(), 0);
@@ -484,6 +489,7 @@ mod tests {
         assert!(dev.signaled());
         assert!(dev.worker.try_recv().is_err());
         assert_eq!(dev.in_flight(), 0);
+        assert!(dev.balloon.pause().is_ok());
     }
 
     #[test]

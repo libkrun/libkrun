@@ -4,6 +4,7 @@ use std::thread;
 
 use arch::{IRQ_BASE, IRQ_MAX, MMIO_MEM_START};
 use crossbeam_channel::unbounded;
+use devices::legacy::{GicV3, IrqChipDevice, VcpuList};
 use hvf::HvfVcpu;
 use utils::eventfd::EFD_NONBLOCK;
 use utils::pollable_channel::pollable_channel;
@@ -82,6 +83,9 @@ fn check_terminal_responses(test_name: &str, control: VmCtl) {
             &mut mmio_base,
             IrqAllocator::new(IRQ_BASE, IRQ_MAX, &[]),
         ),
+        intc: Arc::new(Mutex::new(IrqChipDevice::new(Box::new(GicV3::new(
+            Arc::new(VcpuList::new(1)),
+        ))))),
         vm_ctl_tx,
         vm_ctl_rx,
         paused: resume,
@@ -92,6 +96,7 @@ fn check_terminal_responses(test_name: &str, control: VmCtl) {
     match control {
         VmCtl::Pause => vmm.pause().unwrap(),
         VmCtl::Resume => vmm.resume().unwrap(),
+        VmCtl::Snapshot(..) => unreachable!(),
     }
     panic!("VM control returned after a terminal vCPU response");
 }

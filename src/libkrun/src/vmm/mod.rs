@@ -27,6 +27,8 @@ mod linux;
 use crate::vmm::linux::vstate;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub mod snapshot;
 mod terminal;
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
 mod tests;
@@ -187,7 +189,10 @@ pub struct Vmm {
     #[cfg_attr(any(feature = "tee", feature = "aws-nitro"), allow(dead_code))]
     pub(crate) shm_manager: ShmManager,
 
-    // Out-of-band live pause/resume requests: the C API sends `VmCtl` from
+    #[cfg(target_os = "macos")]
+    intc: IrqChip,
+
+    // Out-of-band control requests: the VM handle sends `VmCtl` from
     // another thread; the event loop freezes or wakes the vCPUs. A single
     // channel rather than one eventfd per operation, so the event loop observes
     // the requests in the order they were made. Device worker threads are
@@ -233,6 +238,8 @@ enum VcpuRunState {
 pub enum VmCtl {
     Pause,
     Resume,
+    #[cfg(target_os = "macos")]
+    Snapshot(std::path::PathBuf, snapshot::SnapshotFlags),
 }
 
 impl Vmm {
@@ -351,6 +358,136 @@ impl Vmm {
         }
         self.paused = false;
         Ok(())
+    }
+
+    /// Snapshot the running VM into the directory `path`: vCPU registers, GIC
+    /// state, devices, and guest RAM. The vCPUs are frozen for the duration so
+    /// the captured pieces are mutually consistent.
+    ///
+    /// `flags` selects the post-capture action: `Exit` returns `Ok` (the caller
+    /// terminates the process); `Resume` is not yet implemented.
+    ///
+    /// M1 assumes every configured vCPU is running; a never-powered-on
+    /// secondary would block waiting for its `Snapshotted` response.
+    #[cfg(target_os = "macos")]
+    pub fn snapshot(
+        &mut self,
+        path: &std::path::Path,
+        flags: crate::vmm::snapshot::SnapshotFlags,
+    ) -> std::result::Result<(), crate::vmm::snapshot::SnapErr> {
+        use crate::vmm::snapshot::SnapshotFlags;
+        use crate::vmm::snapshot::{
+            Aarch64VcpuState, MANIFEST_VERSION, Manifest, SectionId, SnapErr, VCPU_SECTION_VERSION,
+            VMSTATE_VERSION, VmstateWriter, VtimerState, write_snapshot,
+        };
+        use crate::vmm::vstate::{VcpuEvent, VcpuResponse};
+        use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
+
+        // Freeze every vCPU, then ask each parked thread to report its own
+        // registers and ICC state: HVF's per-vCPU `hv_gic_*` calls are
+        // thread-affine, so the coordinator can't read ICC on their behalf.
+        self.pause().map_err(SnapErr::State)?;
+        for h in &self.vcpus_handles {
+            h.send_event(VcpuEvent::Snapshot)
+                .map_err(|e| SnapErr::State(format!("vcpu snapshot event: {e:?}")))?;
+        }
+
+        // Don't hold the GIC lock here: each vCPU thread takes it to read its own
+        // (thread-affine) ICC state while producing the response we await below.
+        let mut writer = VmstateWriter::new();
+        for h in &self.vcpus_handles {
+            let (hvf_state, icc) = match h.response_receiver().recv() {
+                Ok(VcpuResponse::Snapshotted(s, icc)) => (*s, icc),
+                Ok(other) => {
+                    return Err(SnapErr::State(format!(
+                        "unexpected vcpu response: {other:?}"
+                    )));
+                }
+                Err(e) => return Err(SnapErr::State(format!("vcpu response: {e:?}"))),
+            };
+            let state = Aarch64VcpuState {
+                gp: hvf_state
+                    .gp
+                    .try_into()
+                    .map_err(|_| SnapErr::State("gp register count".into()))?,
+                sysregs: hvf_state.sysregs,
+                simd: hvf_state
+                    .simd
+                    .try_into()
+                    .map_err(|_| SnapErr::State("simd register count".into()))?,
+                icc,
+                fpcr: hvf_state.fpcr,
+                fpsr: hvf_state.fpsr,
+                vtimer: VtimerState {
+                    mask: hvf_state.vtimer_mask,
+                    offset: hvf_state.vtimer_offset,
+                },
+                host_counter: hvf_state.host_counter,
+            };
+            writer.section(SectionId::Vcpu, VCPU_SECTION_VERSION, &state.to_bytes());
+        }
+        // Quiesce every device first: the vCPUs are frozen but device workers
+        // aren't, and they own the live queue indices. Also stops anything from
+        // writing guest RAM before it's dumped.
+        for dev in self.mmio_device_manager.snapshottables() {
+            let mut dev = dev.lock().unwrap();
+            dev.pause()
+                .map_err(|e| SnapErr::State(format!("device {}: {e:?}", dev.id())))?;
+        }
+
+        // GIC after pause: a worker completing during `pause` raises an IRQ the
+        // blob would otherwise miss, hanging the restored guest.
+        let gic = self
+            .intc
+            .lock()
+            .unwrap()
+            .save_gic_state()
+            .map_err(|e| SnapErr::State(format!("gic state: {e:?}")))?;
+        writer.section(SectionId::Gic, 1, &gic);
+
+        // Per-device sections in registration order, framed as
+        // [id_len u16][id][device bytes] with the device's own section version.
+        // Device kind is not unique (two virtio-fs devices are both "fs"), so
+        // restore matches by position; the manifest records the ordered kinds as
+        // the topology the restore config must reproduce.
+        let mut device_kinds = Vec::new();
+        for dev in self.mmio_device_manager.snapshottables() {
+            let dev = dev.lock().unwrap();
+            let state = dev
+                .save()
+                .map_err(|e| SnapErr::State(format!("device {}: {e:?}", dev.id())))?;
+            device_kinds.push(dev.id().to_string());
+            let id = dev.id().as_bytes();
+            let mut payload = Vec::with_capacity(2 + id.len() + state.bytes.len());
+            payload.extend_from_slice(&(id.len() as u16).to_le_bytes());
+            payload.extend_from_slice(id);
+            payload.extend_from_slice(&state.bytes);
+            writer.section(SectionId::Device, state.version, &payload);
+        }
+        let vmstate = writer.finish();
+
+        // Manifest + on-disk layout (guest RAM dumped by write_snapshot).
+        let mem_bytes: u64 = self.guest_memory.iter().map(|r| r.len()).sum();
+        let manifest = Manifest {
+            manifest_version: MANIFEST_VERSION,
+            libkrun_version: env!("CARGO_PKG_VERSION").to_string(),
+            arch: "aarch64".to_string(),
+            backend: "hvf".to_string(),
+            mem_size_mib: (mem_bytes / (1 << 20)) as usize,
+            vcpu_count: self.vcpus_handles.len() as u8,
+            vmstate_version: VMSTATE_VERSION,
+            devices: device_kinds,
+        };
+        write_snapshot(path, &manifest, &vmstate, &self.guest_memory)?;
+
+        match flags {
+            // The vCPUs are frozen; the caller terminates the process.
+            SnapshotFlags::Exit => Ok(()),
+            // Resuming frozen vCPUs (unpark + restore vtimer) is a later step.
+            SnapshotFlags::Resume => Err(SnapErr::State(
+                "snapshot resume is not yet implemented".into(),
+            )),
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -622,6 +759,14 @@ impl Subscriber for Vmm {
                 let res = match req {
                     VmCtl::Pause => self.pause(),
                     VmCtl::Resume => self.resume(),
+                    #[cfg(target_os = "macos")]
+                    VmCtl::Snapshot(ref path, flags) => match self.snapshot(path, flags) {
+                        Ok(()) => self.stop(i32::from(FC_EXIT_CODE_OK)),
+                        Err(e) => {
+                            error!("snapshot failed: {e:?}");
+                            self.stop(i32::from(FC_EXIT_CODE_GENERIC_ERROR));
+                        }
+                    },
                 };
                 if let Err(e) = res {
                     error!("vm {req:?} failed: {e}");
