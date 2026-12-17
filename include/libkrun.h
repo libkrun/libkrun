@@ -47,6 +47,7 @@ typedef void* KrunVhostUserDevice;
 typedef void* KrunDisplayBackend;
 typedef void* KrunGpuDevice;
 typedef void* KrunInputDevice;
+typedef void* KrunEventRx;
 typedef void* KrunAttachDevice; /* KrunRtcDevice | KrunFsDevice | KrunConsoleDevice | KrunBlockDevice | KrunNetDevice | KrunGpuDevice | KrunInputDevice | KrunVhostUserDevice | KrunBalloonDevice | KrunRngDevice | KrunVsockDevice */
 typedef void* KrunDeviceManager; /* KrunMmioDeviceManager | KrunPciDeviceManager */
 typedef void* KrunError; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunVtableError */
@@ -55,7 +56,7 @@ typedef void* KrunPushStr; /* KrunVtablePushStr */
 #ifndef KRUN_PRIMITIVES_DEFINED
 #define KRUN_PRIMITIVES_DEFINED
 
-typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice */
+typedef void* KrunObject; /* KrunConfigurationError | KrunPayloadError | KrunStartError | KrunVmControlError | KrunLogError | KrunMmioDeviceManager | KrunPciDeviceManager | KrunFsDevice | KrunConsoleDevice | KrunConsoleBuilder | KrunFsOverlay | KrunPayload | KrunNitroConfig | KrunVmmBuilder | KrunVmm | KrunVmmHandle | KrunBalloonDevice | KrunRngDevice | KrunRtcDevice | KrunVsockDevice | KrunBlockDevice | KrunNetDevice | KrunDisplayInfoBuilder | KrunVhostUserDevice | KrunDisplayBackend | KrunGpuDevice | KrunInputDevice | KrunEventRx */
 
 typedef uint64_t KrunResult;
 #define KRUN_RESULT_SUCCESS 0
@@ -1312,6 +1313,32 @@ typedef KrunInputDevice (*krun_input_device_new_from_fd_fn)(int input_fd, KrunEr
 
 void krun_input_device_destroy(KrunInputDevice handle);
 typedef void (*krun_input_device_destroy_fn)(KrunInputDevice handle);
+
+#if (defined(__unix__) || defined(__APPLE__))
+/* ========================================================================
+ * EventRx
+ * ======================================================================== */
+
+/**
+ * Wraps a descriptor that becomes readable when the event fires.
+ *
+ * The caller retains ownership and keeps the descriptor open while the
+ * returned value is in use. A positive `read_size` gives the number of
+ * bytes to request per read when draining (8 for an eventfd) and requires
+ * the descriptor to remain nonblocking. With `read_size` set to 0, the
+ * consumer only waits for readiness and the caller resets the descriptor.
+ * `flags` is reserved and must be 0.
+ *
+ * # Panics
+ *
+ * Panics if `flags` is nonzero or `read_size` exceeds 8.
+ */
+KrunEventRx krun_event_rx_from_fd(int fd, size_t read_size, uint64_t flags);
+typedef KrunEventRx (*krun_event_rx_from_fd_fn)(int fd, size_t read_size, uint64_t flags);
+
+void krun_event_rx_destroy(KrunEventRx handle);
+typedef void (*krun_event_rx_destroy_fn)(KrunEventRx handle);
+#endif
 
 /* ========================================================================
  * DeviceManager (dispatch)

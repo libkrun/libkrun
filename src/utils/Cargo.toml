@@ -7,13 +7,17 @@ description = "Utility helpers for libkrun"
 license = "Apache-2.0"
 repository = "https://github.com/containers/libkrun"
 
+[features]
+ffi = ["dep:ffier"]
+
 [dependencies]
+ffier = { workspace = true, optional = true }
 bitflags = "1.2.0"
 log = "0.4.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = ">=0.2.85"
-nix = "0.30.1"
+nix = { version = "0.30.1", features = ["fs"] }
 vmm-sys-util = "0.15"
 crossbeam-channel = ">=0.5.15"
 
