@@ -249,6 +249,7 @@ endif
 endif
 	cp target/release/$(KRUN_BASE_$(OS)) $(LIBRARY_RELEASE_$(OS))
 	cp target/release/$(KRUN_INIT_BASE_$(OS)) target/release/$(KRUN_INIT_BINARY_$(OS))
+	ln -sf $(KRUN_INIT_BINARY_$(OS)) target/release/$(KRUN_INIT_SONAME_$(OS))
 
 $(LIBRARY_DEBUG_$(OS)): $(INIT_BINARY_BSD)
 	cargo build -p libkrun $(FEATURE_FLAGS)
@@ -261,6 +262,7 @@ ifeq ($(TDX),1)
 endif
 	cp target/debug/$(KRUN_BASE_$(OS)) $(LIBRARY_DEBUG_$(OS))
 	cp target/debug/$(KRUN_INIT_BASE_$(OS)) target/debug/$(KRUN_INIT_BINARY_$(OS))
+	ln -sf $(KRUN_INIT_BINARY_$(OS)) target/debug/$(KRUN_INIT_SONAME_$(OS))
 
 libkrun.pc: libkrun.pc.in Makefile
 	rm -f $@ $@-t

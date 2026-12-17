@@ -188,6 +188,19 @@ fn build_rust_init() -> PathBuf {
 }
 
 fn main() {
+    let major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap();
+    match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+        "linux" => println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libkrun_init.so.{major}"),
+        "macos" => {
+            let minor = env::var("CARGO_PKG_VERSION_MINOR").unwrap();
+            let patch = env::var("CARGO_PKG_VERSION_PATCH").unwrap();
+            println!(
+                "cargo:rustc-cdylib-link-arg=-Wl,-install_name,libkrun_init.{major}.dylib,-compatibility_version,{major}.0.0,-current_version,{major}.{minor}.{patch}"
+            );
+        }
+        _ => {}
+    }
+
     let init_binary_path = env::var_os("KRUN_INIT_BINARY_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(build_rust_init);
