@@ -550,8 +550,12 @@ impl Relay {
                 if !can_read_input && !self.tty {
                     return None;
                 }
-                // poll still reports a terminal hangup when no read events are requested.
-                let events = if can_read_input { libc::POLLIN } else { 0 };
+                // macOS ignores poll entries with an empty event mask.
+                let events = if can_read_input {
+                    libc::POLLIN
+                } else {
+                    libc::POLLHUP
+                };
                 fds.push(pollfd(fd.as_fd(), events));
                 Some(fds.len() - 1)
             });
