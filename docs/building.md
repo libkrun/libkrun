@@ -2,6 +2,16 @@
 
 All builds go through the top-level `Makefile`, which handles feature flag configuration, platform detection, and cross-compilation toolchains.
 
+The default installation provides two libraries with independent ABIs.
+
+| Library | Linux soname | macOS install name | C header |
+| --- | --- | --- | --- |
+| VMM | `libkrun.so.2` | `libkrun.2.dylib` | [libkrun.h](../include/libkrun.h) |
+| Guest init configuration | `libkrun_init.so.0` | `libkrun_init.0.dylib` | [libkrun_init.h](../include/libkrun_init.h) |
+
+Use `pkg-config --cflags --libs libkrun` to build a C application against
+the VMM. Add `libkrun_init` to the command if you also use the guest init API.
+
 The libkrun 2.0 development branch requires **libkrunfw ABI 6** for bundled
 kernels, including SEV/TDX variants. `Payload::load_krunfw()` checks the exported
 `krunfw_get_version()` before accessing kernel data and rejects any value other
