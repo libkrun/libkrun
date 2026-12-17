@@ -5,7 +5,7 @@ authors = ["The libkrun Authors"]
 edition = "2024"
 description = "Apple Hypervisor.framework backend for libkrun"
 license = "Apache-2.0"
-repository = "https://github.com/containers/libkrun"
+repository = "https://github.com/libkrun/libkrun"
 
 [dependencies]
 crossbeam-channel = ">=0.5.15"

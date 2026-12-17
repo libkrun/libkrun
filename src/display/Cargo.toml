@@ -4,7 +4,7 @@ description = "Display backend traits and values for libkrun"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/containers/libkrun"
+repository = "https://github.com/libkrun/libkrun"
 
 [dependencies]
 bitflags = "2.10.0"

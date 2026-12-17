@@ -6,7 +6,7 @@ edition = "2024"
 description = "A dynamic library providing Virtualization-based process isolation capabilities"
 build = "build.rs"
 license = "Apache-2.0"
-repository = "https://github.com/containers/libkrun"
+repository = "https://github.com/libkrun/libkrun"
 
 [features]
 tee = ["devices/tee", "arch/tee"]

@@ -4,7 +4,7 @@ version = "0.1.0-2.0.0-dev"
 edition = "2024"
 description = "PID-1 init binary for libkrun guest VMs"
 license = "Apache-2.0"
-repository = "https://github.com/containers/libkrun"
+repository = "https://github.com/libkrun/libkrun"
 
 [[bin]]
 name = "krun-init"
