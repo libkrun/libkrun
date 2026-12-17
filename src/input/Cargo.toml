@@ -7,6 +7,6 @@ license = "Apache-2.0"
 repository = "https://github.com/libkrun/libkrun"
 
 [dependencies]
-utils = { package = "krun-utils", version = "=0.1.0-2.0.0-dev", path = "../utils" }
+utils = { package = "krun-utils", version = "=0.1.0-2.0.0", path = "../utils" }
 ffier = { workspace = true }
 thiserror = "2.0.12"

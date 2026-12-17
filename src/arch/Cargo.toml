@@ -1,6 +1,6 @@
 [package]
 name = "krun-arch"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 authors = ["The libkrun Authors"]
 edition = "2024"
 description = "Architecture-specific VM support for libkrun"
@@ -20,11 +20,11 @@ vm-memory = { version = "0.18.0", default-features = false, features = ["backend
 vmm-sys-util = "0.15"
 zerocopy = "0.8.26"
 
-arch_gen = { package = "krun-arch-gen", version = "=0.1.0-2.0.0-dev", path = "../arch_gen" }
-utils = { package = "krun-utils", version = "=0.1.0-2.0.0-dev", path = "../utils" }
+arch_gen = { package = "krun-arch-gen", version = "=0.1.0-2.0.0", path = "../arch_gen" }
+utils = { package = "krun-utils", version = "=0.1.0-2.0.0", path = "../utils" }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-smbios = { package = "krun-smbios", version = "=0.1.0-2.0.0-dev", path = "../smbios" }
+smbios = { package = "krun-smbios", version = "=0.1.0-2.0.0", path = "../smbios" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 kvm-bindings = { version = "0.14.1", features = ["fam-wrappers"] }
@@ -35,7 +35,7 @@ tdx = { version = "0.1.2", optional = true }
 linux-loader = { version = "0.14.0", features = ["elf"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-whp = { package = "krun-whp", version = "=0.1.0-2.0.0-dev", path = "../whp" }
+whp = { package = "krun-whp", version = "=0.1.0-2.0.0", path = "../whp" }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_Hypervisor",
@@ -43,4 +43,4 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
-utils = { package = "krun-utils", version = "=0.1.0-2.0.0-dev", path = "../utils" }
+utils = { package = "krun-utils", version = "=0.1.0-2.0.0", path = "../utils" }
