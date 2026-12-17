@@ -1169,7 +1169,7 @@ impl FileSystem for PassthroughFs {
             let added = add_entry(dir_entry, entry);
             // The kernel never sees an entry that is not added, so it never forgets it.
             if !matches!(added, Ok(n) if n > 0) {
-                forget_one(&mut self.inodes.write().unwrap(), looked_up, 1);
+                self.forget(ctx, looked_up, 1);
             }
             added
         })
