@@ -1,6 +1,6 @@
 [package]
 name = "krun-devices"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 authors = ["The libkrun Authors"]
 edition = "2024"
 
@@ -41,9 +41,9 @@ zerocopy = { version = "0.8.26", optional = true, features = ["derive"] }
 krun_display = { package = "krun-display", version = "0.1.0", path = "../display", optional = true }
 krun_input = { package = "krun-input", version = "0.1.0", path = "../input", optional = true }
 
-arch = { package = "krun-arch", version = "=0.1.0-2.0.0-dev", path = "../arch" }
-utils = { package = "krun-utils", version = "=0.1.0-2.0.0-dev", path = "../utils" }
-polly = { package = "krun-polly", version = "=0.1.0-2.0.0-dev", path = "../polly" }
+arch = { package = "krun-arch", version = "=0.1.0-2.0.0", path = "../arch" }
+utils = { package = "krun-utils", version = "=0.1.0-2.0.0", path = "../utils" }
+polly = { package = "krun-polly", version = "=0.1.0-2.0.0", path = "../polly" }
 rutabaga_gfx = { version = "0.1.90", optional = true }
 imago = { version = "0.2.6", default-features = false, features = ["sync", "vm-memory"] }
 
@@ -52,7 +52,7 @@ nix = { version = "0.30.1", features = ["ioctl", "net", "poll", "socket", "fs", 
 vm-memory = { version = "0.18", default-features = false, features = ["backend-mmap", "rawfd"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-hvf = { package = "krun-hvf", version = "=0.1.0-2.0.0-dev", path = "../hvf" }
+hvf = { package = "krun-hvf", version = "=0.1.0-2.0.0", path = "../hvf" }
 lru = ">=0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -65,7 +65,7 @@ vmm-sys-util = "0.15"
 vm-fdt = ">= 0.2.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-whp = { package = "krun-whp", version = "=0.1.0-2.0.0-dev", path = "../whp" }
+whp = { package = "krun-whp", version = "=0.1.0-2.0.0", path = "../whp" }
 vm-memory = { version = "0.18", default-features = false, features = ["backend-mmap"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",

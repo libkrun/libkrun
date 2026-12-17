@@ -1,6 +1,6 @@
 [package]
 name = "krun-cpuid"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 authors = ["The libkrun Authors"]
 edition = "2024"
 description = "CPUID handling for libkrun"

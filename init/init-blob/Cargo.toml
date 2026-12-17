@@ -1,6 +1,6 @@
 [package]
 name = "krun-init-blob"
-version = "0.1.0-2.0.0-dev"
+version = "0.1.0-2.0.0"
 edition = "2024"
 description = "Default init binary blob for libkrun guests"
 license = "Apache-2.0"
@@ -22,9 +22,9 @@ ffi = ["dep:libkrun-via-cdylib", "krun-init-common/ffi"]
 
 [dependencies]
 ffier = { workspace = true }
-krun-init-common = { path = "../common" }
-krun = { path = "../../src/libkrun", package = "libkrun", optional = true }
-libkrun-via-cdylib = { path = "../../bindings/libkrun-via-cdylib", optional = true }
+krun-init-common = { version = "=0.1.0-2.0.0", path = "../common" }
+krun = { package = "libkrun", version = "=2.0.0", path = "../../src/libkrun", optional = true }
+libkrun-via-cdylib = { version = "=2.0.0", path = "../../bindings/libkrun-via-cdylib", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
