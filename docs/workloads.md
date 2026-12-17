@@ -1,8 +1,9 @@
 # Common Workload Models & Use Cases
 
-Over time, `libkrun`'s scope has grown from a specialized container isolation library into a versatile microVM engine supporting diverse virtualization workloads. With the 2.0 architecture, `libkrun` is designed to be fully modular, replacing monolithic VM context setup with explicit, composable primitives (`Payload`, `MmioDeviceManager`, `FsOverlay`, `krun_init_blob::Config`, and individual virtio device models).
-
-This allows callers to combine and configure components independently. This document describes the primary use-case patterns and downstream consumers that `libkrun` actively supports. This list is **non-exhaustive** — these building blocks can be mixed and matched to suit new or custom virtualization workloads.
+Choose the boot source and devices to suit the workload. For example, a disk
+image can supply its own kernel and init system, while a container runtime
+can combine the kernel from libkrunfw with a host directory and krun-init.
+See the [VM lifecycle guide](vm-lifecycle.md) for how to assemble a VM.
 
 ---
 
@@ -12,7 +13,7 @@ Provides virtualization-based isolation for standard OCI container workloads (e.
 
 - **Boot Source**: `Payload::load_krunfw()` (bundled Linux kernel provided by `libkrunfw`).
 - **Guest PID 1**: Statically-linked guest binary (`init/init-binary`) embedded directly in the host crate `krun-init-blob`.
-- **Configuration**: Guest parameters (argv, environment, working directory, rlimits, mounts) constructed using `krun_init_blob::Builder` or parsed directly from OCI `config.json` via `Builder::from_oci_json()`.
+- **Configuration**: Guest parameters (argv, environment, working directory, rlimits, mounts) constructed using `krun_init::Builder` or parsed directly from OCI `config.json` via `Builder::from_oci_json()`.
 - **Filesystem**: Root filesystem mapped via `FsDevice` (virtiofs) with in-memory injection of the init binary (`/init.krun`) and configuration (`/.krun_config`) via `FsOverlay`.
 - **Networking**: Transparent Socket Impersonation (TSI) via `VsockDevice` (zero-configuration host network sharing) or virtual network interface via `NetDevice` paired with `passt` or `gvproxy`.
 - **Running-container control (Unix hosts)**: A runtime can configure `Builder::control_socket`, apply the init configuration with `Config::apply_with_vsock`, and connect with `Controller::open`. `Controller::exec_pipes` or `exec_tty` supplies the process and terminal operations needed for `podman exec` and health checks; `Controller::signal_entrypoint` supplies the workload signal needed for `podman stop`. The runtime must retain the control socket path and wire these calls into its container lifecycle. With `Builder::workload_as_pid1(true)`, a detached helper serves the channel after init execs the workload.

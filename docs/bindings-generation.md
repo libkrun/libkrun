@@ -34,8 +34,8 @@ Building with `--features ffi` generates machine-readable JSON schemas in `targe
 Rust applications can consume `libkrun` and `krun-init-blob` in two ways:
 
 1. **Direct Static Linking (In-Process Rust Crates)**:
-   - Depend directly on the `krun` crate.
-   - Depend on `krun-init-blob` with its default `krun` feature for compile-time type integration with `krun::FsOverlay` and `krun::Payload`.
+   - Use the `libkrun` package in Cargo and import it as `krun` in Rust.
+   - For guest init, use the `krun-init-blob` package and import it as `krun_init`. Its default `krun` feature lets you apply a `krun_init::Config` directly to a `krun::FsOverlay` and a `krun::Payload`.
    - Zero FFI overhead and full compiler type safety.
 
 2. **Shared-Library Clients**:

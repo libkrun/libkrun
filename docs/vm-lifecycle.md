@@ -1,13 +1,40 @@
 # VM Lifecycle
 
-In libkrun 2.0, the VM lifecycle is structured around explicit configuration objects: **Payload**, **MmioDeviceManager**, **FsOverlay**, **krun_init_blob::Config**, and **VmmBuilder**.
+In libkrun 2.0, a `VmmBuilder` combines a boot payload, devices and machine
+settings into a VM. Guests using krun-init also need an init configuration.
+
+## Porting from 1.x
+
+The 2.0 C API replaces the numeric context ID with separate handles for the
+VM builder, boot payload and devices. Rebuild your application against
+[libkrun.h](../include/libkrun.h). If you use krun-init, also include
+[libkrun_init.h](../include/libkrun_init.h) and link with `-lkrun_init`.
+
+| 1.x call | 2.0 equivalent |
+| --- | --- |
+| `krun_create_ctx` | Create a builder with `krun_vmm_builder_new` and a device manager with `krun_mmio_device_manager_new`. |
+| `krun_set_vm_config` | Set `krun_vmm_builder_vcpus` and `krun_vmm_builder_ram_mib` separately. |
+| `krun_set_kernel`, `krun_set_firmware` | Use `krun_payload_load_external` or `krun_payload_load_firmware`. For the bundled kernel, call `krun_payload_load_krunfw` explicitly. |
+| `krun_set_root`, `krun_add_disk` | Create a filesystem with `krun_fs_device_new` or a disk with `krun_block_device_new`. Add it to the device manager with `krun_mmio_device_manager_add`. |
+| `krun_set_exec`, `krun_set_env`, `krun_set_workdir` | Use `krun_init_config_builder` to configure the process. Pass the executable as the first argument, build the configuration and apply it to the filesystem overlay and payload. |
+| `krun_start_enter` | Pass the payload and devices to the VM builder, call `krun_vmm_builder_build`, then call `krun_vmm_run_and_exit`. |
+
+Add the console and vsock devices explicitly if the guest needs them.
+The [chroot_vm example](../examples/chroot_vm.c) shows the complete setup,
+including how to check `KrunError` and `KrunInitError` after fallible calls.
+Follow the ownership annotations in the headers. A call can consume a handle
+even on failure. Keep the applied `KrunInitConfig` alive for the lifetime
+of the VM because the overlay borrows its contents.
+
+For the bundled kernel, upgrade to [libkrunfw ABI 6](building.md). If you
+use TSI with an external kernel, the kernel must support TSIv4.
 
 ---
 
 ## Lifecycle Overview
 
 1. **Payload Definition**: Configure the boot source (`load_krunfw`, `load_external`, `load_firmware`, `nitro_enclave`, `load_krunfw_tee`, ...).
-2. If you are using krun-init, construct `krun_init_blob::Config` (args, env, rlimits, workdir, OCI spec) and apply it to an `FsOverlay`.
+2. If you are using krun-init, construct `krun_init::Config` (args, env, rlimits, workdir, OCI spec) and apply it to an `FsOverlay` and the payload.
 3. **Device Setup**: Populate `MmioDeviceManager` with devices (`ConsoleDevice`, `FsDevice`, `NetDevice`, `BlockDevice`, `VsockDevice`, etc.).
 4. **VMM Assembly**: Configure `VmmBuilder` (vCPUs, RAM size, payload, MMIO devices, irqchip).
 5. **Execution & Control**: Build `Vmm` and call `vmm.run_and_exit()` (or manage via `VmmHandle`).
@@ -27,7 +54,7 @@ The `Payload` specifies what kernel or firmware image the VM boots into:
 
 When running container or process-isolation workloads:
 1. Create an `FsOverlay` (C API: `krun_fs_overlay_new()`).
-2. Build a `krun_init_blob::Config` using `krun_init_blob::Builder` (or `Builder::from_oci_json()`). The C API represents it with a `KrunInitConfig` handle.
+2. Build a `krun_init::Config` using `krun_init::Config::builder()` or `krun_init::Builder::from_oci_json()`. The C API represents it with a `KrunInitConfig` handle.
 3. Call `config.apply(&mut overlay, &mut payload)` (C API: `krun_init_config_apply()`).
    - Injects the compiled `init.krun` binary into `/init.krun`.
    - Injects `.krun_config` containing argv, env, rlimits, mounts, etc.
