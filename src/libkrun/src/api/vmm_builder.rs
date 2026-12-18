@@ -865,4 +865,36 @@ mod tests {
             Err(VmControlError::Disconnected)
         ));
     }
+
+    #[cfg(all(feature = "gpu", not(any(feature = "tee", feature = "aws-nitro"))))]
+    #[test]
+    fn duplicate_gpu_shm_is_rejected() {
+        use std::path::Path;
+
+        use crate::api::{DisplayBackend, GpuCapset, GpuDevice, MmioDeviceManager};
+
+        let mut devices = MmioDeviceManager::new();
+        for _ in 0..2 {
+            let mut gpu = GpuDevice::new(GpuCapset::empty()).unwrap();
+            gpu.set_display_backend(DisplayBackend::new_noop());
+            devices.add(gpu);
+        }
+
+        let mut builder = VmmBuilder::new();
+        builder
+            .vcpus(1)
+            .unwrap()
+            .ram_mib(1)
+            .unwrap()
+            .payload(Payload::load_firmware(Path::new("unused"), "").unwrap())
+            .devices(devices);
+
+        let Err(ConfigurationError::Internal(err)) = builder.build() else {
+            panic!("expected DuplicatedGpuRegion error");
+        };
+        assert!(
+            err.to_string().contains("DuplicatedGpuRegion"),
+            "unexpected error: {err}"
+        );
+    }
 }

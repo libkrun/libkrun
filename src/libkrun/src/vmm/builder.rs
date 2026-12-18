@@ -825,7 +825,16 @@ pub fn build_microvm(
     }
     let fs_shm_sizes: Vec<Option<usize>> = requirements.iter().map(|r| r.shm_size).collect();
     #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-    let gpu_shm_size = requirements.iter().filter_map(|r| r.gpu_shm).next();
+    let gpu_shm_size = {
+        let mut gpu_shms = requirements.iter().filter_map(|r| r.gpu_shm);
+        let size = gpu_shms.next();
+        if gpu_shms.next().is_some() {
+            return Err(StartMicrovmError::ShmCreate(
+                device_manager::shm::Error::DuplicatedGpuRegion,
+            ));
+        }
+        size
+    };
     #[cfg(not(any(feature = "gpu", feature = "vhost-user")))]
     let gpu_shm_size: Option<usize> = None;
     let use_vhost_user = requirements.iter().any(|r| r.process_shareable_memory);
