@@ -30,9 +30,9 @@ resolver = "2"
 #panic = "abort"
 
 [workspace.dependencies]
-ffier = "0.4.0"
-ffier-builtins = "0.4.0"
-ffier-gen-rust-client = "0.4.0"
+ffier = "0.4.1"
+ffier-builtins = "0.4.1"
+ffier-gen-rust-client = "0.4.1"
 
 [profile.release]
 #panic = "abort"

@@ -12,7 +12,7 @@ use std::os::fd::RawFd;
 #[cfg(not(target_os = "windows"))]
 use std::os::fd::{AsRawFd, BorrowedFd};
 #[cfg(all(feature = "net", target_os = "windows"))]
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::io::OwnedSocket;
 #[cfg(target_os = "windows")]
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::path::{Path, PathBuf};
@@ -2019,15 +2019,12 @@ impl NetDevice {
     #[cfg(windows)]
     pub fn new_unixstream_handle(
         id: &str,
-        handle: OwnedHandle,
+        socket: OwnedSocket,
         mac: [u8; 6],
         features: u32,
         flags: NetFlags,
     ) -> Result<Self, ConfigurationError> {
         use devices::virtio::net::device::VirtioNetBackend;
-        use std::os::windows::io::{FromRawSocket, IntoRawHandle, OwnedSocket, RawSocket};
-        // The FFI transfers the socket as an owned handle, but Winsock requires closesocket.
-        let socket = unsafe { OwnedSocket::from_raw_socket(handle.into_raw_handle() as RawSocket) };
         Self::check_stream_flags(flags)?;
         Self::new_inner(id, VirtioNetBackend::UnixstreamFd(socket), mac, features)
     }

@@ -336,9 +336,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ffier"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a688d083f7f81b589696bcd1bffecc67397ead00bc00536b1a021418d8292ef"
+checksum = "faab99b0c8f19960b041f0721c9e0dca2e032e8930d1e4ea7c8eafebb85d595f"
 dependencies = [
  "ffier-bridge",
  "ffier-builtins",
@@ -348,18 +348,18 @@ dependencies = [
 
 [[package]]
 name = "ffier-bridge"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "638f510deaf6ad42a49030d473342007fa574cb5e357d63cb3c0ad0de4967608"
+checksum = "51924b669bfccb22db0e304e666a12fb1de742cbf725b4f84927885bad9c2fd4"
 dependencies = [
  "ffier-rt",
 ]
 
 [[package]]
 name = "ffier-builtins"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eaabecebfb3a6e3244e87a10cd20ecc03e6e21e78f91dbe6cf3326ee3f0e94de"
+checksum = "9282fde5de0d4304b672f34d5358017cb929e4a67d9cc3fd6d0be67f1647b474"
 dependencies = [
  "ffier-impl",
  "ffier-rt",
@@ -367,9 +367,9 @@ dependencies = [
 
 [[package]]
 name = "ffier-gen-rust-client"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ee1511a8a4ecee3c77a778e8bed40b3b880b7b10a2e1527aa4985232be49b82"
+checksum = "62733fefbedb64264968584ce8f4e5105917adadd458eb7af648ae898a24b2e7"
 dependencies = [
  "ffier-schema",
  "serde_json",
@@ -377,9 +377,9 @@ dependencies = [
 
 [[package]]
 name = "ffier-impl"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9976a23bd8e2ff64b8711761142fc0969a045c7d93fce431bf08af873f8c87b9"
+checksum = "a9b58f2b19b162a1cf128f1217db8d3e422ce6c2e6fc8c1b2787eff024e6b2fa"
 dependencies = [
  "ffier-schema",
  "proc-macro2",
@@ -390,15 +390,15 @@ dependencies = [
 
 [[package]]
 name = "ffier-rt"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcc1b6c3805d8b20db7ac0a2dbcb01c899ad670b3483cb4888cb0fdd176bea31"
+checksum = "d6b997a692b7db2b40bb71ed5303eae8bfac7116d404fadbed31c45d208a3eb1"
 
 [[package]]
 name = "ffier-schema"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43a9a807e7e641308fef2135e50fa5bc2edd6e8df132999f212c7f7416898404"
+checksum = "12046b7d083709edf2b91d6c208c5c3705fe2208f12f5355f8633f8bce166a14"
 dependencies = [
  "serde",
  "serde_json",

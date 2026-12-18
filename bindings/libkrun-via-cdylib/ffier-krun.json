@@ -431,13 +431,13 @@
       },
       "bless": "owned_fd"
     },
-    "OwnedHandle": {
+    "OwnedSocket": {
       "kind": {
         "alias": {
-          "alias_of": "RawHandle"
+          "alias_of": "RawSocket"
         }
       },
-      "bless": "owned_handle"
+      "bless": "owned_socket"
     },
     "Path": {
       "kind": {
@@ -508,6 +508,14 @@
         }
       },
       "bless": "raw_handle"
+    },
+    "RawSocket": {
+      "kind": {
+        "primitive": {
+          "c_type": "SOCKET"
+        }
+      },
+      "bless": "raw_socket"
     },
     "Rect": {
       "kind": {
@@ -3154,9 +3162,9 @@
               "ref_kind": "shared"
             },
             {
-              "name": "handle",
+              "name": "socket",
               "param_kind": "regular",
-              "type": "OwnedHandle"
+              "type": "OwnedSocket"
             },
             {
               "name": "mac",

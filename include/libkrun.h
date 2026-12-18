@@ -12,6 +12,7 @@
 #ifndef _WIN32
 #include <sys/types.h>
 #else
+#include <winsock2.h>
 #include <windows.h>
 #define ssize_t intptr_t
 #endif
@@ -1189,8 +1190,8 @@ typedef KrunNetDevice (*krun_net_device_new_tap_fn)(KrunStr id, KrunStr tap_name
  * Create a net device from a connected Winsock socket. Ownership transfers
  * to the device even if configuration fails.
  */
-KrunNetDevice krun_net_device_new_unixstream_handle(KrunStr id, HANDLE handle /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
-typedef KrunNetDevice (*krun_net_device_new_unixstream_handle_fn)(KrunStr id, HANDLE handle /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+KrunNetDevice krun_net_device_new_unixstream_handle(KrunStr id, SOCKET socket /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
+typedef KrunNetDevice (*krun_net_device_new_unixstream_handle_fn)(KrunStr id, SOCKET socket /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 #endif
 
 void krun_net_device_destroy(KrunNetDevice handle);
