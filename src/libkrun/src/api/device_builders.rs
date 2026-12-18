@@ -3,8 +3,6 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::io::IsTerminal;
 use std::marker::PhantomData;
-#[cfg(feature = "blk")]
-use std::num::NonZeroUsize;
 #[cfg(all(any(feature = "net", feature = "gpu"), not(target_os = "windows")))]
 use std::os::fd::OwnedFd;
 #[cfg(target_os = "linux")]
@@ -1761,8 +1759,7 @@ pub struct BlockDevice {
     is_read_only: bool,
     direct_io: bool,
     sync_mode: SyncMode,
-    parallel_reads: bool,
-    read_pool_size: Option<NonZeroUsize>,
+    num_queues: usize,
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(send, cfg = "feature = \"blk\""))]
@@ -1771,7 +1768,7 @@ impl BlockDevice {
     /// Create a new block device.
     ///
     /// Defaults to read-write (`read_only = false`), cached I/O (`direct_io = false`),
-    /// [`SyncMode::Relaxed`], and serialized reads (`parallel_reads = false`).
+    /// and [`SyncMode::Relaxed`].
     pub fn new(
         id: &str,
         disk_image_path: &Path,
@@ -1784,8 +1781,7 @@ impl BlockDevice {
             is_read_only: false,
             direct_io: false,
             sync_mode: SyncMode::default(),
-            parallel_reads: false,
-            read_pool_size: None,
+            num_queues: 1,
         })
     }
 
@@ -1807,21 +1803,26 @@ impl BlockDevice {
         self.sync_mode = sync_mode;
     }
 
-    /// Serve guest reads on a host thread pool with out-of-order completion.
+    /// Set the number of virtio request queues (VIRTIO_BLK_F_MQ).
     ///
-    /// Disabled by default. Writes, flushes, and discards stay on the device thread.
-    /// The pool size is automatic unless overridden with [`set_read_pool_size`](Self::set_read_pool_size).
-    pub fn set_parallel_reads(&mut self, enabled: bool) {
-        self.parallel_reads = enabled;
+    /// Values are clamped to 1..=63. Queues only take effect for guests whose
+    /// drivers negotiate multiqueue; other guests use the first queue.
+    pub fn set_num_queues(&mut self, num_queues: usize) {
+        self.num_queues = num_queues;
     }
 
-    /// Set the requested number of worker threads for parallel reads.
-    ///
-    /// Only applies when parallel reads are enabled. If the requested size is greater than the
-    /// available host parallelism, or it cannot be determined, reads remain serialized. Pass 0
-    /// to restore automatic pool sizing.
+    /// No-op: the read pool was removed, and reads now run on the device's
+    /// per-queue worker threads. Use [`set_num_queues`](Self::set_num_queues)
+    /// to configure parallelism.
+    pub fn set_parallel_reads(&mut self, enabled: bool) {
+        let _ = enabled;
+    }
+
+    /// No-op: the read pool was removed, and reads now run on the device's
+    /// per-queue worker threads. Use [`set_num_queues`](Self::set_num_queues)
+    /// to configure parallelism.
     pub fn set_read_pool_size(&mut self, size: u32) {
-        self.read_pool_size = NonZeroUsize::new(size as usize);
+        let _ = size;
     }
 }
 
@@ -1847,8 +1848,7 @@ impl<'vmm> AttachDevice<'vmm> for BlockDevice {
             self.is_read_only,
             self.direct_io,
             self.sync_mode,
-            self.parallel_reads,
-            self.read_pool_size,
+            self.num_queues,
         )
         .map_err(os_error("create the block device"))?;
 

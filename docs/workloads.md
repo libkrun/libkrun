@@ -58,6 +58,16 @@ Runs microVMs with hardware-encrypted memory isolated from the host and hypervis
 
 ---
 
+## Parallel Storage I/O (Multiqueue Block Devices)
+
+Multi-vCPU workloads that issue concurrent storage I/O (databases, CI runners, batch processing) can spread their requests over several virtio-blk queues instead of funneling them through a single ring and one host worker thread.
+
+- **Configuration**: `BlockDevice::set_num_queues(n)` / `krun_block_device_set_num_queues` negotiates `VIRTIO_BLK_F_MQ`: the device offers `n` request virtqueues, each served by its own host worker thread, and the PCI transport gives each queue its own MSI-X vector so completions land on the submitting vCPU.
+- **Limits & default**: values are clamped to 1..=63; the default of 1 queue preserves the previous single-queue behavior. Only guests whose drivers negotiate multiqueue (Linux since v3.17) use more than the first queue; guests such as FreeBSD `virtio_blk(4)` keep working through queue 0.
+- **Design**: [`virtio-blk-multiqueue.md`](virtio-blk-multiqueue.md).
+
+---
+
 ## AWS Nitro Enclaves
 
 AWS Nitro Enclaves do not allow virtual devices to be controlled by the VMM (there is no virtio-net, virtio-block, or virtio-fs). The only available interface is the provided built-in vsock device. Because the architecture is so different, this uses a completely separate init implementation.
