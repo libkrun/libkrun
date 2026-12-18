@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "krun-display"
-version = "0.1.0"
+version = "0.2.0-2.0.0"
 dependencies = [
  "bitflags 2.11.0",
  "ffier",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "krun-input"
-version = "0.1.0"
+version = "0.2.0-2.0.0"
 dependencies = [
  "ffier",
  "krun-utils",
