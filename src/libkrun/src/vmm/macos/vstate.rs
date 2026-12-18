@@ -502,6 +502,7 @@ impl Vcpu {
                     }
                     Ok(VcpuEmulation::Handled)
                 }
+                VcpuExit::GuestAbortInjected => Ok(VcpuEmulation::Handled),
                 VcpuExit::HypervisorCall => {
                     debug!("vCPU {vcpuid} HVC");
                     Ok(VcpuEmulation::Handled)
