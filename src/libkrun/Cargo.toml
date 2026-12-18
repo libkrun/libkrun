@@ -7,6 +7,7 @@ description = "An embeddable, general-purpose virtual machine monitor with Rust 
 build = "build.rs"
 license = "Apache-2.0"
 repository = "https://github.com/libkrun/libkrun"
+readme = "../../README.md"
 
 [features]
 tee = ["devices/tee", "arch/tee"]
