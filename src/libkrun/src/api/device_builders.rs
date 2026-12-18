@@ -2602,14 +2602,13 @@ impl<'vmm> AttachDevice<'vmm> for VhostUserDevice {
         self: Box<Self>,
         ctx: &mut AttachContext<'_, 'vmm>,
     ) -> Result<(), ConfigurationError> {
-        let is_gpu = self.device.device_type() == devices::virtio::vhost_user::VIRTIO_ID_GPU;
+        let wants_gpu_shm = self.device.device_type() == devices::virtio::vhost_user::VIRTIO_ID_GPU
+            && self.shm_size.or(self.backend_shm_size).is_some();
         let inner = Arc::new(Mutex::new(self.device));
 
         #[cfg(any(feature = "gpu", feature = "vhost-user"))]
-        if is_gpu {
-            if let Some(region) = ctx.resolved_gpu_shm_region() {
-                inner.lock().unwrap().set_shm_region(region.into());
-            }
+        if wants_gpu_shm && let Some(region) = ctx.resolved_gpu_shm_region() {
+            inner.lock().unwrap().set_shm_region(region.into());
         }
 
         ctx.subscribe_events(inner.clone())?;
