@@ -27,10 +27,25 @@ const MAX_IN_FLIGHT: usize = QUEUE_SIZE as usize;
 /// A thread waits for the VMM worker, which may be busy, and a report is added to the used ring
 /// only once its pages are mapped into the guest again. The guest doesn't touch reported pages
 /// before that, so it never finds them unmapped.
-#[derive(Default)]
 pub(super) struct FreePageReclaim {
     mode: FreePageReportingMode,
+    /// The size of the blocks that the VMM replaces: only reports made of whole blocks are
+    /// reclaimed.
+    block_size: u64,
+    /// Whether the guest reported a piece smaller than a block, which the device says once.
+    saw_report_smaller_than_block: bool,
     reclaimer: Option<Reclaimer>,
+}
+
+impl Default for FreePageReclaim {
+    fn default() -> Self {
+        Self {
+            mode: FreePageReportingMode::default(),
+            block_size: RECLAIM_BLOCK_SIZE,
+            saw_report_smaller_than_block: false,
+            reclaimer: None,
+        }
+    }
 }
 
 struct Reclaimer {
@@ -48,7 +63,7 @@ enum ReclaimRequest {
 impl FreePageReclaim {
     /// Whether a range of a report is to be reclaimed rather than madvise()d.
     fn reclaims(&self, range: &FreeRange) -> bool {
-        self.reclaimer.is_some() && reclaimable(range.guest_addr, range.len)
+        self.reclaimer.is_some() && reclaimable(range.guest_addr, range.len, self.block_size)
     }
 
     /// Whether another report can be taken from the queue.
@@ -86,6 +101,7 @@ impl FreePageReclaim {
         // madvise()d, one that is reclaimed would end up unaligned and only be madvise()d too.
         let (reclaimed, madvised): (Vec<_>, Vec<_>) =
             ranges.into_iter().partition(|range| self.reclaims(range));
+        self.note_reports_smaller_than_block(&madvised);
         for range in coalesce(mem, madvised) {
             discard(&range);
         }
@@ -94,6 +110,28 @@ impl FreePageReclaim {
             .map(|range| range.guest_addr.0..range.guest_end().0)
             .collect();
         self.submit(head, reclaim_ranges)
+    }
+
+    /// Says once that the guest reports pieces smaller than a block, because then the host gets
+    /// little or nothing back, and nothing else shows why: the guest was told another size than
+    /// the one that its RAM is mapped in, on its command line or while it runs.
+    fn note_reports_smaller_than_block(&mut self, madvised: &[FreeRange]) {
+        if self.reclaimer.is_none() || self.saw_report_smaller_than_block {
+            return;
+        }
+        let Some(small) = madvised
+            .iter()
+            .find(|range| range.len != 0 && (range.len as u64) < self.block_size)
+        else {
+            return;
+        };
+        self.saw_report_smaller_than_block = true;
+        warn!(
+            "balloon: the guest reports free memory in pieces of {} bytes, but guest RAM is \
+             mapped in blocks of {} bytes, and only whole blocks are given back to the host; \
+             check page_reporting.page_reporting_order in the guest",
+            small.len, self.block_size
+        );
     }
 
     /// Has the VMM reclaim the ranges of the report `head`. Returns false if there are none, in
@@ -189,11 +227,11 @@ fn reclaim(
 }
 
 /// Smaller or unaligned reports are only madvise()d, so that the guest can't make the VMM split
-/// the stage-2 mapping of its RAM into small pieces, and because the VMM only replaces whole
-/// blocks. Linux reports 2 MiB blocks by default.
-fn reclaimable(addr: GuestAddress, len: usize) -> bool {
+/// the stage-2 mapping of its RAM into smaller pieces than the VMM asked for, and because the
+/// VMM only replaces whole blocks. Linux reports 2 MiB blocks by default.
+fn reclaimable(addr: GuestAddress, len: usize, block_size: u64) -> bool {
     let len = len as u64;
-    len != 0 && addr.0.is_multiple_of(RECLAIM_BLOCK_SIZE) && len.is_multiple_of(RECLAIM_BLOCK_SIZE)
+    len != 0 && addr.0.is_multiple_of(block_size) && len.is_multiple_of(block_size)
 }
 
 impl Balloon {
@@ -207,13 +245,31 @@ impl Balloon {
         self.reclaim.mode
     }
 
-    /// Tell the balloon whether the VMM mapped guest RAM in blocks, which replacing pages needs
-    /// to free them. If it didn't, [`FreePageReportingMode::Replace`] becomes
+    /// Set the size of the blocks of guest RAM that [`FreePageReportingMode::Replace`] replaces,
+    /// which is [`RECLAIM_BLOCK_SIZE`] by default. Must be called before
+    /// [`Balloon::set_guest_ram_block_size`].
+    pub fn set_reclaim_block_size(&mut self, block_size: u64) {
+        self.reclaim.block_size = block_size;
+    }
+
+    pub fn reclaim_block_size(&self) -> u64 {
+        self.reclaim.block_size
+    }
+
+    /// Tell the balloon the size of the blocks that the VMM mapped guest RAM in, which replacing
+    /// pages needs to free them, and which can be smaller than the size that the balloon asked
+    /// for. If the VMM didn't map RAM in blocks, [`FreePageReportingMode::Replace`] becomes
     /// [`FreePageReportingMode::Default`]. Must be called before [`Balloon::set_map_sender`].
-    pub fn set_guest_ram_in_blocks(&mut self, in_blocks: bool) {
-        if self.reclaim.mode == FreePageReportingMode::Replace && !in_blocks {
-            warn!("balloon: guest RAM isn't mapped in blocks, so free page reports are madvise()d");
-            self.reclaim.mode = FreePageReportingMode::Default;
+    pub fn set_guest_ram_block_size(&mut self, block_size: Option<u64>) {
+        match block_size {
+            Some(block_size) => self.reclaim.block_size = block_size,
+            None if self.reclaim.mode == FreePageReportingMode::Replace => {
+                warn!(
+                    "balloon: guest RAM isn't mapped in blocks, so free page reports are madvise()d"
+                );
+                self.reclaim.mode = FreePageReportingMode::Default;
+            }
+            None => {}
         }
     }
 
@@ -323,12 +379,38 @@ mod tests {
 
     #[test]
     fn test_reclaimable() {
-        assert!(reclaimable(GuestAddress(0x8000_0000), 2 << 20));
-        assert!(reclaimable(GuestAddress(0x8020_0000), 4 << 20));
-        assert!(!reclaimable(GuestAddress(0x8000_0000), 0));
-        assert!(!reclaimable(GuestAddress(0x8000_0000), 1 << 20));
-        assert!(!reclaimable(GuestAddress(0x8000_0000), 3 << 20));
-        assert!(!reclaimable(GuestAddress(0x8010_0000), 2 << 20));
+        assert!(reclaimable(
+            GuestAddress(0x8000_0000),
+            2 << 20,
+            RECLAIM_BLOCK_SIZE
+        ));
+        assert!(reclaimable(
+            GuestAddress(0x8020_0000),
+            4 << 20,
+            RECLAIM_BLOCK_SIZE
+        ));
+        assert!(!reclaimable(
+            GuestAddress(0x8000_0000),
+            0,
+            RECLAIM_BLOCK_SIZE
+        ));
+        assert!(!reclaimable(
+            GuestAddress(0x8000_0000),
+            1 << 20,
+            RECLAIM_BLOCK_SIZE
+        ));
+        assert!(!reclaimable(
+            GuestAddress(0x8000_0000),
+            3 << 20,
+            RECLAIM_BLOCK_SIZE
+        ));
+        assert!(!reclaimable(
+            GuestAddress(0x8010_0000),
+            2 << 20,
+            RECLAIM_BLOCK_SIZE
+        ));
+        assert!(reclaimable(GuestAddress(0x8001_0000), 64 << 10, 64 << 10));
+        assert!(!reclaimable(GuestAddress(0x8000_4000), 64 << 10, 64 << 10));
     }
 
     #[test]
@@ -428,7 +510,7 @@ mod tests {
         let mut dev = test_util::TestDevice::new(&mem);
         dev.balloon
             .set_free_page_reporting_mode(FreePageReportingMode::Replace);
-        dev.balloon.set_guest_ram_in_blocks(false);
+        dev.balloon.set_guest_ram_block_size(None);
         let (map_sender, worker) = unbounded();
         dev.balloon.set_map_sender(map_sender).unwrap();
 
@@ -440,6 +522,85 @@ mod tests {
         assert!(dev.balloon.process_frq());
         assert_eq!(dev.used(), 1);
         assert!(worker.try_recv().is_err());
+    }
+
+    /// A balloon in the replace mode that the VMM gave RAM in blocks of `mapped`, after it asked
+    /// for blocks of `asked`.
+    fn replacing_blocks(
+        mem: &GuestMemoryMmap,
+        asked: u64,
+        mapped: u64,
+    ) -> (test_util::TestDevice<'_>, Receiver<WorkerMessage>) {
+        let mut dev = test_util::TestDevice::new(mem);
+        dev.balloon
+            .set_free_page_reporting_mode(FreePageReportingMode::Replace);
+        dev.balloon.set_reclaim_block_size(asked);
+        assert_eq!(dev.balloon.reclaim_block_size(), asked);
+        dev.balloon.set_guest_ram_block_size(Some(mapped));
+        let (map_sender, worker) = unbounded();
+        dev.balloon.set_map_sender(map_sender).unwrap();
+        (dev, worker)
+    }
+
+    #[test]
+    fn test_reports_of_whole_blocks_of_a_smaller_size_are_reclaimed() {
+        let mem = guest_memory();
+        let (mut dev, worker) = replacing_blocks(&mem, 64 << 10, 64 << 10);
+        // The second range isn't made of whole blocks, and is only madvise()d.
+        dev.report(&[(0x41_0000, 192 << 10), (0x80_4000, 64 << 10)]);
+        assert!(!dev.balloon.process_frq());
+
+        let WorkerMessage::ReclaimMemory(reply_sender, guest_addr, len) =
+            worker.recv_timeout(TIMEOUT).unwrap()
+        else {
+            panic!("unexpected worker message");
+        };
+        assert_eq!((guest_addr, len), (0x41_0000, 192 << 10));
+        reply_sender.send(true).unwrap();
+    }
+
+    #[test]
+    fn test_blocks_are_of_the_size_that_ram_is_mapped_in() {
+        let mem = guest_memory();
+        let (mut dev, worker) = replacing_blocks(&mem, 2 << 20, 64 << 10);
+        assert_eq!(dev.balloon.reclaim_block_size(), 64 << 10);
+        dev.report(&[(0x41_0000, 64 << 10)]);
+        assert!(!dev.balloon.process_frq());
+
+        let WorkerMessage::ReclaimMemory(reply_sender, guest_addr, len) =
+            worker.recv_timeout(TIMEOUT).unwrap()
+        else {
+            panic!("unexpected worker message");
+        };
+        assert_eq!((guest_addr, len), (0x41_0000, 64 << 10));
+        reply_sender.send(true).unwrap();
+    }
+
+    #[test]
+    fn test_a_report_smaller_than_a_block_is_noted() {
+        let mem = guest_memory();
+        let mut dev = TestDevice::new(&mem, Some(FreePageReportingMode::Replace));
+        dev.report(&[(0x40_0000, 1 << 20)]);
+        assert!(dev.balloon.process_frq());
+        assert!(dev.balloon.reclaim.saw_report_smaller_than_block);
+    }
+
+    #[test]
+    fn test_reports_of_whole_or_unaligned_blocks_are_not_noted_as_small() {
+        let mem = guest_memory();
+        let mut dev = TestDevice::new(&mem, Some(FreePageReportingMode::Replace));
+        dev.report(&[(0x40_0000, 2 << 20), (0x80_1000, 2 << 20)]);
+        dev.balloon.process_frq();
+        assert!(!dev.balloon.reclaim.saw_report_smaller_than_block);
+    }
+
+    #[test]
+    fn test_a_small_report_is_not_noted_when_nothing_is_replaced() {
+        let mem = guest_memory();
+        let mut dev = TestDevice::new(&mem, Some(FreePageReportingMode::Default));
+        dev.report(&[(0x40_0000, 1 << 20)]);
+        dev.balloon.process_frq();
+        assert!(!dev.balloon.reclaim.saw_report_smaller_than_block);
     }
 
     #[test]

@@ -81,11 +81,12 @@ pub struct DeviceRequirements {
     pub process_shareable_memory: bool,
     /// Supplies the guest RTC, suppressing any legacy or implicit RTC.
     pub replaces_legacy_rtc: bool,
-    /// Whether this device replaces ranges of guest RAM with fresh memory to give it back to
-    /// the host. On macOS, that only frees the memory if RAM is mapped in blocks, which the
-    /// VMM then does.
+    /// Set by a device that replaces ranges of guest RAM with fresh memory to give it back to
+    /// the host: the size of the blocks that it replaces. On macOS, that only frees the memory
+    /// if RAM is mapped in blocks of that size, which the VMM then does. If devices ask for
+    /// several sizes, the VMM uses the smallest.
     #[cfg(target_os = "macos")]
-    pub replaces_guest_ram: bool,
+    pub guest_ram_block_size: Option<u64>,
 }
 
 /// Context provided to devices during attachment.
@@ -276,12 +277,12 @@ impl<'ctx, 'vmm> AttachContext<'ctx, 'vmm> {
         self.map_sender.clone()
     }
 
-    /// Whether the VMM mapped guest RAM in blocks, which it does for a device that declares
-    /// [`DeviceRequirements::replaces_guest_ram`]. It can fail to, in which case the VM still
-    /// starts, and the device must not replace guest RAM.
+    /// The size of the blocks that the VMM mapped guest RAM in, which it does for a device that
+    /// declares [`DeviceRequirements::guest_ram_block_size`]. It can fail to, in which case
+    /// this is `None`, the VM still starts, and the device must not replace guest RAM.
     #[cfg(target_os = "macos")]
-    pub fn guest_ram_in_blocks(&self) -> bool {
-        self.vmm.ram_in_blocks
+    pub fn guest_ram_block_size(&self) -> Option<u64> {
+        self.vmm.ram_block_size
     }
 
     /// Append a string to the kernel command line.
@@ -1480,8 +1481,10 @@ impl BalloonDevice {
     /// [`FreePageReportingMode::Replace`] has the VMM replace the reported pages with fresh
     /// memory instead, which does release them. This costs a few system calls per report, and
     /// the guest's next access to each page faults it in again. It also has the VMM map guest
-    /// RAM in blocks of 2 MiB, one map entry each, and replace whole blocks only. If it can't
-    /// map RAM like that, the VM starts anyway and uses [`FreePageReportingMode::Default`].
+    /// RAM in blocks, one map entry each, and replace whole blocks only. The blocks are 2 MiB
+    /// unless [`BalloonDevice::set_reclaim_block_size`] says otherwise, and the VMM has a Linux
+    /// guest report blocks of that size, see there. If it can't map RAM like that, the VM
+    /// starts anyway and uses [`FreePageReportingMode::Default`].
     /// Other platforms don't implement [`FreePageReportingMode::Replace`], and use
     /// [`FreePageReportingMode::Default`] instead.
     pub fn set_free_page_reporting_mode(&mut self, mode: FreePageReportingMode) {
@@ -1492,6 +1495,45 @@ impl BalloonDevice {
             .set_free_page_reporting_mode(mode);
         #[cfg(not(target_os = "macos"))]
         let _ = mode;
+    }
+
+    /// Set the size in bytes of the blocks that [`FreePageReportingMode::Replace`] maps guest
+    /// RAM in and replaces, which is 2 MiB by default. It must be a power of two and a multiple
+    /// of the host's page size.
+    ///
+    /// The VMM only gives back the reports that are made of whole blocks, so the memory that
+    /// the guest has free in smaller pieces stays with the VM. A smaller block gives more of it
+    /// back, at the cost of one map entry per block, and of more reports.
+    ///
+    /// A Linux guest reports blocks of 2 MiB or more unless its command line says otherwise, so
+    /// the VMM adds `page_reporting.page_reporting_order` to the command line, after what the
+    /// embedder set, with the order of the blocks that it mapped RAM in. The order counts in
+    /// guest pages: the VMM reads their size from the header of an arm64 kernel Image, and takes
+    /// it to be 4 KiB if the kernel doesn't say. A guest whose pages are larger than that
+    /// reports larger blocks, which the VMM gives back too.
+    ///
+    /// Other platforms give back reports of any size, and ignore this.
+    pub fn set_reclaim_block_size(&mut self, block_size: u64) -> Result<(), ConfigurationError> {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: sysconf() has no preconditions.
+            let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+            if !block_size.is_power_of_two() || !block_size.is_multiple_of(page_size) {
+                return Err(ConfigurationError::invalid_arg(
+                    "block_size",
+                    format!(
+                        "{block_size} is not a power of two and a multiple of the page size {page_size}"
+                    ),
+                ));
+            }
+            self.inner
+                .lock()
+                .unwrap()
+                .set_reclaim_block_size(block_size);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = block_size;
+        Ok(())
     }
 }
 
@@ -1505,8 +1547,11 @@ impl<'vmm> AttachDevice<'vmm> for BalloonDevice {
     fn requirements(&self) -> DeviceRequirements {
         DeviceRequirements {
             #[cfg(target_os = "macos")]
-            replaces_guest_ram: self.inner.lock().unwrap().free_page_reporting_mode()
-                == FreePageReportingMode::Replace,
+            guest_ram_block_size: {
+                let balloon = self.inner.lock().unwrap();
+                (balloon.free_page_reporting_mode() == FreePageReportingMode::Replace)
+                    .then(|| balloon.reclaim_block_size())
+            },
             ..Default::default()
         }
     }
@@ -1519,7 +1564,7 @@ impl<'vmm> AttachDevice<'vmm> for BalloonDevice {
         #[cfg(target_os = "macos")]
         {
             let mut balloon = self.inner.lock().unwrap();
-            balloon.set_guest_ram_in_blocks(ctx.guest_ram_in_blocks());
+            balloon.set_guest_ram_block_size(ctx.guest_ram_block_size());
             balloon
                 .set_map_sender(ctx.map_sender().expect("macOS requires map_sender"))
                 .map_err(|e| {
@@ -2693,13 +2738,42 @@ mod tests {
     #[test]
     fn test_balloon_replaces_guest_ram_only_in_the_replace_mode() {
         let mut balloon = BalloonDevice::new().unwrap();
-        assert!(!balloon.requirements().replaces_guest_ram);
+        assert_eq!(balloon.requirements().guest_ram_block_size, None);
 
         balloon.set_free_page_reporting_mode(FreePageReportingMode::Replace);
-        assert!(balloon.requirements().replaces_guest_ram);
+        assert_eq!(balloon.requirements().guest_ram_block_size, Some(2 << 20));
 
         balloon.set_free_page_reporting_mode(FreePageReportingMode::Default);
-        assert!(!balloon.requirements().replaces_guest_ram);
+        assert_eq!(balloon.requirements().guest_ram_block_size, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_balloon_asks_for_ram_in_blocks_of_the_reclaim_block_size() {
+        let mut balloon = BalloonDevice::new().unwrap();
+        balloon.set_free_page_reporting_mode(FreePageReportingMode::Replace);
+
+        balloon.set_reclaim_block_size(64 << 10).unwrap();
+
+        assert_eq!(balloon.requirements().guest_ram_block_size, Some(64 << 10));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_balloon_refuses_a_reclaim_block_size_that_is_not_whole_pages() {
+        let mut balloon = BalloonDevice::new().unwrap();
+        balloon.set_free_page_reporting_mode(FreePageReportingMode::Replace);
+
+        for block_size in [0, 4096, 3 << 20] {
+            assert!(
+                matches!(
+                    balloon.set_reclaim_block_size(block_size),
+                    Err(ConfigurationError::InvalidArg(_))
+                ),
+                "{block_size}"
+            );
+        }
+        assert_eq!(balloon.requirements().guest_ram_block_size, Some(2 << 20));
     }
 
     #[cfg(unix)]

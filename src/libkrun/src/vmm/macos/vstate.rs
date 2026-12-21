@@ -23,7 +23,6 @@ use crossbeam_channel::{Receiver, Sender, after, select, unbounded};
 use devices::legacy::VcpuList;
 use hvf::{HvfVcpu, HvfVm, VcpuExit, Vcpus};
 use utils::eventfd::EventFd;
-use utils::worker_message::RECLAIM_BLOCK_SIZE;
 use vm_memory::{
     Address, GuestAddress, GuestMemoryBackend, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion,
 };
@@ -97,7 +96,7 @@ impl Display for Error {
 pub type Result<T> = result::Result<T, Error>;
 
 /// Maps fresh anonymous memory over the `len` bytes of guest memory at `guest_addr`, whose host
-/// address is `host_addr`, with one mmap() for each block of `RECLAIM_BLOCK_SIZE` guest physical
+/// address is `host_addr`, with one mmap() for each block of `block_size` guest physical
 /// addresses (the part of it that is in the range). XNU keeps these mappings apart, as the tests
 /// check, so each block is a VM object of its own, which is freed with all of its pages when the
 /// block is replaced.
@@ -108,12 +107,17 @@ pub type Result<T> = result::Result<T, Error>;
 /// # Safety
 ///
 /// The range must be within one region of guest memory, whose contents the caller gives up.
-unsafe fn map_fresh_blocks(host_addr: *mut u8, guest_addr: u64, len: u64) -> io::Result<()> {
+unsafe fn map_fresh_blocks(
+    host_addr: *mut u8,
+    guest_addr: u64,
+    len: u64,
+    block_size: u64,
+) -> io::Result<()> {
     let end = guest_addr + len;
     let mut first_err = None;
     let mut addr = guest_addr;
     while addr < end {
-        let block_end = (addr + 1).next_multiple_of(RECLAIM_BLOCK_SIZE).min(end);
+        let block_end = (addr + 1).next_multiple_of(block_size).min(end);
         // SAFETY: the block is within the range, which the caller vouches for.
         let ret = unsafe {
             libc::mmap(
@@ -133,13 +137,17 @@ unsafe fn map_fresh_blocks(host_addr: *mut u8, guest_addr: u64, len: u64) -> io:
     first_err.map_or(Ok(()), Err)
 }
 
-/// Maps the guest memory in `ram` in blocks of `RECLAIM_BLOCK_SIZE`, so that [`Vm::reclaim_memory`]
+/// Maps the guest memory in `ram` in blocks of `block_size`, so that [`Vm::reclaim_memory`]
 /// can free each block on its own. Other regions, like the firmware and SHM ones, stay as they
 /// are.
 ///
 /// This throws away the contents of `ram`, so call it before anything is written there and before
 /// the hypervisor maps it.
-pub fn map_guest_ram_in_blocks(guest_mem: &GuestMemoryMmap, ram: Range<u64>) -> io::Result<()> {
+pub fn map_guest_ram_in_blocks(
+    guest_mem: &GuestMemoryMmap,
+    ram: Range<u64>,
+    block_size: u64,
+) -> io::Result<()> {
     for region in guest_mem.iter() {
         let start = region.start_addr().raw_value().max(ram.start);
         let end = (region.start_addr().raw_value() + region.len()).min(ram.end);
@@ -150,7 +158,7 @@ pub fn map_guest_ram_in_blocks(guest_mem: &GuestMemoryMmap, ram: Range<u64>) -> 
             .get_host_address(GuestAddress(start))
             .map_err(io::Error::other)?;
         // SAFETY: the range is within one region of guest memory, which holds nothing yet.
-        unsafe { map_fresh_blocks(host_addr, start, end - start)? };
+        unsafe { map_fresh_blocks(host_addr, start, end - start, block_size)? };
     }
     Ok(())
 }
@@ -229,7 +237,8 @@ impl Vm {
     /// gives them back to the system and leaves the range reading as zeroes. madvise() can't do
     /// this: it doesn't release the pages that the guest has written to.
     ///
-    /// The range is replaced one block of `RECLAIM_BLOCK_SIZE` at a time, and has to be made of
+    /// The range is replaced one block of `block_size` at a time, which is the size that guest
+    /// RAM is mapped in, see [`map_guest_ram_in_blocks`]. The range has to be made of
     /// whole blocks: replacing part of a larger VM object leaves the pages of that part in
     /// memory, owned by no process. The hypervisor still unmaps and maps the range as a whole.
     ///
@@ -240,11 +249,9 @@ impl Vm {
         guest_mem: &GuestMemoryMmap,
         guest_addr: u64,
         len: u64,
+        block_size: u64,
     ) -> Result<bool> {
-        if len == 0
-            || !guest_addr.is_multiple_of(RECLAIM_BLOCK_SIZE)
-            || !len.is_multiple_of(RECLAIM_BLOCK_SIZE)
-        {
+        if len == 0 || !guest_addr.is_multiple_of(block_size) || !len.is_multiple_of(block_size) {
             warn!(
                 "Not reclaiming memory that isn't made of whole blocks: guest_addr={guest_addr:x}, len={len}"
             );
@@ -266,7 +273,7 @@ impl Vm {
 
         // SAFETY: the range is within one region of guest memory, so only guest memory is
         // replaced, and it stays mapped for the VMM's accesses.
-        let reclaimed = match unsafe { map_fresh_blocks(host_addr, guest_addr, len) } {
+        let reclaimed = match unsafe { map_fresh_blocks(host_addr, guest_addr, len, block_size) } {
             Ok(()) => true,
             Err(e) => {
                 error!("Error replacing guest memory: {e}");
@@ -788,6 +795,7 @@ mod tests {
     use arch::aarch64::layout::DRAM_MEM_START_EFI;
     use devices::legacy::VcpuList;
     use std::collections::HashSet;
+    use utils::worker_message::RECLAIM_BLOCK_SIZE;
     use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
     /// The tests don't run the vCPUs, so any IPA size that HVF supports will do.
@@ -937,11 +945,11 @@ mod tests {
     /// Checks that the blocks in `range` are map entries of their own that have no pages, neither
     /// mapped nor in their VM object. An object is judged by its pages and not by its id, because
     /// XNU may give the id of an object that it has just freed to the next new one.
-    fn assert_blocks_are_empty(gm: &GuestMemoryMmap, range: Range<u64>) {
-        for block in range.step_by(RECLAIM_BLOCK_SIZE as usize) {
+    fn assert_blocks_are_empty(gm: &GuestMemoryMmap, range: Range<u64>, block_size: u64) {
+        for block in range.step_by(block_size as usize) {
             let entry = vm_map::entry(host_addr(gm, block));
             assert_eq!(entry.start, host_addr(gm, block), "block {block:#x}");
-            assert_eq!(entry.size, RECLAIM_BLOCK_SIZE, "block {block:#x}");
+            assert_eq!(entry.size, block_size, "block {block:#x}");
             assert_eq!(entry.resident, 0, "block {block:#x}");
             assert_eq!(entry.object_resident, 0, "block {block:#x}");
         }
@@ -950,7 +958,7 @@ mod tests {
     #[test]
     fn test_map_fresh_blocks_gives_each_block_an_object() {
         let (gm, ram) = ram_memory(DRAM_MEM_START_EFI, 16 * MIB);
-        map_guest_ram_in_blocks(&gm, ram.clone()).unwrap();
+        map_guest_ram_in_blocks(&gm, ram.clone(), RECLAIM_BLOCK_SIZE).unwrap();
         touch(&gm, ram.clone(), 1);
 
         let mut objects = HashSet::new();
@@ -972,7 +980,7 @@ mod tests {
             (GuestAddress(ram.start), (ram.end - ram.start) as usize),
         ])
         .unwrap();
-        map_guest_ram_in_blocks(&gm, ram.clone()).unwrap();
+        map_guest_ram_in_blocks(&gm, ram.clone(), RECLAIM_BLOCK_SIZE).unwrap();
 
         assert_eq!(vm_map::entry(host_addr(&gm, 0)).size, 4 * MIB);
         for block in ram.step_by(RECLAIM_BLOCK_SIZE as usize) {
@@ -986,7 +994,7 @@ mod tests {
         // RAM that starts and ends in the middle of a block has a shorter first and last block.
         let start = DRAM_MEM_START_EFI + MIB;
         let (gm, ram) = ram_memory(start, 6 * MIB);
-        map_guest_ram_in_blocks(&gm, ram.clone()).unwrap();
+        map_guest_ram_in_blocks(&gm, ram.clone(), RECLAIM_BLOCK_SIZE).unwrap();
         touch(&gm, ram, 1);
 
         let entries: Vec<_> = [start, start + MIB, start + 3 * MIB, start + 5 * MIB]
@@ -1010,7 +1018,7 @@ mod tests {
     #[test]
     fn test_map_fresh_blocks_frees_the_pages_of_whole_blocks() {
         let (gm, ram) = ram_memory(DRAM_MEM_START_EFI, 16 * MIB);
-        map_guest_ram_in_blocks(&gm, ram.clone()).unwrap();
+        map_guest_ram_in_blocks(&gm, ram.clone(), RECLAIM_BLOCK_SIZE).unwrap();
         touch(&gm, ram.clone(), 1);
         let run = ram.start + 2 * MIB..ram.start + 8 * MIB;
 
@@ -1020,11 +1028,12 @@ mod tests {
                 host_addr(&gm, run.start) as *mut u8,
                 run.start,
                 run.end - run.start,
+                RECLAIM_BLOCK_SIZE,
             )
         }
         .unwrap();
 
-        assert_blocks_are_empty(&gm, run.clone());
+        assert_blocks_are_empty(&gm, run.clone(), RECLAIM_BLOCK_SIZE);
         assert!(reads(&gm, run.clone(), 0));
         assert!(reads(&gm, ram.start..run.start, 1));
         assert!(reads(&gm, run.end..ram.end, 1));
@@ -1040,17 +1049,17 @@ mod tests {
         let mut vm = test_vm();
         // Where no other test maps memory into the same VM.
         let (gm, ram) = ram_memory(DRAM_MEM_START_EFI + (1 << 30), 16 * MIB);
-        map_guest_ram_in_blocks(&gm, ram.clone()).unwrap();
+        map_guest_ram_in_blocks(&gm, ram.clone(), RECLAIM_BLOCK_SIZE).unwrap();
         vm.memory_init(&gm).unwrap();
         touch(&gm, ram.clone(), 1);
         let run = ram.start + 2 * MIB..ram.start + 8 * MIB;
 
         assert!(
-            vm.reclaim_memory(&gm, run.start, run.end - run.start)
+            vm.reclaim_memory(&gm, run.start, run.end - run.start, RECLAIM_BLOCK_SIZE)
                 .unwrap()
         );
 
-        assert_blocks_are_empty(&gm, run.clone());
+        assert_blocks_are_empty(&gm, run.clone(), RECLAIM_BLOCK_SIZE);
         assert!(reads(&gm, run.clone(), 0));
         assert!(reads(&gm, ram.start..run.start, 1));
         assert!(reads(&gm, run.end..ram.end, 1));
@@ -1061,10 +1070,37 @@ mod tests {
     }
 
     #[test]
+    fn test_reclaim_memory_replaces_blocks_of_the_size_that_ram_is_mapped_in() {
+        let mut vm = test_vm();
+        let block_size = 4 * page_size();
+        let (gm, ram) = ram_memory(DRAM_MEM_START_EFI + (3 << 30), 4 * MIB);
+        map_guest_ram_in_blocks(&gm, ram.clone(), block_size).unwrap();
+        vm.memory_init(&gm).unwrap();
+        touch(&gm, ram.clone(), 1);
+        // Within what would be one block of the default size.
+        let run = ram.start + block_size..ram.start + 4 * block_size;
+
+        assert!(
+            vm.reclaim_memory(&gm, run.start, run.end - run.start, block_size)
+                .unwrap()
+        );
+
+        assert_blocks_are_empty(&gm, run.clone(), block_size);
+        assert!(reads(&gm, run.clone(), 0));
+        assert!(reads(&gm, ram.start..run.start, 1));
+        assert!(reads(&gm, run.end..ram.end, 1));
+        // A range of whole blocks of the default size isn't one of whole blocks of a larger size.
+        assert!(
+            !vm.reclaim_memory(&gm, run.start, block_size, 2 * block_size)
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn test_reclaim_memory_refuses_what_is_not_whole_blocks() {
         let mut vm = test_vm();
         let (gm, ram) = ram_memory(DRAM_MEM_START_EFI + (2 << 30), 16 * MIB);
-        map_guest_ram_in_blocks(&gm, ram.clone()).unwrap();
+        map_guest_ram_in_blocks(&gm, ram.clone(), RECLAIM_BLOCK_SIZE).unwrap();
         vm.memory_init(&gm).unwrap();
         touch(&gm, ram.clone(), 1);
         let objects = || -> Vec<_> {
@@ -1089,7 +1125,8 @@ mod tests {
             (ram.start + 2 * MIB, 6 * MIB + page_size()),
         ] {
             assert!(
-                !vm.reclaim_memory(&gm, addr, len).unwrap(),
+                !vm.reclaim_memory(&gm, addr, len, RECLAIM_BLOCK_SIZE)
+                    .unwrap(),
                 "guest {addr:#x}, len {len:#x}"
             );
         }
