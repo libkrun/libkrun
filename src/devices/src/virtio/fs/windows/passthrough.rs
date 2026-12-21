@@ -1692,9 +1692,16 @@ impl PassthroughFs {
     /// Open the entry of `data` for extended attribute access, not the entry a symlink
     /// there names: a symlink's xattrs are its own.
     ///
+    /// A handle the guest holds open is duplicated when it grants `desired_access`, which
+    /// costs less than an open. Not every one does: a handle opened read-only lacks
+    /// FILE_WRITE_EA, so an fchmod() through it opens the file.
+    ///
     /// Not by its path alone: once a rename replaced the file, or an unlink took its name,
     /// while the guest holds it open, the path leads to another file or to none.
     fn open_inode_for_ea(&self, data: &InodeData, desired_access: u32) -> io::Result<HandleGuard> {
+        if let Some(guard) = self.dup_open_file(data.inode, desired_access) {
+            return Ok(guard);
+        }
         let flags = OpenFlags {
             desired_access,
             create_disposition: FILE_OPEN,
