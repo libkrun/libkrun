@@ -807,6 +807,20 @@ struct DhcpInterface {
     installed_routes: HashSet<Route4>,
 }
 
+/// Default guest MTU when the DHCP server does not advertise option 26.
+///
+/// Most bridged networks use 1500-byte Ethernet; assuming a larger MTU makes
+/// the guest emit frames the bridge drops, stalling TCP payloads larger than
+/// one MSS. Keep the advertised value within the limits of IPv6 and passt.
+const DEFAULT_MTU: u16 = 1500;
+
+fn mtu_from_ack(ack: &DhcpAck) -> u16 {
+    ack.option_bytes(26)
+        .map(u16::from_be_bytes)
+        .unwrap_or(DEFAULT_MTU)
+        .clamp(1280, 65520)
+}
+
 impl DhcpInterface {
     fn configure(&mut self, response: &[u8]) -> anyhow::Result<Lease> {
         let ack = DhcpAck::parse(response)?;
@@ -834,12 +848,7 @@ impl DhcpInterface {
         self.prefix_len = prefix_len;
         self.apply_routing(ack.addr, prefix_len, &routes)?;
 
-        // Keep the MTU within the limits of IPv6 and passt.
-        let mtu = ack
-            .option_bytes(26)
-            .map(u16::from_be_bytes)
-            .unwrap_or(65520)
-            .clamp(1280, 65520);
+        let mtu = mtu_from_ack(&ack);
         let _ = set_mtu(self.netlink.as_raw_fd(), self.index, u32::from(mtu));
 
         Ok(Lease::from_ack(&ack))
@@ -1566,6 +1575,19 @@ mod tests {
         );
         let ack = DhcpAck::parse(&response).unwrap();
         assert_eq!(ack.routes_for_renewal().unwrap(), Some(Vec::new()));
+    }
+
+    #[test]
+    fn mtu_defaults_to_ethernet_when_option_26_is_absent() {
+        let mtu = |opts: &[(u8, &[u8])]| {
+            mtu_from_ack(&DhcpAck::parse(&ack([192, 0, 2, 17], opts)).unwrap())
+        };
+        assert_eq!(mtu(&[]), 1500);
+        assert_eq!(mtu(&[(26, &1500u16.to_be_bytes())]), 1500);
+        assert_eq!(mtu(&[(26, &1400u16.to_be_bytes())]), 1400);
+        assert_eq!(mtu(&[(26, &9000u16.to_be_bytes())]), 9000);
+        assert_eq!(mtu(&[(26, &1000u16.to_be_bytes())]), 1280);
+        assert_eq!(mtu(&[(26, &65535u16.to_be_bytes())]), 65520);
     }
 
     #[test]
