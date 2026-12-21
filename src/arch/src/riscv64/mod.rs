@@ -43,7 +43,7 @@ pub fn arch_memory_regions(
         // To be filled later using GuestMemory.
         guest_last_addr: 0,
         page_size,
-        initrd_addr: ram_last_addr - layout::FDT_MAX_SIZE as u64 - initrd_size,
+        initrd_addr: (ram_last_addr - layout::FDT_MAX_SIZE as u64).saturating_sub(initrd_size),
         firmware_addr: FIRMWARE_START,
     };
     let regions = vec![(GuestAddress(layout::DRAM_MEM_START), dram_size)];

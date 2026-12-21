@@ -184,6 +184,7 @@ impl Vm {
                     host_addr as u64,
                     region.start_addr().raw_value(),
                     region.len(),
+                    true,
                 )
                 .map_err(Error::SetUserMemoryRegion)?;
         }
@@ -197,13 +198,16 @@ impl Vm {
         host_addr: u64,
         guest_addr: u64,
         len: u64,
+        writable: bool,
     ) {
-        debug!("add_mapping: host_addr={host_addr:x}, guest_addr={guest_addr:x}, len={len}");
+        debug!(
+            "add_mapping: host_addr={host_addr:x}, guest_addr={guest_addr:x}, len={len}, writable={writable}"
+        );
         if let Err(e) = self.hvf_vm.unmap_memory(guest_addr, len) {
             error!("Error removing memory map: {e:?}");
         }
 
-        if let Err(e) = self.hvf_vm.map_memory(host_addr, guest_addr, len) {
+        if let Err(e) = self.hvf_vm.map_memory(host_addr, guest_addr, len, writable) {
             error!("Error adding memory map: {e:?}");
             reply_sender.send(false).unwrap();
         } else {
@@ -271,7 +275,7 @@ impl Vm {
         };
 
         self.hvf_vm
-            .map_memory(host_addr as u64, guest_addr, len)
+            .map_memory(host_addr as u64, guest_addr, len, true)
             .map_err(Error::SetUserMemoryRegion)?;
         Ok(reclaimed)
     }

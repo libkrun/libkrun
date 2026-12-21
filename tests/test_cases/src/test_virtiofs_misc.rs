@@ -41,6 +41,9 @@ mod host {
                 // Forward KRUN_NO_UNSHARE to the guest so UID/GID mapping
                 // subtests can skip themselves when no user namespace is active.
                 let mut guest_env: Vec<&std::ffi::CStr> = Vec::new();
+                if cfg!(target_os = "macos") {
+                    guest_env.push(c"KRUN_TEST_MACOS_HOST=1");
+                }
                 if std::env::var_os("KRUN_NO_UNSHARE").is_some() {
                     guest_env.push(c"KRUN_NO_UNSHARE=1");
                 }
@@ -141,6 +144,50 @@ mod guest {
         } else {
             println!("FAILED: {}", failed.join(", "));
         }
+    }
+
+    fn test_overlayfs_removes_tree_with_whiteouts() {
+        if std::env::var_os("KRUN_TEST_MACOS_HOST").is_none() {
+            return;
+        }
+        let dir = "/test_overlayfs";
+        let lower_file = format!("{dir}/lower/dir/sub/file");
+        fs::create_dir_all(format!("{dir}/lower/dir/sub")).unwrap();
+        fs::write(&lower_file, b"lower").unwrap();
+        for name in ["upper", "work", "merged"] {
+            fs::create_dir(format!("{dir}/{name}")).unwrap();
+        }
+        let mountpoint = CString::new(format!("{dir}/merged")).unwrap();
+        let options = CString::new(format!(
+            "lowerdir={dir}/lower,upperdir={dir}/upper,workdir={dir}/work,userxattr"
+        ))
+        .unwrap();
+        let result = unsafe {
+            libc::mount(
+                c"overlay".as_ptr(),
+                mountpoint.as_ptr(),
+                c"overlay".as_ptr(),
+                0,
+                options.as_ptr().cast(),
+            )
+        };
+        assert_eq!(
+            result,
+            0,
+            "mount overlay: {}",
+            std::io::Error::last_os_error()
+        );
+        let removal = fs::remove_dir_all(format!("{dir}/merged/dir"));
+        let unmount = unsafe { libc::umount(mountpoint.as_ptr()) };
+        assert_eq!(
+            unmount,
+            0,
+            "unmount overlay: {}",
+            std::io::Error::last_os_error()
+        );
+        removal.expect("remove lower-layer tree through overlayfs");
+        assert_eq!(fs::read(lower_file).unwrap(), b"lower");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn test_fallocate_basic() {
@@ -852,6 +899,67 @@ mod guest {
         fs::metadata(sub.join("inner")).expect("stat inside non-UTF-8 dir");
     }
 
+    fn open_read_only(path: &str) -> fs::File {
+        fs::File::open(path).expect("open read-only")
+    }
+
+    /// Drops the guest page cache of the file first, so the read reaches the server.
+    fn read_at(file: &mut fs::File, offset: usize, len: usize) -> Vec<u8> {
+        // SAFETY: the descriptor belongs to `file`, and posix_fadvise touches no memory.
+        let ret = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        assert_eq!(ret, 0, "posix_fadvise(DONTNEED)");
+        let mut buf = vec![0; len];
+        file.seek(SeekFrom::Start(offset as u64)).expect("seek");
+        file.read_exact(&mut buf).expect("read");
+        buf
+    }
+
+    /// Many read-only handles of one file each read at their own offset, the last one keeps
+    /// reading after the others close, and they see what a writable handle writes.
+    fn test_read_only_handles_of_one_file() {
+        let path = "/test_read_only_handles_of_one_file";
+        let contents: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+        fs::write(path, &contents).expect("write file");
+
+        let mut handles: Vec<fs::File> = (0..64).map(|_| open_read_only(path)).collect();
+        for (i, handle) in handles.iter_mut().enumerate() {
+            let offset = i * 1000;
+            assert_eq!(
+                read_at(handle, offset, 100),
+                contents[offset..offset + 100],
+                "handle {i} at offset {offset}"
+            );
+        }
+
+        let mut last = handles.pop().unwrap();
+        drop(handles);
+        assert_eq!(
+            read_at(&mut last, 4096, 4096),
+            contents[4096..8192],
+            "the last handle after the others closed"
+        );
+
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open for writing");
+        writer.write_all(b"rewritten").expect("write");
+        drop(writer);
+        assert_eq!(
+            read_at(&mut last, 0, 9),
+            b"rewritten",
+            "a write seen by an open reader"
+        );
+        drop(last);
+
+        assert_eq!(
+            read_at(&mut open_read_only(path), 0, 9),
+            b"rewritten",
+            "a reader opened after every handle closed"
+        );
+        fs::remove_file(path).expect("remove file");
+    }
+
     impl Test for TestVirtioFsMisc {
         fn in_guest(self: Box<Self>) {
             run_subtests(&[
@@ -864,6 +972,10 @@ mod guest {
                 ),
                 ("rename_overwrite_fchmod", test_rename_overwrite_fchmod),
                 ("dirstream_create", test_dirstream_create),
+                (
+                    "overlayfs_removes_tree_with_whiteouts",
+                    test_overlayfs_removes_tree_with_whiteouts,
+                ),
                 ("dirstream_unlink", test_dirstream_unlink),
                 ("dirstream_mkdir_rmdir", test_dirstream_mkdir_rmdir),
                 ("dirstream_symlink", test_dirstream_symlink),
@@ -890,6 +1002,10 @@ mod guest {
                 (
                     "readdirplus_name_removed_mid_listing",
                     test_readdirplus_name_removed_mid_listing,
+                ),
+                (
+                    "read_only_handles_of_one_file",
+                    test_read_only_handles_of_one_file,
                 ),
             ]);
         }

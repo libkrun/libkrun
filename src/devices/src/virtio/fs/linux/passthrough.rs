@@ -28,8 +28,6 @@ use super::super::fuse;
 use super::super::inode_alloc::InodeAllocator;
 use super::super::multikey::MultikeyBTreeMap;
 
-const CURRENT_DIR_CSTR: &[u8] = b".\0";
-const PARENT_DIR_CSTR: &[u8] = b"..\0";
 const EMPTY_CSTR: &[u8] = b"\0";
 const PROC_CSTR: &[u8] = b"/proc/self/fd\0";
 
@@ -55,6 +53,7 @@ struct InodeData {
 struct HandleData {
     inode: Inode,
     file: RwLock<File>,
+    append_only: bool,
     exported: AtomicBool,
 }
 
@@ -308,6 +307,45 @@ impl TryFrom<u32> for PermissionSemantics {
     }
 }
 
+fn open_file(
+    dir: RawFd,
+    path: &CStr,
+    mut flags: i32,
+    mode: libc::mode_t,
+) -> io::Result<(File, bool)> {
+    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+        flags &= !libc::O_APPEND;
+    }
+
+    // SAFETY: `path` is NUL-terminated, and we take ownership only on success.
+    let fd = unsafe { libc::openat(dir, path.as_ptr(), flags, mode) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    if flags & libc::O_APPEND == 0 {
+        return Ok((file, false));
+    }
+
+    // A writable open on an append-only inode needs O_APPEND. Clear it after
+    // opening ordinary files so positioned writes can honor their offsets.
+    // SAFETY: These fcntl commands do not access memory through their arguments.
+    let status = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if status < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, status & !libc::O_APPEND) } == 0 {
+        return Ok((file, false));
+    }
+
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EPERM) {
+        Ok((file, true))
+    } else {
+        Err(err)
+    }
+}
+
 /// Options that configure the behavior of the file system.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -496,7 +534,7 @@ impl PassthroughFs {
         })
     }
 
-    fn open_inode(&self, inode: Inode, mut flags: i32) -> io::Result<File> {
+    fn open_inode(&self, inode: Inode, mut flags: i32) -> io::Result<(File, bool)> {
         let data = self
             .inodes
             .read()
@@ -517,38 +555,18 @@ impl PassthroughFs {
             flags |= libc::O_RDWR;
         }
 
-        // When writeback caching is enabled the kernel is responsible for handling `O_APPEND`.
-        // However, this breaks atomicity as the file may have changed on disk, invalidating the
-        // cached copy of the data in the kernel and the offset that the kernel thinks is the end of
-        // the file. Just allow this for now as it is the user's responsibility to enable writeback
-        // caching only for directories that are not shared. It also means that we need to clear the
-        // `O_APPEND` flag.
-        if writeback && flags & libc::O_APPEND != 0 {
-            flags &= !libc::O_APPEND;
-        }
-
-        // Safe because this doesn't modify any memory and we check the return value. We don't
-        // really check `flags` because if the kernel can't handle poorly specified flags then we
-        // have much bigger problems. Also, clear the `O_NOFOLLOW` flag if it is set since we need
-        // to follow the `/proc/self/fd` symlink to get the file.
-        let fd = unsafe {
-            libc::openat(
-                self.proc_self_fd.as_raw_fd(),
-                pathname.as_ptr(),
-                (flags | libc::O_CLOEXEC) & (!libc::O_NOFOLLOW),
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        // Safe because we just opened this fd.
-        Ok(unsafe { File::from_raw_fd(fd) })
+        // Follow the `/proc/self/fd` symlink to the inode.
+        open_file(
+            self.proc_self_fd.as_raw_fd(),
+            &pathname,
+            (flags | libc::O_CLOEXEC) & !libc::O_NOFOLLOW,
+            0,
+        )
     }
 
     fn open_inode_or_path(&self, inode: Inode, flags: i32) -> io::Result<FileOrLink> {
         match self.open_inode(inode, flags) {
-            Ok(a) => Ok(FileOrLink::File(a)),
+            Ok((file, _)) => Ok(FileOrLink::File(file)),
             Err(e) => {
                 if e.raw_os_error() == Some(libc::ELOOP) {
                     let data = self
@@ -578,7 +596,7 @@ impl PassthroughFs {
         mut add_entry: F,
     ) -> io::Result<()>
     where
-        F: FnMut(DirEntry) -> io::Result<usize>,
+        F: FnMut(DirEntry, &CStr) -> io::Result<usize>,
     {
         if size == 0 {
             return Ok(());
@@ -628,6 +646,7 @@ impl PassthroughFs {
         }
 
         let mut rem = &buf[..];
+        let mut added = false;
         while !rem.is_empty() {
             // We only use debug asserts here because these values are coming from the kernel and we
             // trust them implicitly.
@@ -644,24 +663,17 @@ impl PassthroughFs {
             let namelen = dirent64.d_reclen as usize - size_of::<LinuxDirent64>();
             debug_assert!(namelen <= back.len(), "back is smaller than `namelen`");
 
-            let name = &back[..namelen];
-            let term = name
-                .iter()
-                .position(|&a| a == 0)
+            let name = CStr::from_bytes_until_nul(&back[..namelen])
                 .expect("LinuxDirent64 name not NUL-terminated");
-            let name = &name[..term];
-            let res = if name.starts_with(CURRENT_DIR_CSTR) || name.starts_with(PARENT_DIR_CSTR) {
-                // We don't want to report the "." and ".." entries. However, returning `Ok(0)` will
-                // break the loop so return `Ok` with a non-zero value instead.
-                Ok(1)
-            } else {
-                add_entry(DirEntry {
+            let res = add_entry(
+                DirEntry {
                     ino: dirent64.d_ino,
                     offset: dirent64.d_off as u64,
                     type_: u32::from(dirent64.d_ty),
-                    name,
-                })
-            };
+                    name: name.to_bytes(),
+                },
+                name,
+            );
 
             debug_assert!(
                 rem.len() >= dirent64.d_reclen as usize,
@@ -670,7 +682,13 @@ impl PassthroughFs {
 
             match res {
                 Ok(0) => break,
-                Ok(_) => rem = &rem[dirent64.d_reclen as usize..],
+                Ok(_) => {
+                    added = true;
+                    rem = &rem[dirent64.d_reclen as usize..];
+                }
+                // Failing the reply would drop the entries already in it, and the kernel
+                // would never forget them: send those instead, as the macOS backend does.
+                Err(_) if added => break,
                 Err(e) => return Err(e),
             }
         }
@@ -693,19 +711,20 @@ impl PassthroughFs {
             flags &= !(libc::O_NOATIME as u32);
         }
 
-        let file = {
+        let (file, append_only) = {
             let _killpriv_guard = if kill_priv {
                 drop_effective_cap(Capability::CAP_FSETID)?
             } else {
                 None
             };
-            RwLock::new(self.open_inode(inode, flags as i32)?)
+            self.open_inode(inode, flags as i32)?
         };
 
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         let data = HandleData {
             inode,
-            file,
+            file: RwLock::new(file),
+            append_only,
             exported: Default::default(),
         };
 
@@ -713,6 +732,8 @@ impl PassthroughFs {
 
         let mut opts = OpenOptions::empty();
         match self.cfg.cache_policy {
+            // Writeback requests cannot distinguish an append from a positioned write.
+            _ if append_only => opts |= OpenOptions::DIRECT_IO,
             // We only set the direct I/O option on files.
             CachePolicy::Never => opts.set(
                 OpenOptions::DIRECT_IO,
@@ -1105,12 +1126,12 @@ impl FileSystem for PassthroughFs {
         handle: Handle,
         size: u32,
         offset: u64,
-        add_entry: F,
+        mut add_entry: F,
     ) -> io::Result<()>
     where
         F: FnMut(DirEntry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, add_entry)
+        self.do_readdir(inode, handle, size, offset, |entry, _| add_entry(entry))
     }
 
     fn readdirplus<F>(
@@ -1125,17 +1146,24 @@ impl FileSystem for PassthroughFs {
     where
         F: FnMut(DirEntry, Entry) -> io::Result<usize>,
     {
-        self.do_readdir(inode, handle, size, offset, |dir_entry| {
-            // Safe because the kernel guarantees that the buffer is nul-terminated. Additionally,
-            // the kernel will pad the name with '\0' bytes up to 8-byte alignment and there's no
-            // way for us to know exactly how many padding bytes there are. This would cause
-            // `CStr::from_bytes_with_nul` to return an error because it would think there are
-            // interior '\0' bytes. We trust the kernel to provide us with properly formatted data
-            // so we'll just skip the checks here.
-            let name = unsafe { CStr::from_bytes_with_nul_unchecked(dir_entry.name) };
-            let entry = self.lookup(ctx, inode, name)?;
-
-            add_entry(dir_entry, entry)
+        self.do_readdir(inode, handle, size, offset, |dir_entry, name| {
+            if dir_entry.name == b"." || dir_entry.name == b".." {
+                // Linux FUSE doesn't take lookup references for these names.
+                return add_entry(dir_entry, Entry::without_attributes());
+            }
+            let entry = match self.lookup(ctx, inode, name) {
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                    return add_entry(dir_entry, Entry::without_attributes());
+                }
+                entry => entry?,
+            };
+            let looked_up = entry.inode;
+            let added = add_entry(dir_entry, entry);
+            // The kernel never sees an entry that is not added, so it never forgets it.
+            if !matches!(added, Ok(n) if n > 0) {
+                forget_one(&mut self.inodes.write().unwrap(), looked_up, 1);
+            }
+            added
         })
     }
 
@@ -1192,30 +1220,20 @@ impl FileSystem for PassthroughFs {
             .cloned()
             .ok_or_else(ebadf)?;
 
-        // Safe because this doesn't modify any memory and we check the return value. We don't
-        // really check `flags` because if the kernel can't handle poorly specified flags then we
-        // have much bigger problems.
-        let fd = unsafe {
-            libc::openat(
-                data.file.as_raw_fd(),
-                name.as_ptr(),
-                flags as i32 | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-                mode & !(umask & 0o777),
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        // Safe because we just opened this fd.
-        let file = RwLock::new(unsafe { File::from_raw_fd(fd) });
+        let (file, append_only) = open_file(
+            data.file.as_raw_fd(),
+            name,
+            flags as i32 | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            mode & !(umask & 0o777),
+        )?;
 
         let entry = self.lookup(ctx, parent, name)?;
 
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         let data = HandleData {
             inode: entry.inode,
-            file,
+            file: RwLock::new(file),
+            append_only,
             exported: Default::default(),
         };
 
@@ -1223,6 +1241,7 @@ impl FileSystem for PassthroughFs {
 
         let mut opts = OpenOptions::empty();
         match self.cfg.cache_policy {
+            _ if append_only => opts |= OpenOptions::DIRECT_IO,
             CachePolicy::Never => opts |= OpenOptions::DIRECT_IO,
             CachePolicy::Always => opts |= OpenOptions::KEEP_CACHE,
             _ => {}
@@ -1271,9 +1290,9 @@ impl FileSystem for PassthroughFs {
         size: u32,
         offset: u64,
         _lock_owner: Option<u64>,
-        _delayed_write: bool,
+        delayed_write: bool,
         kill_priv: bool,
-        _flags: u32,
+        flags: u32,
     ) -> io::Result<usize> {
         let _killpriv_guard = if kill_priv {
             // We need to drop FSETID during a write so that the kernel will remove setuid
@@ -1293,10 +1312,18 @@ impl FileSystem for PassthroughFs {
             .cloned()
             .ok_or_else(ebadf)?;
 
-        // This is safe because read_to uses pwritev64, so the underlying file descriptor
-        // offset is not affected by this operation.
+        let append = flags & libc::O_APPEND as u32 != 0 && !delayed_write;
+        if data.append_only && !append {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+
         let f = data.file.read().unwrap();
-        r.read_to(&f, size as usize, offset)
+        // Append-only handles still have O_APPEND, which Linux honors even for pwritev.
+        if append && !data.append_only && !self.writeback.load(Ordering::Relaxed) {
+            r.append_to(&f, size as usize)
+        } else {
+            r.read_to(&f, size as usize, offset)
+        }
     }
 
     fn getattr(
@@ -1401,7 +1428,7 @@ impl FileSystem for PassthroughFs {
                 Data::Handle(fd) => unsafe { libc::ftruncate(fd, attr.st_size) },
                 _ => {
                     // There is no `ftruncateat` so we need to get a new fd and truncate it.
-                    let f = self.open_inode(inode, libc::O_NONBLOCK | libc::O_RDWR)?;
+                    let (f, _) = self.open_inode(inode, libc::O_NONBLOCK | libc::O_RDWR)?;
                     unsafe { libc::ftruncate(f.as_raw_fd(), attr.st_size) }
                 }
             };
@@ -2086,7 +2113,7 @@ impl FileSystem for PassthroughFs {
 
         debug!("setupmapping: ino {inode:?} addr={addr:x} len={len}");
 
-        let file = self.open_inode(inode, open_flags)?;
+        let (file, _) = self.open_inode(inode, open_flags)?;
         let fd = file.as_raw_fd();
 
         let ret = unsafe {

@@ -17,8 +17,9 @@ use libc::EINVAL;
 use nix::errno::Errno;
 use nix::fcntl::{fcntl, FcntlArg, OFlag};
 use nix::sys::socket::{
-    accept, bind, connect, getpeername, listen, recv, send, setsockopt, shutdown, socket, sockopt,
-    AddressFamily, Backlog, MsgFlags, Shutdown, SockFlag, SockType, SockaddrLike, SockaddrStorage,
+    accept, bind, connect, getpeername, getsockopt, listen, recv, send, setsockopt, shutdown,
+    socket, sockopt, AddressFamily, Backlog, MsgFlags, Shutdown, SockFlag, SockType, SockaddrLike,
+    SockaddrStorage,
 };
 
 #[cfg(target_os = "macos")]
@@ -61,6 +62,33 @@ pub struct TsiStreamProxy {
     push_cnt: Wrapping<u32>,
     pending_accepts: u64,
     unixsock_path: Option<PathBuf>,
+}
+
+/// Applies the host port map to a guest listen address, preserving the
+/// address's ancillary IPv6 fields. Returns the address unchanged when no
+/// mapping applies.
+fn remap_listen_addr(
+    addr: &SockaddrStorage,
+    port_map: &HashMap<u16, u16>,
+) -> Result<SockaddrStorage, i32> {
+    if let Some(sin) = addr.as_sockaddr_in() {
+        debug!("sockaddr is ipv4");
+        if let Some(port) = port_map.get(&sin.port()) {
+            return Ok(SocketAddrV4::new(sin.ip(), *port).into());
+        }
+    } else if let Some(sin6) = addr.as_sockaddr_in6() {
+        debug!("sockaddr is ipv6");
+        if let Some(port) = port_map.get(&sin6.port()) {
+            return Ok(
+                SocketAddrV6::new(sin6.ip(), *port, sin6.flowinfo(), sin6.scope_id()).into(),
+            );
+        }
+    } else if addr.as_unix_addr().is_some() {
+        debug!("sockaddr is unix");
+    } else {
+        return Err(-libc::EINVAL);
+    }
+    Ok(*addr)
 }
 
 impl TsiStreamProxy {
@@ -207,25 +235,9 @@ impl TsiStreamProxy {
         }
 
         let addr: SockaddrStorage = if let Some(port_map) = host_port_map {
-            if let Some(sin) = req.addr.as_sockaddr_in() {
-                debug!("sockaddr is ipv4");
-                if let Some(port) = port_map.get(&sin.port()) {
-                    SocketAddrV4::new(sin.ip(), *port).into()
-                } else {
-                    req.addr
-                }
-            } else if let Some(sin6) = req.addr.as_sockaddr_in6() {
-                debug!("sockaddr is ipv6");
-                if let Some(port) = port_map.get(&sin6.port()) {
-                    SocketAddrV6::new(sin6.ip(), *port, sin6.flowinfo(), sin6.flowinfo()).into()
-                } else {
-                    req.addr
-                }
-            } else if req.addr.as_unix_addr().is_some() {
-                debug!("sockaddr is unix");
-                req.addr
-            } else {
-                return -libc::EINVAL;
+            match remap_listen_addr(&req.addr, port_map) {
+                Ok(addr) => addr,
+                Err(e) => return e,
             }
         } else {
             req.addr
@@ -419,6 +431,22 @@ impl TsiStreamProxy {
             peer_port: self.peer_port,
         };
         push_packet(self.cid, rx, &self.rxq, &self.queue, &self.mem);
+    }
+
+    fn finish_connect(&mut self, failed: bool) -> i32 {
+        // Reading SO_ERROR clears it. Only consult it once the connect has settled.
+        let error = match getsockopt(&self.fd, sockopt::SocketError) {
+            Ok(0) if !failed => {
+                self.switch_to_connected();
+                return 0;
+            }
+            Ok(0) | Err(_) => libc::ECONNREFUSED,
+            Ok(error) => error,
+        };
+        self.status = ProxyStatus::Closed;
+        #[cfg(target_os = "macos")]
+        let error = linux_errno_raw(error);
+        -error
     }
 
     fn switch_to_connected(&mut self) {
@@ -860,6 +888,31 @@ impl Proxy for TsiStreamProxy {
     fn process_event(&mut self, evset: EventSet) -> ProxyUpdate {
         let mut update = ProxyUpdate::default();
 
+        if self.status == ProxyStatus::Connecting {
+            // A failed nonblocking connect can appear writable on kqueue.
+            #[cfg(target_os = "linux")]
+            let failed = evset.intersects(EventSet::HANG_UP | EventSet::ERROR);
+            #[cfg(target_os = "macos")]
+            let failed = evset.contains(EventSet::HANG_UP);
+            if !failed && !evset.contains(EventSet::OUT) {
+                return update;
+            }
+
+            let result = self.finish_connect(failed);
+            self.push_connect_rsp(result);
+            if result != 0 {
+                update.remove_proxy = if evset.contains(EventSet::HANG_UP) {
+                    ProxyRemoval::Deferred
+                } else {
+                    ProxyRemoval::Immediate
+                };
+            }
+            // OP_REQUEST resumes polling once the vsock transport is established.
+            update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::empty()));
+            update.signal_queue = true;
+            return update;
+        }
+
         // A hung-up stream can still hold unread data: Linux reports EPOLLIN
         // together with EPOLLHUP even while the peer keeps unread bytes buffered.
         // Only recv() can establish EOF, so stay in the draining states.
@@ -870,11 +923,7 @@ impl Proxy for TsiStreamProxy {
             )
         {
             debug!("process_event: HANG_UP");
-            if self.status == ProxyStatus::Connecting {
-                self.push_connect_rsp(-libc::ECONNREFUSED);
-            } else {
-                self.push_reset();
-            }
+            self.push_reset();
 
             self.status = ProxyStatus::Closed;
             update.polling = Some((self.id, self.fd.as_raw_fd(), EventSet::empty()));
@@ -936,20 +985,6 @@ impl Proxy for TsiStreamProxy {
             }
         }
 
-        if evset.contains(EventSet::OUT) {
-            debug!("process_event: OUT");
-            if self.status == ProxyStatus::Connecting {
-                self.switch_to_connected();
-                self.push_connect_rsp(0);
-                update.signal_queue = true;
-                // Stop listening for events in the TCP socket until we receive
-                // OP_REQUEST and the vsock transport is fully established.
-                update.polling = Some((self.id(), self.fd.as_raw_fd(), EventSet::empty()));
-            } else {
-                debug!("EventSet::OUT while not connecting");
-            }
-        }
-
         update
     }
 }
@@ -965,5 +1000,134 @@ impl Drop for TsiStreamProxy {
         if let Some(path) = &self.unixsock_path {
             _ = fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nix::poll::{poll, PollFd, PollFlags};
+    use std::net::{Ipv6Addr, TcpListener};
+    use std::os::fd::AsFd;
+    use vm_memory::GuestAddress;
+
+    const GUEST_CONNECTION_REFUSED: i32 = -111;
+
+    fn connecting_proxy(addr: SockaddrStorage) -> TsiStreamProxy {
+        let mut proxy = TsiStreamProxy::new(
+            (1024 << 32) | u64::from(defs::TSI_PROXY_PORT),
+            3,
+            defs::LINUX_AF_INET,
+            defs::TSI_PROXY_PORT,
+            1024,
+            defs::TSI_CONNECT,
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap(),
+            Arc::new(Mutex::new(VirtQueue::new(8))),
+            Arc::new(Mutex::new(MuxerRxQ::new())),
+        )
+        .unwrap();
+        assert!(matches!(
+            connect(proxy.fd.as_raw_fd(), &addr),
+            Ok(()) | Err(Errno::EINPROGRESS)
+        ));
+        let mut fds = [PollFd::new(proxy.fd.as_fd(), PollFlags::POLLOUT)];
+        assert_eq!(poll(&mut fds, 5000u16).unwrap(), 1);
+        proxy.status = ProxyStatus::Connecting;
+        proxy
+    }
+
+    #[test]
+    fn refused_connect_reports_the_pending_socket_error() {
+        for event in [
+            EventSet::OUT,
+            #[cfg(target_os = "linux")]
+            EventSet::ERROR,
+        ] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            drop(listener);
+            let mut proxy = connecting_proxy(addr.into());
+            let update = proxy.process_event(EventSet::IN);
+            assert!(!update.signal_queue);
+            assert_eq!(proxy.status, ProxyStatus::Connecting);
+
+            let update = proxy.process_event(event);
+            assert_eq!(proxy.status, ProxyStatus::Closed);
+            assert!(update.signal_queue);
+            assert!(matches!(update.remove_proxy, ProxyRemoval::Immediate));
+            assert!(matches!(
+                proxy.rxq.lock().unwrap().pop(),
+                Some(MuxerRx::ConnResponse {
+                    result: GUEST_CONNECTION_REFUSED,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn completed_connect_confirms_and_awaits_the_guest_request() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut proxy = connecting_proxy(listener.local_addr().unwrap().into());
+        let update = proxy.process_event(EventSet::OUT);
+        assert_eq!(proxy.status, ProxyStatus::Connected);
+        assert!(matches!(update.remove_proxy, ProxyRemoval::Keep));
+        assert!(update.polling.unwrap().2.is_empty());
+        assert!(matches!(
+            proxy.rxq.lock().unwrap().pop(),
+            Some(MuxerRx::ConnResponse { result: 0, .. })
+        ));
+    }
+
+    #[test]
+    fn connect_hangup_without_a_pending_error_reports_refusal() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut proxy = connecting_proxy(listener.local_addr().unwrap().into());
+        let update = proxy.process_event(EventSet::OUT | EventSet::HANG_UP);
+        assert_eq!(proxy.status, ProxyStatus::Closed);
+        assert!(matches!(update.remove_proxy, ProxyRemoval::Deferred));
+        assert!(matches!(
+            proxy.rxq.lock().unwrap().pop(),
+            Some(MuxerRx::ConnResponse {
+                result: GUEST_CONNECTION_REFUSED,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn listen_port_mapping_preserves_the_ipv6_scope() {
+        let addr: SockaddrStorage = SocketAddrV6::new(
+            Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1),
+            5000,
+            0x1234_5678,
+            7,
+        )
+        .into();
+        let port_map = HashMap::from([(5000u16, 6000u16)]);
+
+        let mapped = remap_listen_addr(&addr, &port_map).unwrap();
+        let sin6 = mapped.as_sockaddr_in6().unwrap();
+        assert_eq!(sin6.port(), 6000);
+        assert_eq!(sin6.flowinfo(), 0x1234_5678);
+        assert_eq!(sin6.scope_id(), 7);
+
+        // Unmapped ports pass the address through untouched.
+        let unmapped = remap_listen_addr(&addr, &HashMap::new()).unwrap();
+        assert_eq!(unmapped.as_sockaddr_in6().unwrap().port(), 5000);
+        assert_eq!(unmapped.as_sockaddr_in6().unwrap().scope_id(), 7);
+
+        // The IPv4 path keeps remapping the port.
+        let v4: SockaddrStorage = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5000).into();
+        let mapped = remap_listen_addr(&v4, &port_map).unwrap();
+        assert_eq!(mapped.as_sockaddr_in().unwrap().port(), 6000);
+        assert_eq!(
+            remap_listen_addr(&v4, &HashMap::new())
+                .unwrap()
+                .as_sockaddr_in()
+                .unwrap()
+                .port(),
+            5000
+        );
     }
 }

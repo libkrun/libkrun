@@ -191,9 +191,7 @@ impl NetWorker {
         if let Err(e) = self.rx_q.queue.disable_notification(&self.mem) {
             error!("error disabling queue notifications: {e:?}");
         }
-        if let Err(e) = self.process_rx() {
-            log::error!("Failed to process rx: {e:?} (triggered by queue event)")
-        };
+        self.process_rx_until_blocked("queue event");
         if let Err(e) = self.rx_q.queue.enable_notification(&self.mem) {
             error!("error disabling queue notifications: {e:?}");
         }
@@ -212,11 +210,41 @@ impl NetWorker {
         if let Err(e) = self.rx_q.queue.enable_notification(&self.mem) {
             error!("error disabling queue notifications: {e:?}");
         }
-        if let Err(e) = self.process_rx() {
-            log::error!("Failed to process rx: {e:?} (triggered by backend socket readable)");
-        };
+        self.process_rx_until_blocked("backend socket readable");
+        if self.rx_has_deferred_frame {
+            return;
+        }
         if let Err(e) = self.rx_q.queue.disable_notification(&self.mem) {
             error!("error disabling queue notifications: {e:?}");
+        }
+    }
+
+    // With EVENT_IDX the guest only notifies once it passes the last published avail_event, and
+    // one published before a pass that deferred a frame is never passed again. Two passes that
+    // take no descriptor mean pop() refuses them: stop rather than spin.
+    fn process_rx_until_blocked(&mut self, trigger: &str) {
+        let mut idle_passes = 0;
+        loop {
+            let next_avail = self.rx_q.queue.next_avail;
+            if let Err(e) = self.process_rx() {
+                log::error!("Failed to process rx: {e:?} (triggered by {trigger})");
+            }
+            if !self.rx_has_deferred_frame {
+                return;
+            }
+            idle_passes = if self.rx_q.queue.next_avail == next_avail {
+                idle_passes + 1
+            } else {
+                0
+            };
+            match self.rx_q.queue.enable_notification(&self.mem) {
+                Ok(true) if idle_passes < 2 => continue,
+                Ok(_) => return,
+                Err(e) => {
+                    error!("error enabling queue notifications: {e:?}");
+                    return;
+                }
+            }
         }
     }
 
@@ -239,15 +267,15 @@ impl NetWorker {
     fn process_rx(&mut self) -> result::Result<(), RxError> {
         // if we have a deferred frame we try to process it first,
         // if that is not possible, we don't continue processing other frames
+        let mut signal_queue = false;
         if self.rx_has_deferred_frame {
             if self.write_frame_to_guest() {
                 self.rx_has_deferred_frame = false;
+                signal_queue = true;
             } else {
                 return Ok(());
             }
         }
-
-        let mut signal_queue = false;
 
         // Read as many frames as possible.
         let result = loop {
@@ -280,17 +308,23 @@ impl NetWorker {
         loop {
             self.tx_q.queue.disable_notification(&self.mem).unwrap();
 
-            self.tx_has_deferred_frame = match self.process_tx() {
-                Err(TxError::Backend(WriteError::NothingWritten)) => true,
+            let result = self.process_tx();
+            self.tx_has_deferred_frame = match &result {
+                Err(TxError::Backend(WriteError::NothingWritten | WriteError::PartialWrite)) => {
+                    true
+                }
                 Err(e) => {
                     log::error!("Failed to process tx: {e:?}");
                     false
                 }
-                _ => false,
+                Ok(()) => false,
             };
 
             let has_new_entries = self.tx_q.queue.enable_notification(&self.mem).unwrap();
-            if self.tx_has_deferred_frame || !has_new_entries {
+            // A failed continuation cannot consume the next descriptor until
+            // the buffered frame is finished; retrying here would spin.
+            let continuation_failed = result.is_err() && self.backend.has_unfinished_write();
+            if self.tx_has_deferred_frame || continuation_failed || !has_new_entries {
                 break;
             }
         }
@@ -299,14 +333,10 @@ impl NetWorker {
     fn process_tx(&mut self) -> result::Result<(), TxError> {
         let tx_queue = &mut self.tx_q.queue;
 
-        if self.backend.has_unfinished_write()
-            && self
-                .backend
+        if self.backend.has_unfinished_write() {
+            self.backend
                 .try_finish_write(VNET_HDR_LEN, &self.tx_frame_buf[..self.tx_frame_len])
-                .is_err()
-        {
-            log::trace!("Cannot process tx because of unfinished partial write!");
-            return Ok(());
+                .map_err(TxError::Backend)?;
         }
 
         let mut raise_irq = false;
@@ -380,6 +410,7 @@ impl NetWorker {
                         .add_used(&self.mem, head_index, 0)
                         .map_err(TxError::QueueError)?;
                     raise_irq = true;
+                    result = Err(TxError::Backend(WriteError::PartialWrite));
                     break;
                 }
                 Err(e @ WriteError::Internal(_) | e @ WriteError::ProcessNotRunning) => {
@@ -473,3 +504,6 @@ impl NetWorker {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

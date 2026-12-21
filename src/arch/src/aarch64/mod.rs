@@ -74,7 +74,7 @@ pub fn arch_memory_regions(
         guest_last_addr: 0,
         page_size,
         fdt_addr,
-        initrd_addr: fdt_addr - initrd_size,
+        initrd_addr: fdt_addr.saturating_sub(initrd_size),
         firmware_addr: FIRMWARE_START,
         #[cfg(target_os = "macos")]
         ipa_size: 0,

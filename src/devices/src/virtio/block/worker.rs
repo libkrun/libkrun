@@ -2,6 +2,7 @@ use crate::virtio::descriptor_utils::{Reader, Writer};
 
 use super::super::DeviceQueue;
 use super::device::{CacheType, DiskProperties};
+use super::SECTOR_SIZE;
 
 use crate::virtio::InterruptTransport;
 use std::io::{self, Write};
@@ -54,6 +55,12 @@ pub struct DiscardWriteData {
 }
 // Safe because DiscardWriteData only contains plain data.
 unsafe impl ByteValued for DiscardWriteData {}
+
+fn sector_offset(sector: u64) -> result::Result<u64, RequestError> {
+    sector
+        .checked_mul(SECTOR_SIZE)
+        .ok_or(RequestError::InvalidDataLength)
+}
 
 pub struct BlockWorker {
     device_queue: DeviceQueue,
@@ -219,22 +226,24 @@ impl BlockWorker {
     ) -> result::Result<usize, RequestError> {
         match request_header.request_type {
             VIRTIO_BLK_T_IN => {
+                let offset = sector_offset(request_header.sector)?;
                 let data_len = writer.available_bytes() - 1;
                 if !data_len.is_multiple_of(512) {
                     Err(RequestError::InvalidDataLength)
                 } else {
                     writer
-                        .write_from_at(&self.disk, data_len, request_header.sector * 512)
+                        .write_from_at(&self.disk, data_len, offset)
                         .map_err(RequestError::WritingToDescriptor)
                 }
             }
             VIRTIO_BLK_T_OUT => {
+                let offset = sector_offset(request_header.sector)?;
                 let data_len = reader.available_bytes();
                 if !data_len.is_multiple_of(512) {
                     Err(RequestError::InvalidDataLength)
                 } else {
                     reader
-                        .read_to_at(&self.disk, data_len, request_header.sector * 512)
+                        .read_to_at(&self.disk, data_len, offset)
                         .map_err(RequestError::ReadingFromDescriptor)
                 }
             }
@@ -263,14 +272,13 @@ impl BlockWorker {
                 let discard_write_data: DiscardWriteData = reader
                     .read_obj()
                     .map_err(RequestError::ReadingFromDescriptor)?;
+                let offset = sector_offset(discard_write_data.sector)?;
+                let length = u64::from(discard_write_data.num_sectors) * SECTOR_SIZE;
                 self.disk
                     .file
                     .lock()
                     .unwrap()
-                    .discard_to_any(
-                        discard_write_data.sector * 512,
-                        discard_write_data.num_sectors as u64 * 512,
-                    )
+                    .discard_to_any(offset, length)
                     .map_err(RequestError::Discarding)?;
                 Ok(0)
             }
@@ -278,31 +286,124 @@ impl BlockWorker {
                 let discard_write_data: DiscardWriteData = reader
                     .read_obj()
                     .map_err(RequestError::ReadingFromDescriptor)?;
+                let offset = sector_offset(discard_write_data.sector)?;
+                let length = u64::from(discard_write_data.num_sectors) * SECTOR_SIZE;
                 let unmap = (discard_write_data.flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP) != 0;
                 if unmap {
                     self.disk
                         .file
                         .lock()
                         .unwrap()
-                        .discard_to_zero(
-                            discard_write_data.sector * 512,
-                            discard_write_data.num_sectors as u64 * 512,
-                        )
+                        .discard_to_zero(offset, length)
                         .map_err(RequestError::DiscardingToZero)?;
                 } else {
                     self.disk
                         .file
                         .lock()
                         .unwrap()
-                        .write_zeroes(
-                            discard_write_data.sector * 512,
-                            discard_write_data.num_sectors as u64 * 512,
-                        )
+                        .write_zeroes(offset, length)
                         .map_err(RequestError::WritingZeroes)?;
                 }
                 Ok(0)
             }
             _ => Err(RequestError::UnknownRequest),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::legacy::DummyIrqChip;
+    use crate::virtio::descriptor_utils::{create_descriptor_chain, DescriptorType};
+    use crate::virtio::Queue;
+    use imago::{file::File, raw::Raw, DynStorage, Storage, StorageOpenOptions, SyncFormatAccess};
+    use std::sync::{Arc, Mutex};
+    use utils::eventfd::EFD_NONBLOCK;
+    use utils::tempfile::TempFile;
+    use vm_memory::{Bytes, GuestAddress};
+
+    fn test_disk() -> DiskProperties {
+        let backing = TempFile::new().unwrap();
+        backing.as_file().write_all(&[0x11; 512]).unwrap();
+        let file = File::open_sync(
+            StorageOpenOptions::new()
+                .filename(backing.as_path().to_str().unwrap())
+                .write(true)
+                .direct(false),
+        )
+        .unwrap();
+        let raw = Raw::<Box<dyn DynStorage>>::open_image_sync(Box::new(file), true).unwrap();
+        DiskProperties::new(
+            Arc::new(Mutex::new(SyncFormatAccess::new(raw).unwrap())),
+            Vec::new(),
+            CacheType::Unsafe,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn sector_offset_overflow_is_rejected() {
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mut worker = BlockWorker::new(
+            DeviceQueue::new(Queue::new(8), Arc::new(EventFd::new(EFD_NONBLOCK).unwrap())),
+            InterruptTransport::new(DummyIrqChip::new().into(), "block test".into()).unwrap(),
+            mem.clone(),
+            test_disk(),
+            EventFd::new(EFD_NONBLOCK).unwrap(),
+        );
+
+        // Multiplying the first unrepresentable sector by 512 would wrap to byte zero.
+        let range = DiscardWriteData {
+            sector: 1 << 55,
+            num_sectors: 1,
+            flags: 0,
+        };
+        assert_eq!(sector_offset(range.sector - 1).unwrap(), u64::MAX - 511);
+        let unmap = DiscardWriteData {
+            flags: VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP,
+            ..range
+        };
+        for (request_type, sector, body) in [
+            (VIRTIO_BLK_T_IN, range.sector, &[][..]),
+            (VIRTIO_BLK_T_OUT, range.sector, &[0xaa; 512][..]),
+            (VIRTIO_BLK_T_WRITE_ZEROES, 0, range.as_slice()),
+            (VIRTIO_BLK_T_WRITE_ZEROES, 0, unmap.as_slice()),
+            (VIRTIO_BLK_T_DISCARD, 0, range.as_slice()),
+        ] {
+            let descriptors = if request_type == VIRTIO_BLK_T_IN {
+                vec![(DescriptorType::Writable, 513)]
+            } else {
+                mem.write_slice(body, GuestAddress(0x100)).unwrap();
+                vec![
+                    (DescriptorType::Readable, body.len() as u32),
+                    (DescriptorType::Writable, 1),
+                ]
+            };
+            let chain =
+                create_descriptor_chain(&mem, GuestAddress(0), GuestAddress(0x100), descriptors, 0)
+                    .unwrap();
+            let mut reader = Reader::new(&mem, chain.clone()).unwrap();
+            let mut writer = Writer::new(&mem, chain).unwrap();
+            let header = RequestHeader {
+                request_type,
+                sector,
+                ..Default::default()
+            };
+
+            assert!(matches!(
+                worker.process_request(header, &mut reader, &mut writer),
+                Err(RequestError::InvalidDataLength)
+            ));
+            let mut data = [0u8; 512];
+            worker
+                .disk
+                .file
+                .lock()
+                .unwrap()
+                .read(&mut data[..], 0)
+                .unwrap();
+            assert_eq!(data, [0x11; 512]);
         }
     }
 }

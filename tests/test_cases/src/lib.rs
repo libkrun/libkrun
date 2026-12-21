@@ -55,6 +55,14 @@ use test_pjdfstest::TestPjdfstest;
 mod test_virtiofs_misc;
 use test_virtiofs_misc::TestVirtioFsMisc;
 
+#[cfg(target_os = "linux")]
+mod test_virtiofs_readdirplus_refs;
+#[cfg(target_os = "linux")]
+use test_virtiofs_readdirplus_refs::TestVirtiofsReaddirplusRefs;
+
+mod test_virtiofs_append;
+use test_virtiofs_append::TestVirtiofsAppend;
+
 pub enum TestOutcome {
     Pass,
     Fail(String),
@@ -66,17 +74,6 @@ pub enum TestOutcome {
 pub enum ShouldRun {
     Yes,
     No(&'static str),
-}
-
-impl ShouldRun {
-    /// Returns Yes unless on macOS, in which case returns No with the given reason.
-    pub fn yes_unless_macos(reason: &'static str) -> Self {
-        if cfg!(target_os = "macos") {
-            ShouldRun::No(reason)
-        } else {
-            ShouldRun::Yes
-        }
-    }
 }
 
 pub fn test_cases() -> Vec<TestCase> {
@@ -129,6 +126,12 @@ pub fn test_cases() -> Vec<TestCase> {
         TestCase::new("augmentfs", Box::new(TestAugmentFs)),
         TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
+        #[cfg(target_os = "linux")]
+        TestCase::new(
+            "virtiofs-readdirplus-refs",
+            Box::new(TestVirtiofsReaddirplusRefs),
+        ),
+        TestCase::new("virtiofs-append", Box::new(TestVirtiofsAppend)),
         TestCase::new("pjdfstest", Box::new(TestPjdfstest)),
         TestCase::new("perf-net-passt-tx", Box::new(TestNetPerf::new_passt_tx())),
         TestCase::new("perf-net-passt-rx", Box::new(TestNetPerf::new_passt_rx())),
