@@ -5,21 +5,18 @@ use super::device::{CacheType, DiskProperties};
 use crate::virtio::DescriptorChain;
 
 use crate::virtio::InterruptTransport;
-use crossbeam_channel::{Receiver, Sender, unbounded};
-use std::collections::TryReserveError;
 use std::io::{self, Write};
-use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::result;
-use std::sync::Mutex;
-use std::thread::{self, JoinHandle};
+use std::sync::Arc;
+use std::thread;
 use utils::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
-use utils::eventfd::{EFD_NONBLOCK, EventFd};
+use utils::eventfd::EventFd;
 #[cfg(target_os = "windows")]
 use utils::windows::AsRawFd;
 use virtio_bindings::virtio_blk::*;
-use vm_memory::{ByteValued, GuestAddress, GuestMemoryMmap};
+use vm_memory::{ByteValued, GuestMemoryMmap};
 
 #[allow(dead_code)]
 #[derive(Debug)]
@@ -63,197 +60,37 @@ pub struct DiscardWriteData {
 // Safe because DiscardWriteData only contains plain data.
 unsafe impl ByteValued for DiscardWriteData {}
 
-#[derive(Debug)]
-struct ReadJob {
-    head_index: u16,
-    sector: u64,
-    data_len: usize,
-    buffers: Vec<(GuestAddress, u32)>,
-    _buffer_permit: ReadBufferPermit,
-}
-
-struct ReadCompletion {
-    job: ReadJob,
-    data: Option<Vec<u8>>,
-}
-
-// Aliased guest descriptors can make a read's total length exceed guest RAM and exhaust host memory.
-const PARALLEL_READ_BUFFER_BUDGET_BYTES: usize = 64 * 1024 * 1024;
-
-static AVAILABLE_READ_BUFFER_BYTES: Mutex<usize> = Mutex::new(PARALLEL_READ_BUFFER_BUDGET_BYTES);
-
-#[derive(Debug)]
-struct ReadBufferPermit(usize);
-
-impl ReadBufferPermit {
-    fn try_acquire(bytes: usize) -> Option<Self> {
-        let mut available = AVAILABLE_READ_BUFFER_BYTES.lock().unwrap();
-        *available = available.checked_sub(bytes)?;
-        Some(Self(bytes))
-    }
-}
-
-impl Drop for ReadBufferPermit {
-    fn drop(&mut self) {
-        *AVAILABLE_READ_BUFFER_BYTES.lock().unwrap() += self.0;
-    }
-}
-
-struct ReadPool {
-    jobs: Option<Sender<ReadJob>>,
-    completions: Receiver<ReadCompletion>,
-    event: EventFd,
-    workers: Vec<JoinHandle<()>>,
-    pending: usize,
-}
-
-impl ReadPool {
-    fn new(size: usize, disk: &DiskProperties) -> Self {
-        let (jobs, rx) = unbounded::<ReadJob>();
-        // Workers must be able to finish while the dispatcher joins them on drop.
-        let (tx, completions) = unbounded();
-        let event = EventFd::new(EFD_NONBLOCK).unwrap();
-        let workers = (0..size)
-            .map(|i| {
-                let rx = rx.clone();
-                let tx = tx.clone();
-                let event = event.try_clone().unwrap();
-                let disk = disk.file.clone();
-                thread::Builder::new()
-                    .name(format!("block read worker {i}"))
-                    .spawn(move || {
-                        while let Ok(job) = rx.recv() {
-                            let data = (|| {
-                                let mut data =
-                                    allocate_read_buffer(job.data_len).map_err(io::Error::other)?;
-                                let offset = job
-                                    .sector
-                                    .checked_mul(512)
-                                    .ok_or_else(|| io::Error::other("invalid read sector"))?;
-                                disk.read().unwrap().read(&mut data, offset)?;
-                                Ok::<_, io::Error>(data)
-                            })();
-                            let data = match data {
-                                Ok(data) => Some(data),
-                                Err(e) => {
-                                    error!("error processing read request: {e:?}");
-                                    None
-                                }
-                            };
-                            if tx.send(ReadCompletion { job, data }).is_err() {
-                                return;
-                            }
-                            if let Err(e) = event.write(1) {
-                                error!("failed to signal read completion: {e:?}");
-                            }
-                        }
-                    })
-                    .unwrap()
-            })
-            .collect();
-        Self {
-            jobs: Some(jobs),
-            completions,
-            event,
-            workers,
-            pending: 0,
-        }
-    }
-}
-
-impl Drop for ReadPool {
-    fn drop(&mut self) {
-        self.jobs.take();
-        for worker in self.workers.drain(..) {
-            if let Err(e) = worker.join() {
-                error!("error waiting for read worker thread: {e:?}");
-            }
-        }
-    }
-}
-
-// Keep allocation fallible because the size comes from guest descriptors.
-#[allow(clippy::slow_vector_initialization)]
-fn allocate_read_buffer(len: usize) -> result::Result<Vec<u8>, TryReserveError> {
-    let mut buffer = Vec::new();
-    buffer.try_reserve_exact(len)?;
-    buffer.resize(len, 0);
-    Ok(buffer)
-}
-
-fn write_read_completion(mem: &GuestMemoryMmap, completion: ReadCompletion) -> (u16, u32) {
-    let head_index = completion.job.head_index;
-    let mut writer = match Writer::from_guest_buffers(mem, completion.job.buffers.iter().copied()) {
-        Ok(writer) => writer,
-        Err(e) => {
-            error!("invalid read completion descriptor chain: {e:?}");
-            return (head_index, 0);
-        }
-    };
-    let mut status_writer = match writer.split_at(completion.job.data_len) {
-        Ok(writer) => writer,
-        Err(e) => {
-            error!("invalid read completion data length: {e:?}");
-            return (head_index, 0);
-        }
-    };
-
-    let (status, len): (u8, usize) = match completion.data {
-        Some(data) => match writer.write_all(&data) {
-            Ok(()) => (VIRTIO_BLK_S_OK.try_into().unwrap(), data.len()),
-            Err(e) => {
-                error!("failed to copy read data to guest memory: {e:?}");
-                (VIRTIO_BLK_S_IOERR.try_into().unwrap(), 0)
-            }
-        },
-        None => (VIRTIO_BLK_S_IOERR.try_into().unwrap(), 0),
-    };
-
-    let status_len = match status_writer.write_obj(status) {
-        Ok(()) => 1,
-        Err(e) => {
-            error!("Failed to write virtio block status: {e:?}");
-            0
-        }
-    };
-
-    (head_index, (len + status_len) as u32)
-}
-
-pub struct BlockWorker {
+pub struct BlockQueueWorker {
+    queue_index: u16,
     device_queue: DeviceQueue,
     interrupt: InterruptTransport,
     mem: GuestMemoryMmap,
-    disk: DiskProperties,
+    disk: Arc<DiskProperties>,
     stop_fd: EventFd,
-    parallel_reads: bool,
-    read_pool_size: Option<NonZeroUsize>,
 }
 
-impl BlockWorker {
+impl BlockQueueWorker {
     pub fn new(
+        queue_index: u16,
         device_queue: DeviceQueue,
         interrupt: InterruptTransport,
         mem: GuestMemoryMmap,
-        disk: DiskProperties,
+        disk: Arc<DiskProperties>,
         stop_fd: EventFd,
-        parallel_reads: bool,
-        read_pool_size: Option<NonZeroUsize>,
     ) -> Self {
         Self {
+            queue_index,
             device_queue,
             interrupt,
             mem,
             disk,
             stop_fd,
-            parallel_reads,
-            read_pool_size,
         }
     }
 
     pub fn run(self) -> thread::JoinHandle<()> {
         thread::Builder::new()
-            .name("block worker".into())
+            .name(format!("block worker {}", self.queue_index))
             .spawn(|| self.work())
             .unwrap()
     }
@@ -261,16 +98,6 @@ impl BlockWorker {
     fn work(mut self) {
         let virtq_ev_fd = self.device_queue.event.as_raw_fd();
         let stop_ev_fd = self.stop_fd.as_raw_fd();
-        let read_pool_size = if self.parallel_reads {
-            resolve_read_pool_size(
-                self.read_pool_size,
-                thread::available_parallelism().ok().map(|n| n.get()),
-            )
-        } else {
-            None
-        };
-        let mut read_pool = read_pool_size.map(|size| ReadPool::new(size, &self.disk));
-        let read_completion_ev_fd = read_pool.as_ref().map(|pool| pool.event.as_raw_fd());
         let mut epoll = Epoll::new().unwrap();
 
         let _ = epoll.ctl(
@@ -285,14 +112,6 @@ impl BlockWorker {
             &EpollEvent::new(EventSet::IN, stop_ev_fd as u64),
         );
 
-        if let Some(fd) = read_completion_ev_fd {
-            let _ = epoll.ctl(
-                ControlOperation::Add,
-                fd,
-                &EpollEvent::new(EventSet::IN, fd as u64),
-            );
-        }
-
         let mut epoll_events = vec![EpollEvent::new(EventSet::empty(), 0); 32];
         loop {
             match epoll.wait(epoll_events.len(), -1, epoll_events.as_mut_slice()) {
@@ -305,28 +124,12 @@ impl BlockWorker {
                                 if let Err(e) = self.device_queue.event.read() {
                                     error!("Failed to get queue event: {e:?}");
                                 } else {
-                                    self.process_virtio_queues(read_pool.as_mut());
+                                    self.process_virtio_queues();
                                 }
-                            }
-                            EventSet::IN if Some(source) == read_completion_ev_fd => {
-                                let pool = read_pool.as_mut().unwrap();
-                                if let Err(e) = pool.event.read() {
-                                    error!("Failed to get read completion event: {e:?}");
-                                }
-                                self.process_read_completions(pool);
                             }
                             EventSet::IN if source == stop_ev_fd => {
                                 debug!("stopping worker thread");
                                 let _ = self.stop_fd.read();
-                                if let Some(pool) = read_pool.as_mut() {
-                                    pool.jobs.take();
-                                    for completion in pool.completions.iter() {
-                                        let (head, len) =
-                                            write_read_completion(&self.mem, completion);
-                                        self.add_used(head, len);
-                                    }
-                                    self.signal_used_queue();
-                                }
                                 return;
                             }
                             _ => {
@@ -356,66 +159,46 @@ impl BlockWorker {
             .queue
             .needs_notification(&self.mem)
             .unwrap()
-            && let Err(e) = self.interrupt.try_signal_used_queue()
+            && let Err(e) = self.interrupt.try_signal_used_queue_on(self.queue_index)
         {
             error!("error signalling queue: {e:?}");
         }
     }
 
-    fn process_read_completions(&mut self, pool: &mut ReadPool) {
-        let pending = pool.pending;
-        for completion in pool.completions.try_iter() {
-            pool.pending -= 1;
-            let (head, len) = write_read_completion(&self.mem, completion);
-            self.add_used(head, len);
-        }
-        if pool.pending != pending {
-            self.signal_used_queue();
-        }
-    }
-
-    fn process_virtio_queues(&mut self, mut read_pool: Option<&mut ReadPool>) {
+    fn process_virtio_queues(&mut self) {
         let mem = self.mem.clone();
+        let mut completions = 0;
         loop {
             self.device_queue.queue.disable_notification(&mem).unwrap();
             while let Some(head) = self.device_queue.queue.pop(&mem) {
-                self.dispatch_request(&mem, read_pool.as_deref_mut(), head);
+                self.dispatch_request(&mem, head);
+                completions += 1;
             }
             if !self.device_queue.queue.enable_notification(&mem).unwrap() {
                 break;
             }
         }
+        if completions > 0 {
+            self.signal_used_queue();
+        }
     }
 
-    fn dispatch_request(
-        &mut self,
-        mem: &GuestMemoryMmap,
-        read_pool: Option<&mut ReadPool>,
-        head: DescriptorChain<'_>,
-    ) {
+    fn dispatch_request(&mut self, mem: &GuestMemoryMmap, head: DescriptorChain<'_>) {
         let head_index = head.index;
-        let buffers: Vec<_> = head
-            .clone()
-            .into_iter()
-            .writable()
-            .map(|desc| (desc.addr, desc.len))
-            .collect();
-        let mut writer = match Writer::from_guest_buffers(mem, buffers.iter().copied()) {
+        let mut writer = match Writer::new(mem, head.clone()) {
             Ok(writer) => writer,
             Err(e) => {
                 error!("invalid descriptor chain: {e:?}");
                 self.add_used(head_index, 0);
-                self.signal_used_queue();
                 return;
             }
         };
         let Some(data_len) = writer.available_bytes().checked_sub(1) else {
             self.add_used(head_index, 0);
-            self.signal_used_queue();
             return;
         };
         let status_writer = writer.split_at(data_len).unwrap();
-        let mut reader = match Reader::new(mem, head.clone()) {
+        let mut reader = match Reader::new(mem, head) {
             Ok(r) => r,
             Err(e) => {
                 error!("invalid descriptor chain: {e:?}");
@@ -439,42 +222,6 @@ impl BlockWorker {
                 return;
             }
         };
-
-        if request_header.request_type == VIRTIO_BLK_T_IN
-            && let Some(pool) = read_pool
-        {
-            self.process_read_completions(pool);
-            if pool.pending == pool.workers.len() {
-                let completion = pool.completions.recv().unwrap();
-                pool.pending -= 1;
-                let (head, len) = write_read_completion(mem, completion);
-                self.add_used(head, len);
-                self.signal_used_queue();
-            }
-            if !data_len.is_multiple_of(512) {
-                self.complete_request(
-                    head_index,
-                    status_writer,
-                    Err(RequestError::InvalidDataLength),
-                );
-                return;
-            }
-            if let Some(permit) = ReadBufferPermit::try_acquire(data_len) {
-                pool.jobs
-                    .as_ref()
-                    .unwrap()
-                    .send(ReadJob {
-                        head_index,
-                        sector: request_header.sector,
-                        data_len,
-                        buffers,
-                        _buffer_permit: permit,
-                    })
-                    .unwrap();
-                pool.pending += 1;
-                return;
-            }
-        }
 
         let result = Self::process_request(request_header, &mut reader, &mut writer, &self.disk);
         self.complete_request(head_index, status_writer, result);
@@ -502,7 +249,6 @@ impl BlockWorker {
             }
         };
         self.add_used(head_index, (len + status_len) as u32);
-        self.signal_used_queue();
     }
 
     fn process_request(
@@ -537,7 +283,8 @@ impl BlockWorker {
                 } else {
                     reader
                         .read_to_at(disk, data_len, offset)
-                        .map_err(RequestError::ReadingFromDescriptor)
+                        .map_err(RequestError::ReadingFromDescriptor)?;
+                    Ok(0)
                 }
             }
             VIRTIO_BLK_T_FLUSH => match disk.cache_type() {
@@ -602,28 +349,23 @@ impl BlockWorker {
     }
 }
 
-fn resolve_read_pool_size(
-    requested: Option<NonZeroUsize>,
-    available_parallelism: Option<usize>,
-) -> Option<usize> {
-    match requested {
-        Some(requested) => available_parallelism
-            .filter(|available| *available >= requested.get())
-            .map(|_| requested.get()),
-        None => Some(available_parallelism.map(|n| n.clamp(2, 8)).unwrap_or(4)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::device::Block;
+    use super::super::{DiskFormat, SyncMode};
     use super::*;
     use crate::legacy::DummyIrqChip;
+    use crate::virtio::VirtioDevice;
     use crate::virtio::descriptor_utils::{DescriptorType, create_descriptor_chain};
+    use crate::virtio::device::{InterruptHandler, InterruptType};
     use crate::virtio::queue::tests::VirtQueue;
     use imago::{DynStorage, FormatAccess, Storage, StorageOpenOptions, file::File, raw::Raw};
-    use std::sync::{Arc, RwLock};
+    use std::fs;
+    use std::sync::{Arc, Mutex, RwLock};
+    use std::time::{Duration, Instant};
     use tempfile::NamedTempFile;
-    use vm_memory::Bytes;
+    use utils::eventfd::EFD_NONBLOCK;
+    use vm_memory::{Bytes, GuestAddress};
 
     fn test_disk(direct_io: bool) -> DiskProperties {
         let mut backing = NamedTempFile::new().unwrap();
@@ -645,249 +387,96 @@ mod tests {
         .unwrap()
     }
 
-    fn wait_for_completion(pool: &ReadPool) {
-        let mut epoll = Epoll::new().unwrap();
-        epoll
-            .ctl(
-                ControlOperation::Add,
-                pool.event.as_raw_fd(),
-                &EpollEvent::new(EventSet::IN, 0),
-            )
-            .unwrap();
-        let mut events = [EpollEvent::new(EventSet::empty(), 0)];
-        assert_eq!(epoll.wait(1, 1000, &mut events).unwrap(), 1);
-    }
-
     #[test]
-    fn serialized_and_fallback_reads_keep_status_outside_data() {
-        for (parallel, data_len, sector, status, used_len) in [
-            (false, 512, 0, VIRTIO_BLK_S_OK, 513),
-            (false, 512, u64::MAX, VIRTIO_BLK_S_IOERR, 1),
-            (true, 512, 0, VIRTIO_BLK_S_OK, 513),
-            (true, 512, u64::MAX, VIRTIO_BLK_S_IOERR, 1),
-            (
-                true,
-                PARALLEL_READ_BUFFER_BUDGET_BYTES + 512,
-                u64::MAX,
-                VIRTIO_BLK_S_IOERR,
-                1,
-            ),
-            (true, 511, 0, VIRTIO_BLK_S_IOERR, 1),
+    fn serialized_requests_keep_status_outside_data() {
+        for (request_type, data_len, sector, status, used_len) in [
+            (VIRTIO_BLK_T_IN, 512, 0, VIRTIO_BLK_S_OK, 513),
+            (VIRTIO_BLK_T_IN, 512, u64::MAX, VIRTIO_BLK_S_IOERR, 1),
+            (VIRTIO_BLK_T_IN, 511, 0, VIRTIO_BLK_S_IOERR, 1),
+            (VIRTIO_BLK_T_OUT, 512, 0, VIRTIO_BLK_S_OK, 1),
+            (VIRTIO_BLK_T_OUT, 512, u64::MAX, VIRTIO_BLK_S_IOERR, 1),
+            (VIRTIO_BLK_T_OUT, 511, 0, VIRTIO_BLK_S_IOERR, 1),
         ] {
-            let mem =
-                GuestMemoryMmap::from_ranges(&[(GuestAddress(0), data_len + 0x2000)]).unwrap();
+            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
             let queue = VirtQueue::new(GuestAddress(0), &mem, 16);
+            let data_addr = GuestAddress(0x1010);
+            let status_addr = GuestAddress(0x1010 + data_len as u64);
+            let descriptors = if request_type == VIRTIO_BLK_T_IN {
+                vec![
+                    (DescriptorType::Readable, 16),
+                    (DescriptorType::Writable, (data_len + 1) as u32),
+                ]
+            } else {
+                vec![
+                    (DescriptorType::Readable, 16),
+                    (DescriptorType::Readable, data_len as u32),
+                    (DescriptorType::Writable, 1),
+                ]
+            };
             let head = create_descriptor_chain(
                 &mem,
                 GuestAddress(0),
                 GuestAddress(0x1000),
-                vec![
-                    (DescriptorType::Readable, 16),
-                    (DescriptorType::Writable, (data_len + 1) as u32),
-                ],
+                descriptors,
                 0,
             )
             .unwrap();
             mem.write_obj(
                 RequestHeader {
-                    request_type: VIRTIO_BLK_T_IN,
+                    request_type,
                     sector,
                     ..Default::default()
                 },
                 GuestAddress(0x1000),
             )
             .unwrap();
-            let data_addr = GuestAddress(0x1010);
-            let status_addr = GuestAddress(0x1010 + data_len as u64);
-            mem.write_obj(0xaa_u8, data_addr).unwrap();
-            mem.write_obj(0xff_u8, status_addr).unwrap();
-            let mut worker = BlockWorker::new(
+            if request_type == VIRTIO_BLK_T_IN {
+                mem.write_obj(0xaa_u8, data_addr).unwrap();
+                mem.write_obj(0xff_u8, status_addr).unwrap();
+            } else {
+                mem.write_slice(&[0xbb; 512], data_addr).unwrap();
+                mem.write_obj(0xff_u8, status_addr).unwrap();
+            }
+            let disk = Arc::new(test_disk(false));
+            let disk_file = Arc::clone(&disk.file);
+            let mut worker = BlockQueueWorker::new(
+                0,
                 DeviceQueue::new(
                     queue.create_queue(),
                     Arc::new(EventFd::new(EFD_NONBLOCK).unwrap()),
                 ),
                 InterruptTransport::new(DummyIrqChip::new().into(), "block test".into()).unwrap(),
                 mem.clone(),
-                test_disk(false),
+                disk,
                 EventFd::new(EFD_NONBLOCK).unwrap(),
-                parallel,
-                None,
             );
-            let mut pool = parallel.then(|| ReadPool::new(2, &worker.disk));
-            worker.dispatch_request(&mem, pool.as_mut(), head);
-            if let Some(pool) = pool.as_mut()
-                && pool.pending != 0
-            {
-                assert_eq!(mem.read_obj::<u8>(status_addr).unwrap(), 0xff);
-                mem.write_slice(&[0; 32], GuestAddress(0)).unwrap();
-                wait_for_completion(pool);
-                worker.process_read_completions(pool);
-            }
+            worker.dispatch_request(&mem, head);
 
             assert_eq!(mem.read_obj::<u8>(status_addr).unwrap(), status as u8);
             assert_eq!(queue.used.idx.get(), 1);
             assert_eq!(queue.used.ring[0].get().len, used_len);
-            assert_eq!(
-                mem.read_obj::<u8>(data_addr).unwrap(),
-                if status == VIRTIO_BLK_S_OK {
-                    0x11
-                } else {
-                    0xaa
-                }
-            );
-            assert!(pool.as_ref().is_none_or(|pool| pool.pending == 0));
-        }
-    }
-
-    #[test]
-    fn read_pool_wakes_dispatcher_and_drains_overlapping_reads_on_drop() {
-        for direct_io in [false, true] {
-            let disk = test_disk(direct_io);
-            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
-            mem.write_slice(&[0xff; 513], GuestAddress(0x100)).unwrap();
-            let mut pool = ReadPool::new(2, &disk);
-            let completions = pool.completions.clone();
-            for sector in 0..2 {
-                pool.jobs
-                    .as_ref()
-                    .unwrap()
-                    .send(ReadJob {
-                        head_index: sector as u16,
-                        sector,
-                        data_len: 512,
-                        buffers: vec![(GuestAddress(0x100), 513)],
-                        _buffer_permit: ReadBufferPermit::try_acquire(512).unwrap(),
-                    })
-                    .unwrap();
+            if request_type == VIRTIO_BLK_T_IN {
+                assert_eq!(
+                    mem.read_obj::<u8>(data_addr).unwrap(),
+                    if status == VIRTIO_BLK_S_OK {
+                        0x11
+                    } else {
+                        0xaa
+                    }
+                );
+            } else {
+                let mut data = [0u8; 512];
+                disk_file.read().unwrap().read(&mut data[..], 0).unwrap();
+                assert_eq!(
+                    data,
+                    if status == VIRTIO_BLK_S_OK {
+                        [0xbb; 512]
+                    } else {
+                        [0x11; 512]
+                    }
+                );
             }
-            wait_for_completion(&pool);
-            pool.jobs.take();
-            drop(pool);
-
-            let mut data = [0; 513];
-            mem.read_slice(&mut data, GuestAddress(0x100)).unwrap();
-            assert_eq!(data, [0xff; 513]);
-            let mut completed = 0;
-            for completion in completions.try_iter() {
-                let head = completion.job.head_index;
-                assert_eq!(write_read_completion(&mem, completion), (head, 513));
-                mem.read_slice(&mut data, GuestAddress(0x100)).unwrap();
-                assert_eq!(&data[..512], &[if head == 0 { 0x11 } else { 0x22 }; 512]);
-                assert_eq!(data[512], VIRTIO_BLK_S_OK as u8);
-                completed += 1;
-            }
-            assert_eq!(completed, 2);
-            assert!(completions.recv().is_err());
         }
-    }
-
-    #[test]
-    fn read_buffer_budget_rejects_oversized_parallel_reads() {
-        assert!(ReadBufferPermit::try_acquire(PARALLEL_READ_BUFFER_BUDGET_BYTES + 1).is_none());
-        let permit = ReadBufferPermit::try_acquire(63 * 1024 * 1024).unwrap();
-        assert!(ReadBufferPermit::try_acquire(2 * 1024 * 1024).is_none());
-        drop(permit);
-        assert!(ReadBufferPermit::try_acquire(2 * 1024 * 1024).is_some());
-    }
-
-    #[test]
-    fn explicit_read_pool_size_requires_enough_available_parallelism() {
-        assert_eq!(
-            resolve_read_pool_size(NonZeroUsize::new(4), Some(4)),
-            Some(4)
-        );
-        assert_eq!(resolve_read_pool_size(NonZeroUsize::new(5), Some(4)), None);
-        assert_eq!(resolve_read_pool_size(NonZeroUsize::new(4), None), None);
-    }
-
-    #[test]
-    fn automatic_read_pool_size_uses_existing_sizing() {
-        assert_eq!(resolve_read_pool_size(None, Some(1)), Some(2));
-        assert_eq!(resolve_read_pool_size(None, Some(16)), Some(8));
-        assert_eq!(resolve_read_pool_size(None, None), Some(4));
-    }
-
-    #[test]
-    fn read_completion_uses_snapshot_and_copies_data_before_status() {
-        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
-        let permit = ReadBufferPermit::try_acquire(4).unwrap();
-        let chain = create_descriptor_chain(
-            &mem,
-            GuestAddress(0),
-            GuestAddress(0x100),
-            vec![(DescriptorType::Readable, 8), (DescriptorType::Writable, 5)],
-            0,
-        )
-        .unwrap();
-        let buffers: Vec<_> = chain
-            .into_iter()
-            .writable()
-            .map(|desc| (desc.addr, desc.len))
-            .collect();
-        mem.write_slice(&[0; 32], GuestAddress(0)).unwrap();
-
-        let used = write_read_completion(
-            &mem,
-            ReadCompletion {
-                job: ReadJob {
-                    head_index: 0,
-                    sector: 0,
-                    data_len: 4,
-                    buffers,
-                    _buffer_permit: permit,
-                },
-                data: Some(vec![0x11, 0x22, 0x33, 0x44]),
-            },
-        );
-
-        assert_eq!(used, (0, 5));
-        let mut data = [0; 4];
-        let mut status = [0; 1];
-        mem.read_slice(&mut data, GuestAddress(0x108)).unwrap();
-        mem.read_slice(&mut status, GuestAddress(0x10c)).unwrap();
-        assert_eq!(data, [0x11, 0x22, 0x33, 0x44]);
-        assert_eq!(status, [VIRTIO_BLK_S_OK as u8]);
-    }
-
-    #[test]
-    fn failed_read_completion_writes_status_after_data_region() {
-        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
-        let chain = create_descriptor_chain(
-            &mem,
-            GuestAddress(0),
-            GuestAddress(0x100),
-            vec![
-                (DescriptorType::Readable, 8),
-                (DescriptorType::Writable, 4),
-                (DescriptorType::Writable, 1),
-            ],
-            0,
-        )
-        .unwrap();
-        let buffers: Vec<_> = chain
-            .into_iter()
-            .writable()
-            .map(|desc| (desc.addr, desc.len))
-            .collect();
-
-        let used = write_read_completion(
-            &mem,
-            ReadCompletion {
-                job: ReadJob {
-                    head_index: 0,
-                    sector: 0,
-                    data_len: 4,
-                    buffers,
-                    _buffer_permit: ReadBufferPermit::try_acquire(4).unwrap(),
-                },
-                data: None,
-            },
-        );
-
-        assert_eq!(used, (0, 1));
-        let mut status = [0; 1];
-        mem.read_slice(&mut status, GuestAddress(0x10c)).unwrap();
-        assert_eq!(status, [VIRTIO_BLK_S_IOERR as u8]);
     }
 
     #[test]
@@ -925,10 +514,189 @@ mod tests {
                 ..Default::default()
             };
 
-            assert!(BlockWorker::process_request(header, &mut reader, &mut writer, &disk).is_err());
+            assert!(
+                BlockQueueWorker::process_request(header, &mut reader, &mut writer, &disk).is_err()
+            );
             let mut data = [0u8; 512];
             disk.file.read().unwrap().read(&mut data[..], 0).unwrap();
             assert_eq!(data, [0x11; 512]);
         }
+    }
+
+    #[derive(Default)]
+    struct RecordingInterrupt {
+        signalled_queues: Mutex<Vec<u16>>,
+        shared_signals: Mutex<usize>,
+    }
+
+    impl RecordingInterrupt {
+        fn signalled_queues(&self) -> Vec<u16> {
+            self.signalled_queues.lock().unwrap().clone()
+        }
+
+        fn shared_signals(&self) -> usize {
+            *self.shared_signals.lock().unwrap()
+        }
+    }
+
+    impl InterruptHandler for RecordingInterrupt {
+        fn try_signal(&self, _interrupt: InterruptType) -> Result<(), crate::Error> {
+            *self.shared_signals.lock().unwrap() += 1;
+            Ok(())
+        }
+
+        fn try_signal_queue(&self, queue_index: u16) -> Result<(), crate::Error> {
+            self.signalled_queues.lock().unwrap().push(queue_index);
+            Ok(())
+        }
+    }
+
+    fn wait_for(message: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !condition() {
+            assert!(Instant::now() < deadline, "{message}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn submit_read(
+        mem: &GuestMemoryMmap,
+        queue: &VirtQueue,
+        dtable_addr: GuestAddress,
+        buf_addr: GuestAddress,
+        sector: u64,
+    ) {
+        create_descriptor_chain(
+            mem,
+            dtable_addr,
+            buf_addr,
+            vec![
+                (DescriptorType::Readable, 16),
+                (DescriptorType::Writable, 513),
+            ],
+            0,
+        )
+        .unwrap();
+        mem.write_obj(
+            RequestHeader {
+                request_type: VIRTIO_BLK_T_IN,
+                sector,
+                ..Default::default()
+            },
+            buf_addr,
+        )
+        .unwrap();
+        queue.avail.ring[0].set(0);
+        queue.avail.idx.set(1);
+    }
+
+    fn submit_write(
+        mem: &GuestMemoryMmap,
+        queue: &VirtQueue,
+        dtable_addr: GuestAddress,
+        buf_addr: GuestAddress,
+        sector: u64,
+        data: u8,
+    ) {
+        create_descriptor_chain(
+            mem,
+            dtable_addr,
+            buf_addr,
+            vec![
+                (DescriptorType::Readable, 16),
+                (DescriptorType::Readable, 512),
+                (DescriptorType::Writable, 1),
+            ],
+            0,
+        )
+        .unwrap();
+        mem.write_obj(
+            RequestHeader {
+                request_type: VIRTIO_BLK_T_OUT,
+                sector,
+                ..Default::default()
+            },
+            buf_addr,
+        )
+        .unwrap();
+        mem.write_slice(&[data; 512], GuestAddress(buf_addr.0 + 16))
+            .unwrap();
+        queue.avail.ring[0].set(0);
+        queue.avail.idx.set(1);
+    }
+
+    #[test]
+    fn two_queues_complete_on_their_own_used_rings() {
+        let backing = NamedTempFile::new().unwrap();
+        backing.as_file().set_len(0x10000).unwrap();
+        backing.as_file().write_all(&[0x11; 512]).unwrap();
+
+        let mut block = Block::new(
+            "two-queues".to_string(),
+            None,
+            CacheType::Unsafe,
+            backing.path().to_path_buf(),
+            DiskFormat::Raw,
+            false,
+            false,
+            SyncMode::None,
+            2,
+        )
+        .unwrap();
+
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x100000)]).unwrap();
+        let queue0 = VirtQueue::new(GuestAddress(0), &mem, 16);
+        let queue1 = VirtQueue::new(GuestAddress(0x2000), &mem, 16);
+        let kick0 = Arc::new(EventFd::new(EFD_NONBLOCK).unwrap());
+        let kick1 = Arc::new(EventFd::new(EFD_NONBLOCK).unwrap());
+        let interrupts = Arc::new(RecordingInterrupt::default());
+        let interrupt = InterruptTransport::from_handler(interrupts.clone());
+
+        // Queue 0 reads sector 0, queue 1 overwrites sector 1.
+        submit_read(&mem, &queue0, GuestAddress(0), GuestAddress(0x1000), 0);
+        submit_write(
+            &mem,
+            &queue1,
+            GuestAddress(0x2000),
+            GuestAddress(0x3000),
+            1,
+            0xcc,
+        );
+
+        let queues = vec![
+            DeviceQueue::new(queue0.create_queue(), kick0.clone()),
+            DeviceQueue::new(queue1.create_queue(), kick1.clone()),
+        ];
+        block.activate(mem.clone(), interrupt, queues).unwrap();
+        kick0.write(1).unwrap();
+        kick1.write(1).unwrap();
+
+        wait_for("queue 0 never completed", || queue0.used.idx.get() == 1);
+        wait_for("queue 1 never completed", || queue1.used.idx.get() == 1);
+        wait_for("queues were never signalled", || {
+            interrupts.signalled_queues().len() == 2
+        });
+
+        assert_eq!(queue0.used.ring[0].get().len, 513);
+        assert_eq!(mem.read_obj::<u8>(GuestAddress(0x1010)).unwrap(), 0x11);
+        assert_eq!(
+            mem.read_obj::<u8>(GuestAddress(0x1210)).unwrap(),
+            VIRTIO_BLK_S_OK as u8
+        );
+        assert_eq!(queue1.used.ring[0].get().len, 1);
+        assert_eq!(
+            mem.read_obj::<u8>(GuestAddress(0x3210)).unwrap(),
+            VIRTIO_BLK_S_OK as u8
+        );
+        let mut signalled = interrupts.signalled_queues();
+        signalled.sort_unstable();
+        assert_eq!(signalled, [0, 1]);
+        assert_eq!(interrupts.shared_signals(), 0);
+
+        assert!(block.reset());
+        assert!(!block.is_activated());
+
+        let disk_content = fs::read(backing.path()).unwrap();
+        assert_eq!(disk_content[512..1024], [0xcc; 512]);
     }
 }

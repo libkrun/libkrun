@@ -73,11 +73,10 @@ const COMMON_CFG_DWORD_SIZE: u64 = size_of::<u32>() as u64;
 const MSIX_TABLE_OFFSET: u64 = 0x6000;
 const MSIX_PBA_OFFSET: u64 = 0x7000;
 const MSIX_TABLE_ENTRY_SIZE: u64 = 16;
-// Devices signal used buffers without saying which queue they belong to. Two
-// vectors make the guest fall back to one config vector plus one vector shared
-// by every queue, so each signal raises a single interrupt.
-const MSIX_TABLE_SIZE: u16 = 2;
-const MSIX_TABLE_LEN: u64 = MSIX_TABLE_SIZE as u64 * MSIX_TABLE_ENTRY_SIZE;
+// The table holds one config vector plus one vector per virtqueue, so devices
+// that report which queue completed can steer each completion to its own
+// interrupt. Devices that signal without a queue index fire every queue
+// vector; the guest driver remains free to program a single shared vector.
 const MSIX_PBA_LEN: u64 = QWORD_SIZE as u64;
 const PCI_CAPABILITY_ID_MSIX: u8 = 0x11;
 const MSIX_CONTROL_ENABLE: u16 = 1 << 15;
@@ -250,20 +249,37 @@ struct MsixState {
     sender: Arc<dyn PciMsiSender>,
     enabled: bool,
     function_masked: bool,
-    table: [MsixTableEntry; MSIX_TABLE_SIZE as usize],
+    table: Vec<MsixTableEntry>,
     config_vector: u16,
     queue_vectors: Vec<u16>,
 }
 
 impl MsixState {
     fn new(sender: Arc<dyn PciMsiSender>, num_queues: usize) -> Self {
+        // The pending-bit array is a single qword, so the table holds at most
+        // 64 vectors: one config vector plus 63 queues. MAX_NUM_QUEUES in the
+        // block device matches that bound; every other device has a handful
+        // of queues.
+        debug_assert!(num_queues < u64::BITS as usize);
         Self {
             sender,
             enabled: false,
             function_masked: false,
-            table: [MsixTableEntry::default(); MSIX_TABLE_SIZE as usize],
+            table: vec![MsixTableEntry::default(); 1 + num_queues],
             config_vector: VIRTIO_MSI_NO_VECTOR,
             queue_vectors: vec![VIRTIO_MSI_NO_VECTOR; num_queues],
+        }
+    }
+
+    fn table_len(&self) -> u64 {
+        self.table.len() as u64 * MSIX_TABLE_ENTRY_SIZE
+    }
+
+    fn validated_vector(&self, vector: u16) -> u16 {
+        if usize::from(vector) < self.table.len() {
+            vector
+        } else {
+            VIRTIO_MSI_NO_VECTOR
         }
     }
 
@@ -288,7 +304,7 @@ impl MsixState {
     }
 
     fn signal_queues(&mut self) -> io::Result<()> {
-        let mut signaled = [false; MSIX_TABLE_SIZE as usize];
+        let mut signaled = vec![false; self.table.len()];
         let mut result = Ok(());
         for index in 0..self.queue_vectors.len() {
             let vector = self.queue_vectors[index];
@@ -423,7 +439,7 @@ impl PciInterrupt {
 
     fn set_config_vector(&self, vector: u16) {
         if let Some(msix) = self.0.state.lock().unwrap().msix.as_mut() {
-            msix.config_vector = Self::validated_vector(vector);
+            msix.config_vector = msix.validated_vector(vector);
         }
     }
 
@@ -439,24 +455,11 @@ impl PciInterrupt {
     }
 
     fn set_queue_vector(&self, queue_index: u32, vector: u16) {
-        if let Some(slot) = self
-            .0
-            .state
-            .lock()
-            .unwrap()
-            .msix
-            .as_mut()
-            .and_then(|msix| msix.queue_vectors.get_mut(queue_index as usize))
-        {
-            *slot = Self::validated_vector(vector);
-        }
-    }
-
-    fn validated_vector(vector: u16) -> u16 {
-        if vector < MSIX_TABLE_SIZE {
-            vector
-        } else {
-            VIRTIO_MSI_NO_VECTOR
+        if let Some(msix) = self.0.state.lock().unwrap().msix.as_mut() {
+            let vector = msix.validated_vector(vector);
+            if let Some(slot) = msix.queue_vectors.get_mut(queue_index as usize) {
+                *slot = vector;
+            }
         }
     }
 
@@ -465,7 +468,7 @@ impl PciInterrupt {
         let Some(msix) = state.msix.as_ref() else {
             return false;
         };
-        if is_msix_access(offset, data.len(), MSIX_TABLE_OFFSET, MSIX_TABLE_LEN) {
+        if is_msix_access(offset, data.len(), MSIX_TABLE_OFFSET, msix.table_len()) {
             let relative = offset - MSIX_TABLE_OFFSET;
             let (chunks, _) = data.as_chunks_mut::<DWORD_SIZE>();
             for (index, chunk) in chunks.iter_mut().enumerate() {
@@ -488,7 +491,7 @@ impl PciInterrupt {
         let Some(msix) = state.msix.as_mut() else {
             return false;
         };
-        if is_msix_access(offset, data.len(), MSIX_TABLE_OFFSET, MSIX_TABLE_LEN) {
+        if is_msix_access(offset, data.len(), MSIX_TABLE_OFFSET, msix.table_len()) {
             let relative = offset - MSIX_TABLE_OFFSET;
             let (chunks, _) = data.as_chunks::<DWORD_SIZE>();
             for (index, chunk) in chunks.iter().enumerate() {
@@ -563,6 +566,28 @@ impl PciInterrupt {
         self.update_intx_line(&state, was_asserted)
             .map_err(crate::Error::FailedSignalingUsedQueue)
     }
+
+    fn signal_queue(&self, queue_index: u16) -> Result<(), crate::Error> {
+        let mut state = self.0.state.lock().unwrap();
+        if let Some(msix) = state.msix.as_mut().filter(|msix| msix.enabled) {
+            // A queue the driver left unmapped holds VIRTIO_MSI_NO_VECTOR, for
+            // which signal_vector is a no-op: virtio 4.1.5.3.1 forbids
+            // delivering an interrupt for such a queue.
+            let vector = msix
+                .queue_vectors
+                .get(usize::from(queue_index))
+                .copied()
+                .unwrap_or(VIRTIO_MSI_NO_VECTOR);
+            return msix
+                .signal_vector(vector)
+                .map_err(crate::Error::FailedSignalingUsedQueue);
+        }
+
+        let was_asserted = state.intx_asserted();
+        state.isr |= VIRTIO_ISR_QUEUE;
+        self.update_intx_line(&state, was_asserted)
+            .map_err(crate::Error::FailedSignalingUsedQueue)
+    }
 }
 
 impl InterruptHandler for PciInterrupt {
@@ -573,6 +598,11 @@ impl InterruptHandler for PciInterrupt {
         };
         debug!(target: &self.0.log_target, "interrupt: {description}");
         self.signal(interrupt)
+    }
+
+    fn try_signal_queue(&self, queue_index: u16) -> Result<(), crate::Error> {
+        debug!(target: &self.0.log_target, "interrupt: used queue {queue_index}");
+        self.signal_queue(queue_index)
     }
 }
 
@@ -732,15 +762,21 @@ impl VirtioPciTransport {
             .map(|queue| PciQueueRegisters::new(queue.size))
             .collect();
         let has_msix = msi_sender.is_some();
+        let num_queues = state.queue_config.len();
         let interrupt = PciInterrupt::new(
             intx_line,
             msi_sender,
-            state.queue_config.len(),
+            num_queues,
             format!("{}[{device_name}]", module_path!()),
         );
         let device_interrupt = InterruptTransport::from_handler(Arc::new(interrupt.clone()));
-        let (config, capabilities, pci_cfg_cap_offset, msix_cap_offset) =
-            Self::build_config(device_type, device_config_len, interrupt_line, has_msix);
+        let (config, capabilities, pci_cfg_cap_offset, msix_cap_offset) = Self::build_config(
+            device_type,
+            device_config_len,
+            interrupt_line,
+            has_msix,
+            num_queues,
+        );
 
         Ok(Self {
             state,
@@ -816,6 +852,7 @@ impl VirtioPciTransport {
         device_config_len: u32,
         interrupt_line: u8,
         has_msix: bool,
+        num_queues: usize,
     ) -> (
         PciConfigSpace,
         Vec<Capability>,
@@ -927,18 +964,20 @@ impl VirtioPciTransport {
                     next_offset as u8,
                 );
             }
-            Self::write_msix_capability(&mut config, next_offset);
+            Self::write_msix_capability(&mut config, next_offset, num_queues);
             next_offset
         });
 
         (config, capabilities, pci_cfg_cap_offset, msix_cap_offset)
     }
 
-    fn write_msix_capability(config: &mut PciConfigSpace, offset: usize) {
+    fn write_msix_capability(config: &mut PciConfigSpace, offset: usize, num_queues: usize) {
+        // One config vector plus one vector per virtqueue.
+        let table_size = 1 + num_queues as u16;
         let bar_index = u32::from(PCI_BAR0_INDEX);
         config.write_u8(offset + msix_cap::CAPABILITY_ID, PCI_CAPABILITY_ID_MSIX);
         config.write_u8(offset + msix_cap::NEXT, 0);
-        config.write_u16(offset + msix_cap::MESSAGE_CONTROL, MSIX_TABLE_SIZE - 1);
+        config.write_u16(offset + msix_cap::MESSAGE_CONTROL, table_size - 1);
         config.write_u32(
             offset + msix_cap::TABLE,
             MSIX_TABLE_OFFSET as u32 | bar_index,
@@ -1607,6 +1646,9 @@ mod tests {
         QueueConfig::new(TEST_QUEUE_SIZE),
         QueueConfig::new(TEST_QUEUE_SIZE),
     ];
+    // MAX_NUM_QUEUES in the block device: the largest queue count that still
+    // fits the single-qword MSI-X pending-bit array.
+    static MAX_QUEUE_CONFIG: [QueueConfig; 63] = [QueueConfig::new(TEST_QUEUE_SIZE); 63];
     const DEVICE_CONFIG: [u8; DWORD_SIZE] = [0x12, 0x34, 0x56, 0x78];
     const TEST_PCI_ADDRESS: crate::pci::PciAddress = crate::pci::PciAddress {
         bus: 0,
@@ -1750,10 +1792,16 @@ mod tests {
         new_transport(queue_config, None)
     }
 
-    fn msix_transport() -> (VirtioPciTransport, Arc<DummyIntxLine>, Arc<DummyMsiSender>) {
+    fn msix_transport_with_queue_config(
+        queue_config: &'static [QueueConfig],
+    ) -> (VirtioPciTransport, Arc<DummyIntxLine>, Arc<DummyMsiSender>) {
         let sender = Arc::new(DummyMsiSender::default());
-        let (transport, intx_line) = new_transport(&MULTI_QUEUE_CONFIG, Some(sender.clone()));
+        let (transport, intx_line) = new_transport(queue_config, Some(sender.clone()));
         (transport, intx_line, sender)
+    }
+
+    fn msix_transport() -> (VirtioPciTransport, Arc<DummyIntxLine>, Arc<DummyMsiSender>) {
+        msix_transport_with_queue_config(&MULTI_QUEUE_CONFIG)
     }
 
     fn transport_with_line() -> (VirtioPciTransport, Arc<DummyIntxLine>) {
@@ -2266,8 +2314,8 @@ mod tests {
         assert!(queue_events[1].read().is_err());
     }
 
-    const TEST_MSI_ADDRESS: [u64; 2] = [0xfee0_0000, 0xfee0_1000];
-    const TEST_MSI_DATA: [u32; 2] = [0x41, 0x42];
+    const TEST_MSI_ADDRESS: [u64; 3] = [0xfee0_0000, 0xfee0_1000, 0xfee0_2000];
+    const TEST_MSI_DATA: [u32; 3] = [0x41, 0x42, 0x43];
 
     fn find_capability(transport: &VirtioPciTransport, id: u8) -> Option<usize> {
         let mut pointer = transport
@@ -2341,6 +2389,21 @@ mod tests {
         );
     }
 
+    fn read_msix_control(transport: &mut VirtioPciTransport) -> u16 {
+        let offset = find_capability(transport, PCI_CAPABILITY_ID_MSIX).unwrap();
+        let mut control = [0; WORD_SIZE];
+        read_config(
+            transport,
+            (offset + msix_cap::MESSAGE_CONTROL) as u16,
+            &mut control,
+        );
+        u16::from_le_bytes(control)
+    }
+
+    fn msix_table_size(transport: &VirtioPciTransport) -> u16 {
+        1 + transport.state.queue_config.len() as u16
+    }
+
     fn read_bar_u16(transport: &mut VirtioPciTransport, address: u64) -> u16 {
         let mut value = [0; WORD_SIZE];
         read_bar(transport, address, &mut value);
@@ -2359,13 +2422,10 @@ mod tests {
 
         let (mut transport, _, _) = msix_transport();
         let offset = find_capability(&transport, PCI_CAPABILITY_ID_MSIX).unwrap();
-        let mut control = [0; WORD_SIZE];
-        read_config(
-            &mut transport,
-            (offset + msix_cap::MESSAGE_CONTROL) as u16,
-            &mut control,
+        assert_eq!(
+            read_msix_control(&mut transport),
+            msix_table_size(&transport) - 1
         );
-        assert_eq!(u16::from_le_bytes(control), MSIX_TABLE_SIZE - 1);
         let mut table = [0; DWORD_SIZE];
         read_config(
             &mut transport,
@@ -2378,15 +2438,22 @@ mod tests {
         assert_eq!(u32::from_le_bytes(pba), MSIX_PBA_OFFSET as u32);
 
         write_msix_control(&mut transport, u16::MAX);
-        read_config(
-            &mut transport,
-            (offset + msix_cap::MESSAGE_CONTROL) as u16,
-            &mut control,
-        );
         assert_eq!(
-            u16::from_le_bytes(control),
-            MSIX_CONTROL_ENABLE | MSIX_CONTROL_FUNCTION_MASK | (MSIX_TABLE_SIZE - 1)
+            read_msix_control(&mut transport),
+            MSIX_CONTROL_ENABLE | MSIX_CONTROL_FUNCTION_MASK | (msix_table_size(&transport) - 1)
         );
+    }
+
+    #[test]
+    fn msix_message_control_size_follows_the_queue_count() {
+        // MESSAGE_CONTROL reports the table size minus one, and the table
+        // holds one config vector plus one vector per virtqueue.
+        let queue_configs: [&[QueueConfig]; 3] =
+            [&QUEUE_CONFIG, &MULTI_QUEUE_CONFIG, &MAX_QUEUE_CONFIG];
+        for queue_config in queue_configs {
+            let (mut transport, _, _) = msix_transport_with_queue_config(queue_config);
+            assert_eq!(read_msix_control(&mut transport), queue_config.len() as u16);
+        }
     }
 
     #[test]
@@ -2416,11 +2483,24 @@ mod tests {
             read_bar_u16(&mut transport, bar_base + common_cfg::MSIX_CONFIG),
             1
         );
+        // The table grows with the queue count, so vector 2 is in-table for
+        // this two-queue device while the table size itself stays outside.
         write_bar(
             &mut transport,
             bar_base,
             common_cfg::MSIX_CONFIG,
-            &MSIX_TABLE_SIZE.to_le_bytes(),
+            &2u16.to_le_bytes(),
+        );
+        assert_eq!(
+            read_bar_u16(&mut transport, bar_base + common_cfg::MSIX_CONFIG),
+            2
+        );
+        let table_size = msix_table_size(&transport);
+        write_bar(
+            &mut transport,
+            bar_base,
+            common_cfg::MSIX_CONFIG,
+            &table_size.to_le_bytes(),
         );
         assert_eq!(
             read_bar_u16(&mut transport, bar_base + common_cfg::MSIX_CONFIG),
@@ -2448,6 +2528,47 @@ mod tests {
             bar_base,
             common_cfg::QUEUE_SELECT,
             &0u16.to_le_bytes(),
+        );
+        assert_eq!(
+            read_bar_u16(&mut transport, bar_base + common_cfg::QUEUE_MSIX_VECTOR),
+            VIRTIO_MSI_NO_VECTOR
+        );
+    }
+
+    #[test]
+    fn msix_queue_vectors_are_programmed_per_queue() {
+        let (mut transport, _, _) = msix_transport();
+        let bar_base = enable_memory_bar(&mut transport);
+        for (queue, vector) in [(0u16, 1u16), (1, 2)] {
+            write_bar(
+                &mut transport,
+                bar_base,
+                common_cfg::QUEUE_SELECT,
+                &queue.to_le_bytes(),
+            );
+            write_bar(
+                &mut transport,
+                bar_base,
+                common_cfg::QUEUE_MSIX_VECTOR,
+                &vector.to_le_bytes(),
+            );
+            assert_eq!(
+                read_bar_u16(&mut transport, bar_base + common_cfg::QUEUE_MSIX_VECTOR),
+                vector
+            );
+        }
+        write_bar(
+            &mut transport,
+            bar_base,
+            common_cfg::QUEUE_SELECT,
+            &1u16.to_le_bytes(),
+        );
+        let table_size = msix_table_size(&transport);
+        write_bar(
+            &mut transport,
+            bar_base,
+            common_cfg::QUEUE_MSIX_VECTOR,
+            &table_size.to_le_bytes(),
         );
         assert_eq!(
             read_bar_u16(&mut transport, bar_base + common_cfg::QUEUE_MSIX_VECTOR),
@@ -2534,6 +2655,100 @@ mod tests {
     }
 
     #[test]
+    fn msix_queue_signals_fire_only_their_own_vector() {
+        let (mut transport, intx_line, sender) = msix_transport();
+        let bar_base = enable_memory_bar(&mut transport);
+        program_msix_vector(&mut transport, bar_base, 1, false);
+        program_msix_vector(&mut transport, bar_base, 2, false);
+        for (queue, vector) in [(0u16, 1u16), (1, 2)] {
+            write_bar(
+                &mut transport,
+                bar_base,
+                common_cfg::QUEUE_SELECT,
+                &queue.to_le_bytes(),
+            );
+            write_bar(
+                &mut transport,
+                bar_base,
+                common_cfg::QUEUE_MSIX_VECTOR,
+                &vector.to_le_bytes(),
+            );
+        }
+        write_msix_control(&mut transport, MSIX_CONTROL_ENABLE);
+
+        transport
+            .device_interrupt
+            .try_signal_used_queue_on(0)
+            .unwrap();
+        assert_eq!(sender.take(), [(TEST_MSI_ADDRESS[1], TEST_MSI_DATA[1])]);
+        transport
+            .device_interrupt
+            .try_signal_used_queue_on(1)
+            .unwrap();
+        assert_eq!(sender.take(), [(TEST_MSI_ADDRESS[2], TEST_MSI_DATA[2])]);
+        assert!(!intx_line.0.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn msix_queue_signals_skip_queues_left_unmapped() {
+        let (mut transport, intx_line, sender) = msix_transport();
+        let bar_base = enable_memory_bar(&mut transport);
+        program_msix_vector(&mut transport, bar_base, 1, false);
+        write_bar(
+            &mut transport,
+            bar_base,
+            common_cfg::QUEUE_SELECT,
+            &0u16.to_le_bytes(),
+        );
+        write_bar(
+            &mut transport,
+            bar_base,
+            common_cfg::QUEUE_MSIX_VECTOR,
+            &1u16.to_le_bytes(),
+        );
+        write_bar(
+            &mut transport,
+            bar_base,
+            common_cfg::QUEUE_SELECT,
+            &1u16.to_le_bytes(),
+        );
+        write_bar(
+            &mut transport,
+            bar_base,
+            common_cfg::QUEUE_MSIX_VECTOR,
+            &VIRTIO_MSI_NO_VECTOR.to_le_bytes(),
+        );
+        write_msix_control(&mut transport, MSIX_CONTROL_ENABLE);
+
+        // Virtio 4.1.5.3.1: a queue mapped to VIRTIO_MSI_NO_VECTOR must not
+        // raise an interrupt, not even on another queue's vector.
+        transport
+            .device_interrupt
+            .try_signal_used_queue_on(1)
+            .unwrap();
+        assert!(sender.take().is_empty());
+        assert!(!intx_line.0.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn queue_signals_fall_back_to_intx_while_msix_is_disabled() {
+        let (mut transport, intx_line, sender) = msix_transport();
+        let bar_base = enable_memory_bar(&mut transport);
+        program_msix_vector(&mut transport, bar_base, 1, false);
+        set_queue_vectors(&mut transport, bar_base, 1);
+
+        transport
+            .device_interrupt
+            .try_signal_used_queue_on(0)
+            .unwrap();
+        assert!(sender.take().is_empty());
+        assert!(intx_line.0.load(Ordering::SeqCst));
+        let mut isr = [0; BYTE_SIZE];
+        read_bar(&mut transport, bar_base + ISR_CFG_OFFSET, &mut isr);
+        assert_eq!(isr, [VIRTIO_ISR_QUEUE]);
+    }
+
+    #[test]
     fn msix_keeps_pending_intx_deasserted_until_disabled() {
         let (mut transport, intx_line, _) = msix_transport();
         let bar_base = enable_memory_bar(&mut transport);
@@ -2571,24 +2786,26 @@ mod tests {
     fn masked_msix_vectors_stay_pending_until_unmasked() {
         let (mut transport, _, sender) = msix_transport();
         let bar_base = enable_memory_bar(&mut transport);
-        program_msix_vector(&mut transport, bar_base, 1, true);
-        set_queue_vectors(&mut transport, bar_base, 1);
+        // The last table entry, which only exists now that the table grows
+        // with the queue count.
+        program_msix_vector(&mut transport, bar_base, 2, true);
+        set_queue_vectors(&mut transport, bar_base, 2);
         write_msix_control(&mut transport, MSIX_CONTROL_ENABLE);
 
         transport.device_interrupt.try_signal_used_queue().unwrap();
         assert!(sender.take().is_empty());
         assert_eq!(
             read_bar_u32(&mut transport, bar_base + MSIX_PBA_OFFSET),
-            1 << 1
+            1 << 2
         );
 
         write_bar(
             &mut transport,
             bar_base,
-            table_entry(1, msix_entry::VECTOR_CONTROL),
+            table_entry(2, msix_entry::VECTOR_CONTROL),
             &0u32.to_le_bytes(),
         );
-        assert_eq!(sender.take(), [(TEST_MSI_ADDRESS[1], TEST_MSI_DATA[1])]);
+        assert_eq!(sender.take(), [(TEST_MSI_ADDRESS[2], TEST_MSI_DATA[2])]);
         assert_eq!(read_bar_u32(&mut transport, bar_base + MSIX_PBA_OFFSET), 0);
 
         write_msix_control(
@@ -2598,7 +2815,7 @@ mod tests {
         transport.device_interrupt.try_signal_used_queue().unwrap();
         assert!(sender.take().is_empty());
         write_msix_control(&mut transport, MSIX_CONTROL_ENABLE);
-        assert_eq!(sender.take(), [(TEST_MSI_ADDRESS[1], TEST_MSI_DATA[1])]);
+        assert_eq!(sender.take(), [(TEST_MSI_ADDRESS[2], TEST_MSI_DATA[2])]);
     }
 
     #[test]

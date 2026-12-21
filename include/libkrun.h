@@ -1091,7 +1091,7 @@ typedef void (*krun_vsock_device_destroy_fn)(KrunVsockDevice handle);
  * Create a new block device.
  *
  * Defaults to read-write (`read_only = false`), cached I/O (`direct_io = false`),
- * [`SyncMode::Relaxed`], and serialized reads (`parallel_reads = false`).
+ * and [`SyncMode::Relaxed`].
  */
 KrunBlockDevice krun_block_device_new(KrunStr id, KrunPath disk_image_path, uint32_t format, KrunError* err_out);
 typedef KrunBlockDevice (*krun_block_device_new_fn)(KrunStr id, KrunPath disk_image_path, uint32_t format, KrunError* err_out);
@@ -1114,20 +1114,25 @@ void krun_block_device_set_sync_mode(KrunBlockDevice handle, uint32_t sync_mode)
 typedef void (*krun_block_device_set_sync_mode_fn)(KrunBlockDevice handle, uint32_t sync_mode);
 
 /**
- * Serve guest reads on a host thread pool with out-of-order completion.
+ * Set the number of virtio request queues (VIRTIO_BLK_F_MQ).
  *
- * Disabled by default. Writes, flushes, and discards stay on the device thread.
- * The pool size is automatic unless overridden with [`set_read_pool_size`](Self::set_read_pool_size).
+ * Values are clamped to 1..=63. Queues only take effect for guests whose
+ * drivers negotiate multiqueue; other guests use the first queue.
+ */
+void krun_block_device_set_num_queues(KrunBlockDevice handle, size_t num_queues);
+typedef void (*krun_block_device_set_num_queues_fn)(KrunBlockDevice handle, size_t num_queues);
+/**
+ * No-op: the read pool was removed, and reads now run on the device's
+ * per-queue worker threads. Use [`set_num_queues`](Self::set_num_queues)
+ * to configure parallelism.
  */
 void krun_block_device_set_parallel_reads(KrunBlockDevice handle, bool enabled);
 typedef void (*krun_block_device_set_parallel_reads_fn)(KrunBlockDevice handle, bool enabled);
 
 /**
- * Set the requested number of worker threads for parallel reads.
- *
- * Only applies when parallel reads are enabled. If the requested size is greater than the
- * available host parallelism, or it cannot be determined, reads remain serialized. Pass 0
- * to restore automatic pool sizing.
+ * No-op: the read pool was removed, and reads now run on the device's
+ * per-queue worker threads. Use [`set_num_queues`](Self::set_num_queues)
+ * to configure parallelism.
  */
 void krun_block_device_set_read_pool_size(KrunBlockDevice handle, uint32_t size);
 typedef void (*krun_block_device_set_read_pool_size_fn)(KrunBlockDevice handle, uint32_t size);

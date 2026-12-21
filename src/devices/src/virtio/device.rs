@@ -68,6 +68,12 @@ pub(crate) enum InterruptType {
 
 pub(crate) trait InterruptHandler: Send + Sync {
     fn try_signal(&self, interrupt: InterruptType) -> Result<(), crate::Error>;
+
+    /// Signal a used-ring update on a specific virtqueue. Transports that cannot
+    /// steer interrupts per queue fall back to the shared signal.
+    fn try_signal_queue(&self, _queue_index: u16) -> Result<(), crate::Error> {
+        self.try_signal(InterruptType::UsedQueue)
+    }
 }
 
 #[derive(Clone)]
@@ -80,6 +86,10 @@ impl InterruptTransport {
 
     pub fn try_signal_used_queue(&self) -> Result<(), crate::Error> {
         self.0.try_signal(InterruptType::UsedQueue)
+    }
+
+    pub fn try_signal_used_queue_on(&self, queue_index: u16) -> Result<(), crate::Error> {
+        self.0.try_signal_queue(queue_index)
     }
 
     pub fn try_signal_config_change(&self) -> Result<(), crate::Error> {
