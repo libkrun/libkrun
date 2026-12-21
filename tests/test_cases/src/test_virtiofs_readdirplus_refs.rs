@@ -7,12 +7,16 @@ pub struct TestVirtiofsReaddirplusRefs;
 /// Written by the guest once it has listed, then by the host with how many fds the VMM holds.
 const LISTED: &str = "listed";
 const FDS: &str = "fds";
+const MAX_FDS: usize = 400;
 
 #[host]
 mod host {
     use super::*;
 
-    use std::{fs, thread, time::Duration};
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
 
     use crate::common::setup_and_run;
     use crate::{Test, TestSetup};
@@ -24,14 +28,23 @@ mod host {
                 while !root.join(LISTED).exists() {
                     thread::sleep(Duration::from_millis(100));
                 }
-                let fds = fs::read_dir("/proc/self/fd").unwrap().count();
+                // The FORGETs for the listed entries are answered asynchronously, long after
+                // LISTED is written.
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let fds = loop {
+                    let fds = fs::read_dir("/proc/self/fd").unwrap().count();
+                    if fds < MAX_FDS || Instant::now() > deadline {
+                        break fds;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                };
                 fs::write(root.join(FDS), fds.to_string()).unwrap();
             });
             setup_and_run(1, 1024, test_setup)
         }
 
         fn timeout_secs(&self) -> u64 {
-            60
+            120
         }
     }
 }
@@ -79,8 +92,9 @@ mod guest {
                 fs::create_dir(format!("{dir}/d{i}")).unwrap();
             }
             // Each pass starts with no dentries cached, so the guest forgets every inode it
-            // was given, and only references it was never given keep the VMM's fds open:
-            // those of the entries that did not fit, and of each directory's "." and "..".
+            // was given. A leaked reference keeps its O_PATH descriptor open in the VMM:
+            // one for an entry that was looked up but never sent, or a "." or ".." the
+            // kernel never takes a reference for.
             for _ in 0..3 {
                 fs::write("/proc/sys/vm/drop_caches", "2").unwrap();
                 let mut files = 0;
@@ -106,7 +120,7 @@ mod guest {
                     _ => thread::sleep(Duration::from_millis(100)),
                 }
             };
-            assert!(fds < 400, "the VMM holds {fds} fds after the listings");
+            assert!(fds < MAX_FDS, "the VMM holds {fds} fds after the listings");
             println!("OK");
         }
     }
