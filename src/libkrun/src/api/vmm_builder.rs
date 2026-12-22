@@ -15,8 +15,7 @@ use crate::vmm::vmm_config::machine_config::{VmConfig, VmConfigError};
 use crate::vmm::{FC_EXIT_CODE_GENERIC_ERROR, Vmm as InnerVmm};
 use crossbeam_channel::unbounded;
 use polly::event_manager::EventManager;
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-use utils::eventfd::EventFd;
+use utils::eventfd::{EFD_NONBLOCK, EventFd};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use utils::pollable_channel::PollableChannelSender;
 
@@ -39,6 +38,9 @@ mod never {
 }
 
 use never::Never;
+
+/// Whether a guest can have a device to receive [`VmmHandle::shutdown`] requests.
+const SHUTDOWN_SUPPORTED: bool = cfg!(all(target_arch = "aarch64", target_os = "macos"));
 
 /// Builder for a VM.
 ///
@@ -275,7 +277,6 @@ enum VmmInner {
         event_manager: EventManager,
         #[allow(dead_code)]
         _worker_sender: crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         shutdown_efd: Option<EventFd>,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         pause_supported: bool,
@@ -324,7 +325,6 @@ pub struct VmmHandle {
     vm_ctl_tx: PollableChannelSender<VmCtl>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pause_supported: bool,
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     shutdown_efd: Option<EventFd>,
 }
 
@@ -336,7 +336,6 @@ impl Clone for VmmHandle {
             vm_ctl_tx: self.vm_ctl_tx.clone(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             pause_supported: self.pause_supported,
-            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             shutdown_efd: self
                 .shutdown_efd
                 .as_ref()
@@ -398,25 +397,19 @@ impl VmmHandle {
     /// [`VmControlError::Unsupported`].
     pub fn shutdown(&self) -> Result<(), VmControlError> {
         let _connection = self.lock_connection()?;
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        {
-            let Some(shutdown_efd) = &self.shutdown_efd else {
-                return Err(VmControlError::unsupported(
-                    "shutdown",
-                    "shutdown support was not enabled with VmmBuilder::shutdown_support",
-                ));
-            };
-            shutdown_efd.write(1).map_err(|e| {
-                VmControlError::Internal(
-                    format!("cannot signal the guest to shut down: {e}").into(),
-                )
-            })
-        }
-        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-        Err(VmControlError::unsupported(
-            "shutdown",
-            "orderly shutdown is only supported on aarch64 macOS",
-        ))
+        let Some(shutdown_efd) = &self.shutdown_efd else {
+            return Err(VmControlError::unsupported(
+                "shutdown",
+                if SHUTDOWN_SUPPORTED {
+                    "shutdown support was not enabled with VmmBuilder::shutdown_support"
+                } else {
+                    "orderly shutdown is only supported on aarch64 macOS"
+                },
+            ));
+        };
+        shutdown_efd.write(1).map_err(|e| {
+            VmControlError::Internal(format!("cannot signal the guest to shut down: {e}").into())
+        })
     }
 }
 
@@ -453,7 +446,6 @@ impl<'vmm> Vmm<'vmm> {
             VmmInner::Vmm {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 vmm,
-                #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
                 shutdown_efd,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 pause_supported,
@@ -464,7 +456,6 @@ impl<'vmm> Vmm<'vmm> {
                 vm_ctl_tx: vmm.lock().unwrap().vm_ctl_sender(),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 pause_supported: *pause_supported,
-                #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
                 shutdown_efd: shutdown_efd
                     .as_ref()
                     .map(|efd| efd.try_clone().expect("dup shutdown_efd")),
@@ -705,26 +696,20 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
 
     let (sender, receiver) = unbounded();
 
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-    let shutdown_efd = if builder_cfg.shutdown_support {
-        Some(EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(|e| {
+    let shutdown_efd = if SHUTDOWN_SUPPORTED && builder_cfg.shutdown_support {
+        Some(EventFd::new(EFD_NONBLOCK).map_err(|e| {
             ConfigurationError::Internal(format!("cannot create the shutdown eventfd: {e}").into())
         })?)
     } else {
         None
     };
-    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-    let _ = builder_cfg.shutdown_support;
 
     let inner = crate::vmm::builder::build_microvm(
         &vm_resources,
         &mut event_manager,
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         shutdown_efd
             .as_ref()
             .map(|efd| EventFd::try_clone(efd).expect("dup shutdown_efd")),
-        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-        None,
         sender.clone(),
         device_manager,
     )
@@ -763,7 +748,6 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
             vmm: inner,
             event_manager,
             _worker_sender: sender,
-            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             shutdown_efd,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             pause_supported: !cfg!(any(feature = "amd-sev", feature = "tdx"))
@@ -853,7 +837,6 @@ mod tests {
             vm_ctl_tx: utils::pollable_channel::pollable_channel().unwrap().0,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             pause_supported: true,
-            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             shutdown_efd: None,
         };
         drop(connection);
