@@ -1677,10 +1677,13 @@ fn load_external_kernel(
         KernelFormat::Raw => unreachable!(),
         #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
         KernelFormat::Raw => {
+            let addr = GuestAddress(0x8000_0000);
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::RawOpenKernel)?;
-            guest_mem.write(&data, GuestAddress(0x8000_0000)).unwrap();
-            (GuestAddress(0x8000_0000), 0x8000_0000 + data.len() as u64)
+            guest_mem
+                .write_slice(&data, addr)
+                .map_err(|_| StartMicrovmError::KernelDoesNotFit(addr.0, data.len()))?;
+            (addr, addr.0 + data.len() as u64)
         }
         #[cfg(target_arch = "x86_64")]
         KernelFormat::Elf => {
@@ -1714,13 +1717,11 @@ fn load_external_kernel(
                 let mut kernel_data: Vec<u8> = Vec::new();
                 gz.read_to_end(&mut kernel_data)
                     .map_err(StartMicrovmError::PeGzDecoder)?;
+                let addr = GuestAddress(0x8000_0000);
                 guest_mem
-                    .write(&kernel_data, GuestAddress(0x8000_0000))
-                    .unwrap();
-                (
-                    GuestAddress(0x8000_0000),
-                    0x8000_0000 + kernel_data.len() as u64,
-                )
+                    .write_slice(&kernel_data, addr)
+                    .map_err(|_| StartMicrovmError::KernelDoesNotFit(addr.0, kernel_data.len()))?;
+                (addr, addr.0 + kernel_data.len() as u64)
             } else {
                 return Err(StartMicrovmError::PeGzInvalid);
             }
@@ -3276,5 +3277,76 @@ pub mod tests {
 
         fs::remove_file(kernel_path).unwrap();
         fs::remove_file(initramfs_path).unwrap();
+    }
+
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    mod raw_kernel {
+        use std::fs;
+        use std::io::Write;
+
+        use flate2::{Compression, write::GzEncoder};
+        use vmm_sys_util::tempdir::TempDir;
+
+        use super::*;
+
+        const KERNEL_ADDR: GuestAddress = GuestAddress(0x8000_0000);
+        const RAM_SIZE: usize = 4 * 1024 * 1024;
+
+        fn external_kernel(dir: &TempDir, format: KernelFormat, image: &[u8]) -> ExternalKernel {
+            let external_kernel = ExternalKernel {
+                path: dir.as_path().join("kernel"),
+                format,
+                initramfs_path: None,
+                initramfs_size: 0,
+                cmdline: None,
+            };
+            fs::write(&external_kernel.path, image).unwrap();
+            external_kernel
+        }
+
+        fn guest_ram() -> GuestMemoryMmap {
+            GuestMemoryMmap::from_ranges(&[(KERNEL_ADDR, RAM_SIZE)]).unwrap()
+        }
+
+        /// A PE header followed by the compressed kernel.
+        fn pe_gz(kernel: &[u8]) -> Vec<u8> {
+            let mut gz = GzEncoder::new(b"MZ".to_vec(), Compression::fast());
+            gz.write_all(kernel).unwrap();
+            gz.finish().unwrap()
+        }
+
+        #[test]
+        fn test_raw_and_pe_gz_kernels_must_fit_in_guest_memory() {
+            let dir = TempDir::new().unwrap();
+            let too_large = vec![0; RAM_SIZE + 1];
+            for (format, image) in [
+                (KernelFormat::Raw, too_large.clone()),
+                (KernelFormat::PeGz, pe_gz(&too_large)),
+            ] {
+                let kernel = external_kernel(&dir, format, &image);
+                let result = load_external_kernel(&guest_ram(), &Default::default(), &kernel);
+                assert!(matches!(
+                    result,
+                    Err(StartMicrovmError::KernelDoesNotFit(0x8000_0000, size))
+                        if size == RAM_SIZE + 1
+                ));
+            }
+        }
+
+        #[test]
+        fn test_raw_and_pe_gz_kernels_need_guest_memory_at_their_address() {
+            let dir = TempDir::new().unwrap();
+            let guest_mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap();
+            for (format, image) in [
+                (KernelFormat::Raw, b"kernel".to_vec()),
+                (KernelFormat::PeGz, pe_gz(b"kernel")),
+            ] {
+                let kernel = external_kernel(&dir, format, &image);
+                assert!(matches!(
+                    load_external_kernel(&guest_mem, &Default::default(), &kernel),
+                    Err(StartMicrovmError::KernelDoesNotFit(0x8000_0000, 6))
+                ));
+            }
+        }
     }
 }
