@@ -22,17 +22,16 @@ impl ReaperThread {
         }
     }
 
-    fn check_expiration(&mut self) -> Duration {
-        let mut highest_elapsed = Duration::ZERO;
+    fn check_expiration(&mut self, now: Instant) -> Duration {
+        let mut timeout = Duration::MAX;
         let mut expired = Vec::new();
-        let now = Instant::now();
 
         for (key, exptime) in self.released_map.iter() {
             let elapsed = now.duration_since(*exptime);
             if elapsed >= TIMEOUT {
                 expired.push(*key);
-            } else if elapsed > highest_elapsed {
-                highest_elapsed = elapsed;
+            } else {
+                timeout = timeout.min(TIMEOUT - elapsed);
             }
         }
 
@@ -46,17 +45,12 @@ impl ReaperThread {
             debug!("remainig proxies: {}", pmap.len());
         }
 
-        let mut timeout = Duration::MAX;
-        if highest_elapsed > Duration::ZERO {
-            timeout = TIMEOUT - highest_elapsed;
-            assert!(timeout > Duration::ZERO);
-        }
         timeout
     }
 
     fn work(&mut self) {
         loop {
-            let timeout = self.check_expiration();
+            let timeout = self.check_expiration(Instant::now());
             if let Ok(key) = self.receiver.recv_timeout(timeout) {
                 self.released_map.insert(key, Instant::now());
             }
@@ -114,12 +108,37 @@ mod tests {
         proxies.write().unwrap().remove(old);
         let (new, _new_peer) = insert();
 
-        reaper.check_expiration();
+        reaper.check_expiration(Instant::now());
         assert_eq!(proxies.read().unwrap().get(&id).unwrap().key, new);
         assert!(reaper.released_map.is_empty());
 
         reaper.released_map.insert(new, Instant::now() - TIMEOUT);
-        reaper.check_expiration();
+        reaper.check_expiration(Instant::now());
         assert!(proxies.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_release_in_the_same_instant_sets_the_timeout() {
+        let (_sender, receiver) = unbounded();
+        let mut reaper = ReaperThread::new(receiver, ProxyMap::default());
+        let key = |id| ProxyKey { id, token: id };
+        let start = Instant::now();
+        assert_eq!(reaper.check_expiration(start), Duration::MAX);
+
+        reaper.released_map.insert(key(1), start);
+        assert_eq!(reaper.check_expiration(start), TIMEOUT);
+
+        let later = start + Duration::from_secs(2);
+        reaper.released_map.insert(key(2), later);
+        assert_eq!(reaper.check_expiration(later), Duration::from_secs(3));
+
+        assert_eq!(
+            reaper.check_expiration(start + TIMEOUT),
+            Duration::from_secs(2)
+        );
+        assert!(!reaper.released_map.contains_key(&key(1)));
+
+        assert_eq!(reaper.check_expiration(later + TIMEOUT), Duration::MAX);
+        assert!(reaper.released_map.is_empty());
     }
 }
