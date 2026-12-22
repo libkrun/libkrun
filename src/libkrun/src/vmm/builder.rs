@@ -113,6 +113,8 @@ use vm_memory::GuestRegionMmap;
 ))]
 use vm_memory::mmap::MmapRegion;
 use vm_memory::{Address, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
+#[cfg(not(target_os = "windows"))]
+use vm_memory::{GuestMemoryError, ReadVolatile};
 
 /// Errors associated with starting the instance.
 #[derive(Debug)]
@@ -1661,6 +1663,34 @@ pub fn build_microvm(
 }
 
 #[cfg(not(target_os = "windows"))]
+fn file_size(file: &File) -> io::Result<usize> {
+    usize::try_from(file.metadata()?.len()).map_err(io::Error::other)
+}
+
+/// Reads `size` bytes of `file` straight into guest memory. An intermediate buffer of that size
+/// could stay charged to this process after it is freed.
+#[cfg(not(target_os = "windows"))]
+fn read_into_guest_memory(
+    guest_mem: &GuestMemoryMmap,
+    addr: GuestAddress,
+    file: &mut File,
+    size: usize,
+) -> std::result::Result<(), GuestMemoryError> {
+    if size == 0 {
+        // The address of an empty initrd can be the end of the RAM, which has no slice.
+        return Ok(());
+    }
+    let mut dest = guest_mem.get_slice(addr, size)?;
+    while !dest.is_empty() {
+        // macOS fails a single read() of 2 GiB or more with EINVAL.
+        let mut chunk = dest.subslice(0, dest.len().min(1 << 30))?;
+        file.read_exact_volatile(&mut chunk)?;
+        dest = dest.offset(chunk.len())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
 fn load_external_kernel(
     guest_mem: &GuestMemoryMmap,
     arch_mem_info: &ArchMemoryInfo,
@@ -1678,12 +1708,14 @@ fn load_external_kernel(
         #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
         KernelFormat::Raw => {
             let addr = GuestAddress(0x8000_0000);
-            let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
-                .map_err(StartMicrovmError::RawOpenKernel)?;
-            guest_mem
-                .write_slice(&data, addr)
-                .map_err(|_| StartMicrovmError::KernelDoesNotFit(addr.0, data.len()))?;
-            (addr, addr.0 + data.len() as u64)
+            let mut file =
+                File::open(&external_kernel.path).map_err(StartMicrovmError::RawOpenKernel)?;
+            let size = file_size(&file).map_err(StartMicrovmError::RawOpenKernel)?;
+            read_into_guest_memory(guest_mem, addr, &mut file, size).map_err(|err| match err {
+                GuestMemoryError::IOError(err) => StartMicrovmError::RawOpenKernel(err),
+                _ => StartMicrovmError::KernelDoesNotFit(addr.0, size),
+            })?;
+            (addr, addr.0 + size as u64)
         }
         #[cfg(target_arch = "x86_64")]
         KernelFormat::Elf => {
@@ -1805,17 +1837,18 @@ fn load_external_kernel(
     debug!("load_external_kernel: 0x{:x}", entry_addr.0);
 
     let initrd_config = if let Some(initramfs_path) = &external_kernel.initramfs_path {
-        let data = std::fs::read(initramfs_path).map_err(StartMicrovmError::InitrdRead)?;
-        if arch_mem_info.initrd_addr < kernel_end {
-            return Err(StartMicrovmError::InitrdDoesNotFit(kernel_end, data.len()));
+        let mut file = File::open(initramfs_path).map_err(StartMicrovmError::InitrdRead)?;
+        let size = file_size(&file).map_err(StartMicrovmError::InitrdRead)?;
+        // The address leaves room for the size the file had when the payload was created.
+        if arch_mem_info.initrd_addr < kernel_end || size as u64 > external_kernel.initramfs_size {
+            return Err(StartMicrovmError::InitrdDoesNotFit(kernel_end, size));
         }
-        guest_mem
-            .write_slice(&data, GuestAddress(arch_mem_info.initrd_addr))
-            .map_err(|_| StartMicrovmError::InitrdLoad)?;
-        Some(InitrdConfig {
-            address: GuestAddress(arch_mem_info.initrd_addr),
-            size: data.len(),
-        })
+        let address = GuestAddress(arch_mem_info.initrd_addr);
+        read_into_guest_memory(guest_mem, address, &mut file, size).map_err(|err| match err {
+            GuestMemoryError::IOError(err) => StartMicrovmError::InitrdRead(err),
+            _ => StartMicrovmError::InitrdLoad,
+        })?;
+        Some(InitrdConfig { address, size })
     } else {
         None
     };
@@ -3308,6 +3341,26 @@ pub mod tests {
             GuestMemoryMmap::from_ranges(&[(KERNEL_ADDR, RAM_SIZE)]).unwrap()
         }
 
+        fn add_initramfs(external_kernel: &mut ExternalKernel, dir: &TempDir, image: &[u8]) {
+            let path = dir.as_path().join("initramfs");
+            fs::write(&path, image).unwrap();
+            external_kernel.initramfs_path = Some(path);
+            external_kernel.initramfs_size = image.len() as u64;
+        }
+
+        fn initrd_at(offset: usize) -> ArchMemoryInfo {
+            ArchMemoryInfo {
+                initrd_addr: KERNEL_ADDR.0 + offset as u64,
+                ..Default::default()
+            }
+        }
+
+        fn read_guest(guest_mem: &GuestMemoryMmap, addr: GuestAddress, size: usize) -> Vec<u8> {
+            let mut data = vec![0; size];
+            guest_mem.read_slice(&mut data, addr).unwrap();
+            data
+        }
+
         /// A PE header followed by the compressed kernel.
         fn pe_gz(kernel: &[u8]) -> Vec<u8> {
             let mut gz = GzEncoder::new(b"MZ".to_vec(), Compression::fast());
@@ -3347,6 +3400,61 @@ pub mod tests {
                     Err(StartMicrovmError::KernelDoesNotFit(0x8000_0000, 6))
                 ));
             }
+        }
+
+        #[test]
+        fn test_raw_kernel_and_initramfs_are_loaded() {
+            let dir = TempDir::new().unwrap();
+            let guest_mem = guest_ram();
+            let mut kernel = external_kernel(&dir, KernelFormat::Raw, b"raw kernel");
+            add_initramfs(&mut kernel, &dir, b"initrd");
+
+            let (entry_addr, initrd, _, _) =
+                load_external_kernel(&guest_mem, &initrd_at(RAM_SIZE - 6), &kernel).unwrap();
+            let initrd = initrd.unwrap();
+            assert_eq!(entry_addr, KERNEL_ADDR);
+            assert_eq!(
+                initrd.address,
+                GuestAddress(0x8000_0000 + RAM_SIZE as u64 - 6)
+            );
+            assert_eq!(initrd.size, 6);
+            assert_eq!(read_guest(&guest_mem, KERNEL_ADDR, 11), b"raw kernel\0");
+            assert_eq!(read_guest(&guest_mem, initrd.address, 6), b"initrd");
+        }
+
+        #[test]
+        fn test_empty_initramfs_at_the_end_of_guest_memory_is_accepted() {
+            let dir = TempDir::new().unwrap();
+            let mut kernel = external_kernel(&dir, KernelFormat::Raw, b"raw kernel");
+            add_initramfs(&mut kernel, &dir, b"");
+
+            let (_, initrd, _, _) =
+                load_external_kernel(&guest_ram(), &initrd_at(RAM_SIZE), &kernel).unwrap();
+            assert_eq!(initrd.unwrap().size, 0);
+        }
+
+        #[test]
+        fn test_initramfs_must_fit_between_the_raw_kernel_and_the_end_of_guest_memory() {
+            let dir = TempDir::new().unwrap();
+            let guest_mem = guest_ram();
+            let mut kernel = external_kernel(&dir, KernelFormat::Raw, b"raw kernel");
+            add_initramfs(&mut kernel, &dir, b"initrd");
+
+            assert!(matches!(
+                load_external_kernel(&guest_mem, &initrd_at(9), &kernel),
+                Err(StartMicrovmError::InitrdDoesNotFit(0x8000_000a, 6))
+            ));
+            assert!(matches!(
+                load_external_kernel(&guest_mem, &initrd_at(RAM_SIZE - 5), &kernel),
+                Err(StartMicrovmError::InitrdLoad)
+            ));
+
+            // The file has grown since its size was read.
+            kernel.initramfs_size = 5;
+            assert!(matches!(
+                load_external_kernel(&guest_mem, &initrd_at(0x1000), &kernel),
+                Err(StartMicrovmError::InitrdDoesNotFit(0x8000_000a, 6))
+            ));
         }
     }
 }
