@@ -47,7 +47,6 @@ use std::io;
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::time::Duration;
 #[cfg(target_os = "windows")]
 use utils::windows::AsRawFd;
@@ -215,7 +214,7 @@ pub struct Vmm {
     pub(crate) paused_counter: Option<u64>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const VCPU_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[cfg(target_os = "linux")]
@@ -297,27 +296,33 @@ impl Vmm {
     /// Freeze every vCPU at an instruction boundary. Reversible via [`Vmm::resume`];
     /// the guest's virtual counter is held so timers don't fire en masse on wake.
     /// Idempotent: pausing an already-paused VM is a no-op.
+    ///
+    /// If a vCPU does not answer in time, the VM is left running.
     #[cfg(target_os = "macos")]
     pub fn pause(&mut self) -> std::result::Result<(), String> {
-        use crate::vmm::vstate::{VcpuEvent, VcpuResponse};
+        use crate::vmm::vstate::VcpuEvent;
         if self.paused {
             return Ok(());
         }
-        for h in &self.vcpus_handles {
-            h.send_event(VcpuEvent::Pause)
-                .map_err(|e| format!("vcpu pause event: {e:?}"))?;
-            hvf::vcpu_request_exit(h.hvf_id()).map_err(|e| format!("vcpu_request_exit: {e:?}"))?;
-        }
-        for h in &self.vcpus_handles {
-            match h.response_receiver().recv() {
-                Ok(VcpuResponse::Paused) => {}
-                Ok(VcpuResponse::Reset) => {
-                    self.stop_guest(self.reset_exit_code.unwrap_or(FC_EXIT_CODE_OK));
-                }
-                Ok(VcpuResponse::Exited(code)) => self.stop_guest(code),
-                Ok(other) => return Err(format!("unexpected vcpu response: {other:?}")),
-                Err(e) => return Err(format!("vcpu response: {e:?}")),
+        let mut asked = 0;
+        let result = self
+            .vcpus_handles
+            .iter_mut()
+            .try_for_each(|h| {
+                h.send_event(VcpuEvent::Pause)
+                    .map_err(|e| format!("vcpu pause event: {e:?}"))?;
+                asked += 1;
+                hvf::vcpu_request_exit(h.hvf_id()).map_err(|e| format!("vcpu_request_exit: {e:?}"))
+            })
+            .and_then(|()| self.wait_for_vcpus(VcpuResponse::Paused));
+        if let Err(e) = result {
+            // A vCPU that never got the pause would drop the resume and still owe a response.
+            for h in &mut self.vcpus_handles[..asked] {
+                // Some vCPUs were never paused, so advancing the vtimer of the others
+                // would put their counters out of step.
+                let _ = h.send_event(VcpuEvent::Resume(0));
             }
+            return Err(format!("{e}; the VM was left running"));
         }
         self.paused_at = unsafe { hvf::mach_absolute_time() };
         self.paused = true;
@@ -325,31 +330,51 @@ impl Vmm {
     }
 
     /// Wake every vCPU previously frozen by [`Vmm::pause`], advancing the vtimer
-    /// offset by the time spent paused. Idempotent: resuming a running VM is a
-    /// no-op.
+    /// offset by the time spent paused. Idempotent: resuming a running VM only
+    /// waits for the vCPUs that have not answered an earlier request yet.
+    ///
+    /// The VM counts as running even if a vCPU does not answer in time, as that
+    /// vCPU still resumes once it gets to the request.
     #[cfg(target_os = "macos")]
     pub fn resume(&mut self) -> std::result::Result<(), String> {
-        use crate::vmm::vstate::{VcpuEvent, VcpuResponse};
-        if !self.paused {
-            return Ok(());
+        use crate::vmm::vstate::VcpuEvent;
+        let mut requested = Ok(());
+        if self.paused {
+            let paused_ticks = unsafe { hvf::mach_absolute_time() }.saturating_sub(self.paused_at);
+            self.paused = false;
+            for h in &mut self.vcpus_handles {
+                // Ask every vCPU, and report the first failure.
+                let sent = h
+                    .send_event(VcpuEvent::Resume(paused_ticks))
+                    .map_err(|e| format!("vcpu resume event: {e:?}"));
+                requested = requested.and(sent);
+            }
         }
-        let paused_ticks = unsafe { hvf::mach_absolute_time() }.saturating_sub(self.paused_at);
-        for h in &self.vcpus_handles {
-            h.send_event(VcpuEvent::Resume(paused_ticks))
-                .map_err(|e| format!("vcpu resume event: {e:?}"))?;
-        }
-        for h in &self.vcpus_handles {
-            match h.response_receiver().recv() {
-                Ok(VcpuResponse::Resumed) => {}
+        // The last request to the vCPUs of a running VM was a resume, be it to undo a
+        // failed pause.
+        requested
+            .and_then(|()| self.wait_for_vcpus(VcpuResponse::Resumed))
+            .map_err(|e| format!("{e}; the VM runs again as each vCPU asked to resume answers"))
+    }
+
+    /// Wait for each vCPU that owes a response. The one to the last request has to be
+    /// `expected`.
+    #[cfg(target_os = "macos")]
+    fn wait_for_vcpus(&mut self, expected: VcpuResponse) -> std::result::Result<(), String> {
+        for (i, h) in self.vcpus_handles.iter_mut().enumerate() {
+            if !h.owes_response() {
+                continue;
+            }
+            match h.recv_response(VCPU_RESPONSE_TIMEOUT) {
+                Ok(response) if response == expected => {}
                 Ok(VcpuResponse::Reset) => {
                     self.stop_guest(self.reset_exit_code.unwrap_or(FC_EXIT_CODE_OK));
                 }
                 Ok(VcpuResponse::Exited(code)) => self.stop_guest(code),
-                Ok(other) => return Err(format!("unexpected vcpu response: {other:?}")),
-                Err(e) => return Err(format!("vcpu response: {e:?}")),
+                Ok(other) => return Err(format!("unexpected response from vcpu {i}: {other:?}")),
+                Err(e) => return Err(format!("no response from vcpu {i}: {e}")),
             }
         }
-        self.paused = false;
         Ok(())
     }
 
@@ -625,7 +650,6 @@ impl Subscriber for Vmm {
                 };
                 if let Err(e) = res {
                     error!("vm {req:?} failed: {e}");
-                    #[cfg(target_os = "linux")]
                     return;
                 }
             }
