@@ -111,6 +111,17 @@ mod test_virtiofs_host_changes;
 use test_virtiofs_host_changes::TestVirtiofsHostChanges;
 
 #[cfg(any(
+    all(target_os = "macos", feature = "host"),
+    all(target_os = "linux", feature = "guest")
+))]
+mod test_virtiofs_host_replace_cached;
+#[cfg(any(
+    all(target_os = "macos", feature = "host"),
+    all(target_os = "linux", feature = "guest")
+))]
+use test_virtiofs_host_replace_cached::TestVirtiofsHostReplaceCached;
+
+#[cfg(any(
     all(unix, any(feature = "host", target_os = "linux")),
     all(windows, feature = "static-linking")
 ))]
@@ -329,6 +340,14 @@ fn portable_test_cases() -> Vec<TestCase> {
         TestCase::new("augmentfs", Box::new(TestAugmentFs)),
         TestCase::new("multiport-console", Box::new(TestMultiportConsole)),
         TestCase::new("console-term-size", Box::new(TestConsoleTermSize)),
+        #[cfg(any(
+            all(target_os = "macos", feature = "host"),
+            all(target_os = "linux", feature = "guest")
+        ))]
+        TestCase::new(
+            "virtiofs-host-replace-cached",
+            Box::new(TestVirtiofsHostReplaceCached),
+        ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-host-changes", Box::new(TestVirtiofsHostChanges)),
         #[cfg(any(feature = "host", target_os = "linux"))]

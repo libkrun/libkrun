@@ -9,6 +9,7 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
 use std::mem::{MaybeUninit, offset_of, size_of};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use utils::worker_message::WorkerMessage;
 use crate::virtio::fs::filesystem::SecContext;
 
 use super::super::super::linux_errno::{
-    LINUX_EACCES, LINUX_EPERM, LINUX_ERANGE, LINUX_EROFS, LINUX_ETXTBSY, linux_error,
+    LINUX_EACCES, LINUX_EPERM, LINUX_ERANGE, LINUX_EROFS, LINUX_ESTALE, LINUX_ETXTBSY, linux_error,
 };
 use super::super::bindings;
 use super::super::filesystem::{
@@ -46,6 +47,14 @@ const UID_MAX: u32 = u32::MAX - 1;
 type Inode = u64;
 type Handle = u64;
 
+fn stale_inode_error(error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(libc::ENOENT) {
+        linux_error(io::Error::from_raw_os_error(libc::ESTALE))
+    } else {
+        error
+    }
+}
+
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
 struct InodeAltKey {
     ino: u64,
@@ -61,6 +70,7 @@ struct InodeData {
     // Each guest process that maps a file keeps its own handle open, so the read-only handles of
     // an inode share one host file instead of holding one descriptor each.
     read_only_file: Mutex<Weak<RwLock<File>>>,
+    attr_files: Mutex<BTreeMap<Handle, Weak<RwLock<File>>>>,
 }
 
 enum InodeHandle {
@@ -920,10 +930,14 @@ impl PassthroughFs {
         let ihandle = self.inode_to_handle(inode, true)?;
         let fd = match ihandle {
             InodeHandle::Path(c_path) => unsafe {
-                libc::open(
+                let fd = libc::open(
                     c_path.as_ptr(),
                     (flags | libc::O_CLOEXEC) & (!libc::O_NOFOLLOW) & (!libc::O_EXLOCK),
-                )
+                );
+                if fd < 0 {
+                    return Err(stale_inode_error(linux_error(io::Error::last_os_error())));
+                }
+                fd
             },
             // Check if we have recently unlinked the inode and kept open a file descriptor to it.
             InodeHandle::Fd(fd) => unsafe { libc::dup(fd) },
@@ -1048,6 +1062,7 @@ impl PassthroughFs {
         }
 
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
+        self.remember_file(inode, handle, &file);
         let data = HandleData {
             inode,
             file,
@@ -1088,6 +1103,17 @@ impl PassthroughFs {
             .ok_or_else(ebadf)?;
         let mut shared = data.read_only_file.lock().unwrap();
         if let Some(file) = shared.upgrade() {
+            if data.unlinked_fd.load(Ordering::Acquire) < 0
+                && file
+                    .read()
+                    .unwrap()
+                    .metadata()
+                    .map_err(linux_error)?
+                    .nlink()
+                    == 0
+            {
+                return Err(io::Error::from_raw_os_error(LINUX_ESTALE));
+            }
             return Ok(file);
         }
         let file = Arc::new(RwLock::new(self.open_inode(inode, flags)?));
@@ -1104,16 +1130,54 @@ impl PassthroughFs {
             // We don't need to close the file here because that will happen automatically when
             // the last `Arc` is dropped.
             e.remove();
+            if let Some(data) = self.inodes.read().unwrap().get(&inode) {
+                data.attr_files.lock().unwrap().remove(&handle);
+            }
             return Ok(());
         }
 
         Err(ebadf())
     }
 
+    fn remember_file(&self, inode: Inode, handle: Handle, file: &Arc<RwLock<File>>) {
+        if let Some(data) = self.inodes.read().unwrap().get(&inode) {
+            data.attr_files
+                .lock()
+                .unwrap()
+                .insert(handle, Arc::downgrade(file));
+        }
+    }
+
+    fn file_for_inode(&self, inode: Inode) -> Option<Arc<RwLock<File>>> {
+        let data = self.inodes.read().unwrap().get(&inode).cloned()?;
+        data.attr_files
+            .lock()
+            .unwrap()
+            .values()
+            .find_map(Weak::upgrade)
+    }
+
     fn do_getattr(&self, ctx: &Context, inode: Inode) -> io::Result<(bindings::stat64, Duration)> {
         let ihandle = self.inode_to_handle(inode, true)?;
         let st = match ihandle {
-            InodeHandle::Path(c_path) => lstat(ctx, self.cfg.ownership(), &c_path, false)?,
+            InodeHandle::Path(c_path) => match lstat(ctx, self.cfg.ownership(), &c_path, false) {
+                Ok(stat) => stat,
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                    // fstat requests may omit FH. Keep the live object usable without retaining its fd.
+                    let file = self.file_for_inode(inode);
+                    if let Some(file) = file {
+                        fstat(
+                            ctx,
+                            self.cfg.ownership(),
+                            file.read().unwrap().as_raw_fd(),
+                            false,
+                        )?
+                    } else {
+                        return Err(stale_inode_error(error));
+                    }
+                }
+                Err(error) => return Err(error),
+            },
             InodeHandle::Fd(fd) => fstat(ctx, self.cfg.ownership(), fd, false)?,
         };
 
@@ -1562,6 +1626,7 @@ impl FileSystem for PassthroughFs {
                 refcount: AtomicU64::new(2),
                 unlinked_fd: AtomicI64::new(-1),
                 read_only_file: Mutex::new(Weak::new()),
+                attr_files: Mutex::new(BTreeMap::new()),
             }),
         );
 
@@ -1664,6 +1729,7 @@ impl FileSystem for PassthroughFs {
                     refcount: AtomicU64::new(1),
                     unlinked_fd: AtomicI64::new(-1),
                     read_only_file: Mutex::new(Weak::new()),
+                    attr_files: Mutex::new(BTreeMap::new()),
                 }),
             );
 
@@ -1941,6 +2007,7 @@ impl FileSystem for PassthroughFs {
         let entry = self.lookup(ctx, parent, name)?;
 
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
+        self.remember_file(entry.inode, handle, &file);
         let data = HandleData {
             inode: entry.inode,
             file,
@@ -2058,8 +2125,25 @@ impl FileSystem for PassthroughFs {
         &self,
         ctx: Context,
         inode: Inode,
-        _handle: Option<Handle>,
+        handle: Option<Handle>,
     ) -> io::Result<(bindings::stat64, Duration)> {
+        if let Some(handle) = handle {
+            let data = self
+                .handles
+                .read()
+                .unwrap()
+                .get(&handle)
+                .filter(|data| data.inode == inode)
+                .cloned()
+                .ok_or_else(ebadf)?;
+            let stat = fstat(
+                &ctx,
+                self.cfg.ownership(),
+                data.file.read().unwrap().as_raw_fd(),
+                false,
+            )?;
+            return Ok((stat, self.cfg.attr_timeout));
+        }
         self.do_getattr(&ctx, inode)
     }
 
@@ -3175,6 +3259,143 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn host_replacement_stales_only_the_old_inode() {
+        let share = Share::with_file("host-replace");
+        let inode = share.inode("host-replace");
+        fs::write(share.dir.join("new"), b"replacement").unwrap();
+        fs::rename(share.dir.join("new"), share.dir.join("host-replace")).unwrap();
+        assert_eq!(
+            share
+                .fs
+                .open_inode(inode, libc::O_RDONLY)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(LINUX_ESTALE)
+        );
+        assert_eq!(
+            share.fs.do_getattr(&CTX, inode).unwrap_err().raw_os_error(),
+            Some(LINUX_ESTALE)
+        );
+        let replacement = share.inode("host-replace");
+        assert_ne!(replacement, inode);
+        assert_eq!(
+            share.fs.do_getattr(&CTX, replacement).unwrap().0.st_size,
+            11
+        );
+        fs::remove_file(share.dir.join("host-replace")).unwrap();
+        assert_eq!(
+            share
+                .fs
+                .lookup(CTX, fuse::ROOT_ID, c"host-replace")
+                .err()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::ENOENT)
+        );
+        assert_eq!(
+            share
+                .fs
+                .lookup(CTX, fuse::ROOT_ID, c"never-existed")
+                .err()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::ENOENT)
+        );
+    }
+
+    #[test]
+    fn attribute_handles_do_not_retain_closed_files() {
+        let share = Share::with_file("attribute-cache");
+        let inode = share.inode("attribute-cache");
+        let first = share.open(inode, libc::O_WRONLY);
+        let second = share.open(inode, libc::O_WRONLY);
+        fs::remove_file(share.dir.join("attribute-cache")).unwrap();
+        share.fs.do_release(inode, first).unwrap();
+        assert_eq!(share.fs.getattr(CTX, inode, None).unwrap().0.st_size, 8);
+        share.fs.do_release(inode, second).unwrap();
+        assert_eq!(
+            share
+                .fs
+                .getattr(CTX, inode, None)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(LINUX_ESTALE)
+        );
+    }
+
+    #[test]
+    fn guest_unlink_preserves_the_tracked_descriptor() {
+        let share = Share::with_file("guest-unlink");
+        let inode = share.inode("guest-unlink");
+        let _handle = share.open(inode, libc::O_RDONLY);
+        share
+            .fs
+            .unlink(CTX, fuse::ROOT_ID, c"guest-unlink")
+            .unwrap();
+        assert!(share.fs.open_file(inode, libc::O_RDONLY, false).is_ok());
+        assert_eq!(share.fs.getattr(CTX, inode, None).unwrap().0.st_size, 8);
+        assert_eq!(
+            share
+                .fs
+                .lookup(CTX, fuse::ROOT_ID, c"guest-unlink")
+                .err()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::ENOENT)
+        );
+        assert_eq!(
+            share
+                .fs
+                .getattr(CTX, u64::MAX, None)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EBADF)
+        );
+    }
+
+    #[test]
+    fn stale_inode_error_preserves_other_errors() {
+        for errno in [libc::EACCES, libc::EBADF, libc::EINVAL] {
+            let error = linux_error(io::Error::from_raw_os_error(errno));
+            let expected = error.raw_os_error();
+            assert_eq!(stale_inode_error(error).raw_os_error(), expected);
+        }
+    }
+
+    #[test]
+    fn host_replacement_keeps_an_open_descriptor_readable() {
+        use std::io::Read;
+        let share = Share::with_file("held-replace");
+        let inode = share.inode("held-replace");
+        let handle = share.open(inode, libc::O_RDONLY);
+        fs::write(share.dir.join("new"), b"replacement").unwrap();
+        fs::rename(share.dir.join("new"), share.dir.join("held-replace")).unwrap();
+        assert!(
+            matches!(share.fs.open_file(inode, libc::O_RDONLY, false), Err(ref e) if e.raw_os_error() == Some(LINUX_ESTALE))
+        );
+        assert_eq!(share.fs.getattr(CTX, inode, None).unwrap().0.st_size, 8);
+        let mut file = unsafe { File::from_raw_fd(libc::dup(share.fd(handle))) };
+        let mut data = String::new();
+        file.read_to_string(&mut data).unwrap();
+        assert_eq!(data, "contents");
+        assert_eq!(
+            share
+                .fs
+                .getattr(CTX, inode, Some(handle))
+                .unwrap()
+                .0
+                .st_size,
+            8
+        );
+        assert_eq!(
+            fstat(&CTX, share.fs.cfg.ownership(), file.as_raw_fd(), false)
+                .unwrap()
+                .st_size,
+            8
+        );
     }
 
     #[test]
