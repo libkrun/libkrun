@@ -888,9 +888,14 @@ typedef void (*krun_vmm_builder_add_smbios_oem_string_fn)(KrunVmmBuilder handle,
 /**
  * Enable the optional guest shutdown device.
  *
- * When enabled on aarch64 macOS, [`VmmHandle::shutdown`] signals the
- * guest through the PL061 GPIO device. The device is not attached by
- * default. On other platforms, shutdown remains unsupported.
+ * When enabled, [`VmmHandle::shutdown`] signals the guest through the PL061
+ * GPIO device on aarch64 macOS, and through an ACPI power button on x86_64
+ * Linux. The power button requires [`VmmBuilder::acpi`]. The device is not
+ * attached by default. On other platforms, for TEE guests and on x86_64
+ * without ACPI, shutdown remains unsupported.
+ *
+ * The guest only shuts down if something in it handles the button, such as
+ * `systemd-logind` or `acpid` for the power button.
  */
 void krun_vmm_builder_shutdown_support(KrunVmmBuilder handle, bool enabled);
 typedef void (*krun_vmm_builder_shutdown_support_fn)(KrunVmmBuilder handle, bool enabled);
@@ -965,8 +970,12 @@ typedef KrunResult (*krun_vmm_handle_resume_fn)(KrunVmmHandle handle, KrunError*
  * This requires [`VmmBuilder::shutdown_support`] to have been enabled
  * before building the VMM. On aarch64 macOS it writes to the GPIO
  * device's eventfd, which triggers a restart-key press in the guest. On
- * other platforms, or when support was not enabled, it returns
- * [`VmControlError::Unsupported`].
+ * x86_64 Linux it presses the guest's ACPI power button. When the guest
+ * has no such device, this returns [`VmControlError::Unsupported`].
+ *
+ * Success means the button was pressed. The guest needs a handler that
+ * listens for it, such as `systemd-logind` or `acpid`, and misses a press
+ * that comes before its driver is ready.
  */
 KrunResult krun_vmm_handle_shutdown(KrunVmmHandle handle, KrunError* err_out);
 typedef KrunResult (*krun_vmm_handle_shutdown_fn)(KrunVmmHandle handle, KrunError* err_out);

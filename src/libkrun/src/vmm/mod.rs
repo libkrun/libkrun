@@ -446,6 +446,7 @@ impl Vmm {
         _smbios_oem_strings: &Option<Vec<String>>,
         _acpi_enabled: bool,
         _virtio_mmio_devices: &[(u64, u32)],
+        _power_button_gsi: Option<u32>,
         _pvh: bool,
         #[cfg(target_arch = "riscv64")] riscv_isa_info: &Option<
             arch::riscv64::linux::kvm::RiscvIsaInfo,
@@ -478,6 +479,7 @@ impl Vmm {
                 _acpi_enabled,
                 _virtio_mmio_devices,
                 pci_host_info.as_ref(),
+                _power_button_gsi,
             )
             .map_err(Error::ConfigureSystem)?;
         }

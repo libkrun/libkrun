@@ -301,6 +301,7 @@ pub fn setup_mptable_for_tdshim(guest_mem: &GuestMemoryMmap, num_cpus: u8) -> su
 /// * `num_cpus` - Number of virtual CPUs the guest will have.
 /// * `pvh` - Whether to use the PVH boot protocol.
 /// * `pci_host` - The PCI host configuration if enabled.
+/// * `power_button_gsi` - The interrupt line of the ACPI power button if enabled.
 #[allow(unused_variables, clippy::too_many_arguments)]
 pub fn configure_system(
     guest_mem: &GuestMemoryMmap,
@@ -313,10 +314,17 @@ pub fn configure_system(
     acpi_enabled: bool,
     virtio_mmio_devices: &[(u64, u32)],
     pci_host: Option<&PciHostInfo>,
+    power_button_gsi: Option<u32>,
 ) -> super::Result<()> {
     if acpi_enabled {
-        acpi::setup_acpi(guest_mem, num_cpus, virtio_mmio_devices, pci_host)
-            .map_err(Error::AcpiSetup)?;
+        acpi::setup_acpi(
+            guest_mem,
+            num_cpus,
+            virtio_mmio_devices,
+            pci_host,
+            power_button_gsi,
+        )
+        .map_err(Error::AcpiSetup)?;
     } else {
         // Note that this puts the mptable at the last 1k of Linux's 640k base RAM
         #[cfg(not(feature = "tee"))]
@@ -657,6 +665,7 @@ mod tests {
             false,
             &[],
             None,
+            None,
         );
         assert!(config_err.is_err());
         #[cfg(not(feature = "tee"))]
@@ -681,6 +690,7 @@ mod tests {
             false,
             &[],
             None,
+            None,
         )
         .unwrap();
 
@@ -700,6 +710,7 @@ mod tests {
             false,
             &[],
             None,
+            None,
         )
         .unwrap();
 
@@ -718,6 +729,7 @@ mod tests {
             false,
             false,
             &[],
+            None,
             None,
         )
         .unwrap();
