@@ -3,7 +3,11 @@ use nix::sys::socket::{
     AddressFamily, MsgFlags, SockFlag, SockType, UnixAddr, bind, connect, getsockopt, recv, send,
     setsockopt, socket, sockopt,
 };
+#[cfg(target_os = "macos")]
+use nix::sys::socket::{GetSockOpt, SetSockOpt};
 use nix::unistd::unlink;
+#[cfg(target_os = "macos")]
+use std::fmt::Debug;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 use std::process;
@@ -24,24 +28,26 @@ const VFKIT_MAGIC: [u8; 4] = *b"VFKT";
 /// the local path within macOS's 104-byte unix socket limit.
 static NET_SOCK_COUNTER: AtomicU32 = AtomicU32::new(0);
 
-const DEFAULT_SOCKET_BUF_SIZE: usize = 7 * 1024 * 1024;
-
-// On macOS, with UNIX datagram sockets the send buffer is not used for queuing;
-// it determines the maximum frame size.
-// https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/uipc_usrreq.c#L953
 #[cfg(target_os = "macos")]
-const SOCKET_SNDBUF: usize = MAX_BUFFER_SIZE - VNET_HDR_LEN;
+const SOCKET_SNDBUF: usize = MAX_BUFFER_SIZE;
 
 #[cfg(not(target_os = "macos"))]
-const SOCKET_SNDBUF: usize = DEFAULT_SOCKET_BUF_SIZE;
+const SOCKET_SNDBUF: usize = 7 * 1024 * 1024;
+
+const SOCKET_RCVBUF: usize = 7 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
-const SOCKET_SNDBUF_VNET_HDR: usize = MAX_BUFFER_SIZE;
-
-#[cfg(not(target_os = "macos"))]
-const SOCKET_SNDBUF_VNET_HDR: usize = DEFAULT_SOCKET_BUF_SIZE;
-
-const SOCKET_RCVBUF: usize = DEFAULT_SOCKET_BUF_SIZE;
+fn grow_buffer<O>(fd: &OwnedFd, opt: O, size: usize)
+where
+    O: GetSockOpt<Val = usize> + SetSockOpt<Val = usize> + Debug,
+{
+    if getsockopt(fd, opt).is_ok_and(|current| current >= size) {
+        return;
+    }
+    if let Err(e) = setsockopt(fd, opt, &size) {
+        warn!("Failed to grow {opt:?} to {size} bytes: {e}");
+    }
+}
 
 pub struct Unixgram {
     fd: OwnedFd,
@@ -67,8 +73,14 @@ impl Unixgram {
             Err(e) => error!("couldn't obtain fd flags id={fd:?}, err={e}"),
         };
 
+        // On macOS, with UNIX datagram sockets the send buffer is not used for
+        // queuing; it determines the maximum frame size.
+        // https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/bsd/kern/uipc_usrreq.c#L953
         #[cfg(target_os = "macos")]
         {
+            grow_buffer(&fd, sockopt::SndBuf, SOCKET_SNDBUF);
+            grow_buffer(&fd, sockopt::RcvBuf, SOCKET_RCVBUF);
+
             // nix doesn't provide an abstraction for SO_NOSIGPIPE, fall back to libc.
             let option_value: libc::c_int = 1;
             unsafe {
@@ -81,6 +93,12 @@ impl Unixgram {
                 )
             };
         }
+
+        debug!(
+            "network proxy socket (fd {fd:?}) buffer sizes: SndBuf={:?} RcvBuf={:?}",
+            getsockopt(&fd, sockopt::SndBuf),
+            getsockopt(&fd, sockopt::RcvBuf)
+        );
 
         Self {
             fd,
@@ -132,24 +150,16 @@ impl Unixgram {
                 .map_err(ConnectError::SendingMagic)?;
         }
 
-        // With the header, a datagram is the whole buffer.
-        let sndbuf = if vnet_hdr {
-            SOCKET_SNDBUF_VNET_HDR
-        } else {
-            SOCKET_SNDBUF
-        };
-        if let Err(e) = setsockopt(&fd, sockopt::SndBuf, &sndbuf) {
-            log::warn!("Failed to set SO_SNDBUF: {e}");
+        // On macOS, new() sizes the buffers.
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Err(e) = setsockopt(&fd, sockopt::SndBuf, &SOCKET_SNDBUF) {
+                log::warn!("Failed to set SO_SNDBUF: {e}");
+            }
+            if let Err(e) = setsockopt(&fd, sockopt::RcvBuf, &SOCKET_RCVBUF) {
+                log::warn!("Failed to set SO_RCVBUF: {e}");
+            }
         }
-        if let Err(e) = setsockopt(&fd, sockopt::RcvBuf, &SOCKET_RCVBUF) {
-            log::warn!("Failed to set SO_RCVBUF: {e}");
-        }
-
-        log::debug!(
-            "network proxy socket (fd {fd:?}) buffer sizes: SndBuf={:?} RcvBuf={:?}",
-            getsockopt(&fd, sockopt::SndBuf),
-            getsockopt(&fd, sockopt::RcvBuf)
-        );
 
         Ok(Self::new(fd).with_vnet_hdr(vnet_hdr))
     }
@@ -292,12 +302,10 @@ mod tests {
     fn carries_a_full_size_frame_with_vnet_hdr() {
         use super::super::MAX_BUFFER_SIZE;
         let (ours, peer) = pair();
-        // On macOS the send buffer caps the datagram size; size both ends the
-        // way a caller of new_unixgram_fd has to.
-        for fd in [&ours, &peer] {
-            setsockopt(fd, sockopt::SndBuf, &MAX_BUFFER_SIZE).unwrap();
-            setsockopt(fd, sockopt::RcvBuf, &(4 * MAX_BUFFER_SIZE)).unwrap();
-        }
+        // On macOS the socket buffers cap the datagram size; size the peer's end
+        // the way a caller of new_unixgram_fd has to.
+        setsockopt(&peer, sockopt::SndBuf, &MAX_BUFFER_SIZE).unwrap();
+        setsockopt(&peer, sockopt::RcvBuf, &(4 * MAX_BUFFER_SIZE)).unwrap();
         let mut backend = Unixgram::new(ours).with_vnet_hdr(true);
         let mut frame: Vec<u8> = (0..MAX_BUFFER_SIZE).map(|i| i as u8).collect();
         frame[1] = 1; // VIRTIO_NET_HDR_GSO_TCPV4
@@ -312,6 +320,18 @@ mod tests {
         let n = backend.read_frame(&mut buf).unwrap();
         assert_eq!(n, MAX_BUFFER_SIZE);
         assert_eq!(buf, frame);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeps_larger_buffers_set_by_the_caller() {
+        let (ours, _peer) = pair();
+        setsockopt(&ours, sockopt::SndBuf, &(2 * SOCKET_SNDBUF)).unwrap();
+        let backend = Unixgram::new(ours);
+        assert_eq!(
+            getsockopt(&backend.fd, sockopt::SndBuf),
+            Ok(2 * SOCKET_SNDBUF)
+        );
     }
 
     #[test]

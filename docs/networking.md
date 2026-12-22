@@ -159,7 +159,7 @@ By default libkrun strips the virtio-net header from frames the guest sends and 
 
 - The proxy must read and write `virtio_net_hdr_v1`. Stock `gvproxy` does not, so `VNET_HDR` can't be combined with `VFKIT`.
 - The flag only changes the framing. To make the guest use offload, also pass the matching virtio-net feature bits (for example `VIRTIO_NET_F_CSUM`, `VIRTIO_NET_F_HOST_TSO4`, `VIRTIO_NET_F_HOST_TSO6`) in `features`.
-- On macOS the send buffer of a datagram socket limits the largest datagram. `new_unixgram_path` sizes its own socket; with `new_unixgram_fd`, size both ends yourself for 65562 bytes with `VNET_HDR` (65550 without).
+- On macOS the socket buffers limit the largest datagram. libkrun sizes its own end, but with `new_unixgram_fd` you must size the peer's: a send buffer of at least 65562 bytes and a larger receive buffer, for example 1 MiB.
 - The unixstream constructors reject `VNET_HDR`.
 
 ---
