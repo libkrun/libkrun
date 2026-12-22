@@ -2448,6 +2448,76 @@
           "ffi_name": "krun_vmm_handle_resume"
         },
         {
+          "name": "pause_wait",
+          "doc": [
+            " Pause the VM and wait until every vCPU has stopped executing.",
+            "",
+            " This blocks the calling thread. To make other requests meanwhile, use",
+            " another handle: a clone in Rust, or one from a second call to",
+            " `krun_vmm_handle()` in C.",
+            "",
+            " Device worker threads keep running, so I/O the guest submitted before",
+            " the pause can still complete afterwards.",
+            "",
+            " If the VM does not start pausing within `timeout_ms`, the request is",
+            " withdrawn and this returns [`VmControlError::TimedOut`]: the VM will not",
+            " pause later. A pause that has started cannot be withdrawn, so this waits",
+            " for its outcome, even past `timeout_ms`. With a `timeout_ms` of 0, the",
+            " request is withdrawn unless the VM starts it at once, so it usually",
+            " times out.",
+            "",
+            " On Linux, this returns [`VmControlError::Internal`] if a vCPU does not",
+            " stop within a second, and leaves the VM running. The vCPUs that had",
+            " stopped may still be about to run again;",
+            " [`VmmHandle::resume_wait`] waits until they do.",
+            "",
+            " Returns [`VmControlError::Unsupported`] where [`VmmHandle::pause`]",
+            " does."
+          ],
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "timeout_ms",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "VmControlError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_vmm_handle_pause_wait"
+        },
+        {
+          "name": "resume_wait",
+          "doc": [
+            " Resume a paused VM and wait until every vCPU executes again.",
+            "",
+            " This blocks the calling thread like [`VmmHandle::pause_wait`].",
+            " `timeout_ms`, including a value of 0, works as it does there, and so do",
+            " [`VmControlError::TimedOut`] and [`VmControlError::Unsupported`]. After a",
+            " [`VmControlError::Internal`] some vCPUs may not run yet, and the call can",
+            " be repeated."
+          ],
+          "receiver": "ref",
+          "params": [
+            {
+              "name": "timeout_ms",
+              "param_kind": "regular",
+              "type": "u32"
+            }
+          ],
+          "ret": {
+            "return_kind": "result",
+            "ok": null,
+            "err_type": "VmControlError",
+            "c_convention": "out_param"
+          },
+          "ffi_name": "krun_vmm_handle_resume_wait"
+        },
+        {
           "name": "shutdown",
           "doc": [
             " Signal the guest to perform an orderly ACPI shutdown.",
@@ -4280,6 +4350,15 @@
           "c_name": "KRUN_ERROR_VM_CONTROL_DISCONNECTED",
           "code": 3,
           "message": "Disconnected",
+          "data": {
+            "kind": "fieldless"
+          }
+        },
+        {
+          "name": "TimedOut",
+          "c_name": "KRUN_ERROR_VM_CONTROL_TIMED_OUT",
+          "code": 4,
+          "message": "TimedOut",
           "data": {
             "kind": "fieldless"
           }

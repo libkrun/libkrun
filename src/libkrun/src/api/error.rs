@@ -268,6 +268,12 @@ pub enum VmControlError {
     #[cfg_attr(feature = "ffi", ffier(code = 3))]
     Disconnected,
 
+    /// The VM did not start the request in time. The request was withdrawn and
+    /// has no effect.
+    #[error("timed out and withdrawn before the VM started the request")]
+    #[cfg_attr(feature = "ffi", ffier(code = 4))]
+    TimedOut,
+
     /// An unexpected or unclassified failure, such as a failed operating system
     /// call. Specific failures may move to dedicated variants in future
     /// releases; generated clients also map unknown codes here.

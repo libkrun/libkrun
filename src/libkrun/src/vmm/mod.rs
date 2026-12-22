@@ -30,6 +30,8 @@ mod macos;
 mod terminal;
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
 mod tests;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod waited_ctl;
 pub mod worker;
 
 #[cfg(target_os = "macos")]
@@ -63,6 +65,8 @@ use crate::vmm::vstate::VcpuEvent;
 #[cfg(not(target_os = "windows"))]
 use crate::vmm::vstate::Vm;
 use crate::vmm::vstate::{Vcpu, VcpuHandle, VcpuResponse};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::vmm::waited_ctl::WaitedCtl;
 
 use arch::{ArchMemoryInfo, InitrdConfig};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -230,10 +234,10 @@ enum VcpuRunState {
 
 /// Out-of-band request to the running VM's event loop.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum VmCtl {
-    Pause,
-    Resume,
+    Pause(WaitedCtl),
+    Resume(WaitedCtl),
 }
 
 impl Vmm {
@@ -646,12 +650,12 @@ impl Subscriber for Vmm {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if source == self.vm_ctl_rx.as_raw_fd() && event_set == EventSet::IN {
             while let Ok(Some(req)) = self.vm_ctl_rx.try_recv() {
-                let res = match req {
-                    VmCtl::Pause => self.pause(),
-                    VmCtl::Resume => self.resume(),
+                let (name, res) = match req {
+                    VmCtl::Pause(request) => ("pause", request.run(|| self.pause())),
+                    VmCtl::Resume(request) => ("resume", request.run(|| self.resume())),
                 };
                 if let Err(e) = res {
-                    error!("vm {req:?} failed: {e}");
+                    error!("vm {name} failed: {e}");
                     #[cfg(target_os = "linux")]
                     return;
                 }
