@@ -495,12 +495,8 @@ pub(crate) fn new_acceptor_proxy(
         path: path.to_path_buf(),
         identity: (metadata.dev(), metadata.ino()),
     };
-    listen(
-        &proxy.fd,
-        Backlog::new(5)
-            .map_err(|e| ProxyError::CreatingSocket(std::io::Error::from_raw_os_error(e as i32)))?,
-    )
-    .map_err(|e| ProxyError::CreatingSocket(std::io::Error::from_raw_os_error(e as i32)))?;
+    listen(&proxy.fd, Backlog::MAXCONN)
+        .map_err(|e| ProxyError::CreatingSocket(std::io::Error::from_raw_os_error(e as i32)))?;
     Ok(proxy)
 }
 
@@ -774,6 +770,21 @@ mod tests {
         assert!(UnixStream::connect(&path).is_ok());
         drop(listener);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn acceptor_queues_a_burst_of_connections() {
+        let path = socket_path("burst");
+        let _proxy = new_acceptor_proxy(1, &path, 1234).unwrap();
+        let addr = UnixAddr::new(&path).unwrap();
+        // Non-blocking, so a full queue is an error instead of a hang on Linux.
+        let _clients: Vec<_> = (0..64)
+            .map(|id| {
+                let client = create_socket(id).unwrap();
+                connect(client.as_raw_fd(), &addr).unwrap();
+                client
+            })
+            .collect();
     }
 
     #[test]

@@ -18,6 +18,9 @@ use super::super::windows::{is_retryable_write_error, try_write};
 use super::{SHUTDOWN_MASK, UnixProxy};
 use utils::epoll::EventSet;
 
+// WinSock 2's SOMAXCONN (windows-sys exports WinSock 1's value of 5).
+const SOMAXCONN: i32 = 0x7fff_ffff;
+
 pub(super) const READ_EVENTS: EventSet = EventSet::IN.union(EventSet::READ_HANG_UP);
 
 pub(crate) fn create_socket(_id: u64) -> Result<OwnedFd, ProxyError> {
@@ -420,7 +423,7 @@ pub(crate) fn new_acceptor_proxy(
         ));
     }
 
-    if unsafe { listen(raw_sock, 5) } == SOCKET_ERROR {
+    if unsafe { listen(raw_sock, SOMAXCONN) } == SOCKET_ERROR {
         return Err(ProxyError::CreatingSocket(
             std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }),
         ));
