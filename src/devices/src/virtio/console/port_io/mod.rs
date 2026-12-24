@@ -64,9 +64,28 @@ impl PortOutputLog {
     }
 
     fn force_flush(&mut self) {
-        log::log!(target: PortOutputLog::LOG_TARGET, Level::Error, "[missing newline]{}", String::from_utf8_lossy(&self.buf));
+        log::log!(target: PortOutputLog::LOG_TARGET, Level::Error, "[missing newline]{}", escape_line(&self.buf));
         self.buf.clear();
     }
+}
+
+/// Decodes a line of guest output, escaping the characters that could change how
+/// a terminal shows it or the text around it.
+fn escape_line(line: &[u8]) -> String {
+    // The guest's tty layer ends lines with CR LF.
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let mut escaped = String::with_capacity(line.len());
+    for ch in String::from_utf8_lossy(line).chars() {
+        // The ranges are the bidirectional overrides and isolates.
+        let escape = ch != '\t' && ch.is_control()
+            || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if escape {
+            escaped.extend(ch.escape_default());
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped
 }
 
 impl PortOutput for PortOutputLog {
@@ -76,7 +95,7 @@ impl PortOutput for PortOutputLog {
         let mut start = 0;
         for (i, ch) in self.buf.iter().cloned().enumerate() {
             if ch == b'\n' {
-                log::log!(target: PortOutputLog::LOG_TARGET, Level::Error, "{}", String::from_utf8_lossy(&self.buf[start..i]));
+                log::log!(target: PortOutputLog::LOG_TARGET, Level::Error, "{}", escape_line(&self.buf[start..i]));
                 start = i + 1;
             }
         }
@@ -102,5 +121,39 @@ impl PortInputEmpty {
 impl Default for PortInputEmpty {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn characters_that_alter_the_display_are_escaped() {
+        for (input, expected) in [
+            ("\x1b[2J", r"\u{1b}[2J"),
+            ("\x1b]52;c;cm0=\x07", r"\u{1b}]52;c;cm0=\u{7}"),
+            ("a\x7fb\x00c", r"a\u{7f}b\u{0}c"),
+            ("fake\rline", r"fake\rline"),
+            ("\u{9b}2J", r"\u{9b}2J"),
+            ("\u{202a}\u{202e}txt", r"\u{202a}\u{202e}txt"),
+            ("\u{2066}\u{2069}txt", r"\u{2066}\u{2069}txt"),
+        ] {
+            assert_eq!(escape_line(input.as_bytes()), expected);
+        }
+    }
+
+    #[test]
+    fn printable_text_is_unchanged() {
+        let text = "[  OK  ]\tdémarré ✓ 起動";
+        assert_eq!(escape_line(text.as_bytes()), text);
+        assert_eq!(escape_line(b"bad \xff byte"), "bad \u{fffd} byte");
+    }
+
+    #[test]
+    fn only_the_cr_of_the_line_ending_is_dropped() {
+        assert_eq!(escape_line(b"line\r"), "line");
+        assert_eq!(escape_line(b"a\rb\r\r"), r"a\rb\r");
+        assert_eq!(escape_line(b"\r"), "");
     }
 }
