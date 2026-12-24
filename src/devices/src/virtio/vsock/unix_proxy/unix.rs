@@ -478,6 +478,11 @@ pub(crate) fn new_acceptor_proxy(
         None,
     )
     .map_err(|e| ProxyError::CreatingSocket(std::io::Error::from_raw_os_error(e as i32)))?;
+    // The guest can write after the host side is gone: report EPIPE, don't raise
+    // SIGPIPE. Accepted sockets inherit this, while setting it on one whose peer
+    // has already disconnected fails with EINVAL.
+    #[cfg(target_os = "macos")]
+    set_nosigpipe(&fd);
     let addr = UnixAddr::new(path)
         .map_err(|e| ProxyError::CreatingSocket(std::io::Error::from_raw_os_error(e as i32)))?;
     let bound = bind(fd.as_raw_fd(), &addr);
@@ -571,10 +576,6 @@ pub(crate) fn process_acceptor_event(
             Ok(accept_fd) => {
                 // Safe because we've just obtained the FD from the `accept` call above.
                 let new_fd = unsafe { OwnedFd::from_raw_fd(accept_fd) };
-                // The guest can keep writing after the host side stops, and the
-                // host side may be gone by then: report EPIPE, don't raise SIGPIPE.
-                #[cfg(target_os = "macos")]
-                set_nosigpipe(&new_fd);
                 update.new_proxy = Some((
                     proxy.peer_port,
                     new_fd,
@@ -774,6 +775,30 @@ mod tests {
         assert!(UnixStream::connect(&path).is_ok());
         drop(listener);
         fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn accepted_socket_has_nosigpipe_when_its_peer_is_gone() {
+        let path = socket_path("nosigpipe");
+        let mut proxy = new_acceptor_proxy(1, &path, 1234).unwrap();
+        drop(UnixStream::connect(&path).unwrap());
+        let update = process_acceptor_event(&mut proxy, EventSet::IN);
+        let (_, accepted, _, _) = update.new_proxy.unwrap();
+
+        let mut value: libc::c_int = 0;
+        let mut len = std::mem::size_of_val(&value) as libc::socklen_t;
+        let ret = unsafe {
+            libc::getsockopt(
+                accepted.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                &mut value as *mut _ as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        assert_eq!(ret, 0);
+        assert_ne!(value, 0);
     }
 
     #[test]
