@@ -30,9 +30,17 @@ struct Inner<T: Send> {
     queue: Mutex<VecDeque<T>>,
 }
 
-#[derive(Clone)]
 pub struct PollableChannelSender<T: Send> {
     inner: Arc<Inner<T>>,
+}
+
+// Not derived, as that would require `T: Clone`.
+impl<T: Send> Clone for PollableChannelSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
 }
 
 impl<T: Send> PollableChannelSender<T> {
@@ -54,9 +62,17 @@ impl<T: Send> PollableChannelSender<T> {
     }
 }
 
-#[derive(Clone)]
 pub struct PollableChannelReciever<T: Send> {
     inner: Arc<Inner<T>>,
+}
+
+// Not derived, as that would require `T: Clone`.
+impl<T: Send> Clone for PollableChannelReciever<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
 }
 
 impl<T: Send> PollableChannelReciever<T> {

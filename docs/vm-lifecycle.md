@@ -134,7 +134,10 @@ Building the `VmmBuilder` produces a `Vmm` instance:
   `vmm.run_and_exit()` returns a `StartError` only if the VM fails to start, for example when launching a Nitro enclave.
 - **Background Control**. Call `vmm.handle()` (`krun_vmm_handle` in C) on the built `Vmm` before `vmm.run_and_exit()` consumes it, then move the `VmmHandle` to another thread.
   Pause and resume are supported on macOS and Linux, except for SEV and TDX guests and with a split irqchip, where they return `VmControlError::Unsupported`.
-  A successful call queues the request for asynchronous processing, and the VMM logs any execution failures.
+  `pause()` and `resume()` queue the request for asynchronous processing, and the VMM logs any execution failures.
+  `pause_wait()` and `resume_wait()` block the calling thread until the request has completed. To make other requests meanwhile, clone the handle in Rust, or call `krun_vmm_handle()` a second time in C.
+  A request that does not start within their timeout is withdrawn, has no effect, and returns `VmControlError::TimedOut`.
+  On Linux, a pause that fails because a vCPU does not stop leaves the VM running.
   Requests return `VmControlError::Disconnected` after the VMM is dropped or its event loop fails.
   The guest's clock is held while paused. On x86_64 Linux this applies to kvmclock, so a guest timing with the TSC sees the pause.
   Shutdown is supported on aarch64 macOS when `VmmBuilder::shutdown_support(true)` was enabled, and returns `VmControlError::Unsupported` elsewhere.

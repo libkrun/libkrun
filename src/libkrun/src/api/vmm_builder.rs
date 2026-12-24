@@ -8,17 +8,22 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::time::Duration;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::vmm::VmCtl;
 use crate::vmm::resources::SerialConsoleConfig;
 use crate::vmm::resources::VmResources;
 use crate::vmm::vmm_config::machine_config::{VmConfig, VmConfigError};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::vmm::waited_ctl::{CtlWaiter, WaitError, WaitedCtl, waited_ctl};
 use crate::vmm::{FC_EXIT_CODE_GENERIC_ERROR, Vmm as InnerVmm};
 use crossbeam_channel::unbounded;
 use polly::event_manager::EventManager;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 use utils::eventfd::EventFd;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use utils::pollable_channel::PollableChannelSender;
+use utils::pollable_channel::{PollableChannelReciever, PollableChannelSender};
 
 use super::device_builders::DeviceManager;
 use super::error::{ConfigurationError, StartError, VmControlError};
@@ -295,17 +300,36 @@ pub struct Vmm<'vmm> {
     _lifetime: PhantomData<&'vmm ()>,
 }
 
-struct ControlConnection(Arc<Mutex<bool>>);
+struct ControlConnection {
+    connected: Arc<Mutex<bool>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    vm_ctl_rx: Option<PollableChannelReciever<VmCtl>>,
+}
 
 impl ControlConnection {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new(true)))
+    fn new(
+        #[cfg(any(target_os = "macos", target_os = "linux"))] vm_ctl_rx: Option<
+            PollableChannelReciever<VmCtl>,
+        >,
+    ) -> Self {
+        Self {
+            connected: Arc::new(Mutex::new(true)),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            vm_ctl_rx,
+        }
     }
 }
 
 impl Drop for ControlConnection {
     fn drop(&mut self) {
-        *self.0.lock().unwrap() = false;
+        // No request is queued once this is false.
+        *self.connected.lock().unwrap() = false;
+        // The handles keep the queue alive, so the callers waiting for the requests in it
+        // only wake up if they are dropped here.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(vm_ctl_rx) = &self.vm_ctl_rx {
+            while let Ok(Some(_)) = vm_ctl_rx.try_recv() {}
+        }
     }
 }
 
@@ -353,19 +377,18 @@ impl VmmHandle {
     /// Returns [`VmControlError::Unsupported`] on Windows, for SEV and TDX
     /// guests, and with a split irqchip.
     pub fn pause(&self) -> Result<(), VmControlError> {
-        let _connection = self.lock_connection()?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            self.check_pause_supported()?;
-            self.vm_ctl_tx.send(VmCtl::Pause).map_err(|e| {
-                VmControlError::Internal(format!("cannot queue the pause request: {e}").into())
-            })
+            self.queue("pause", VmCtl::Pause).map(drop)
         }
         #[cfg(target_os = "windows")]
-        Err(VmControlError::unsupported(
-            "pause",
-            "pausing a VM is not supported on Windows",
-        ))
+        {
+            let _connection = self.lock_connection()?;
+            Err(VmControlError::unsupported(
+                "pause",
+                "pausing a VM is not supported on Windows",
+            ))
+        }
     }
 
     /// Request that a paused VM resume. Success means the request was queued.
@@ -374,19 +397,74 @@ impl VmmHandle {
     /// Returns [`VmControlError::Unsupported`] where [`VmmHandle::pause`]
     /// does.
     pub fn resume(&self) -> Result<(), VmControlError> {
-        let _connection = self.lock_connection()?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            self.check_pause_supported()?;
-            self.vm_ctl_tx.send(VmCtl::Resume).map_err(|e| {
-                VmControlError::Internal(format!("cannot queue the resume request: {e}").into())
-            })
+            self.queue("resume", VmCtl::Resume).map(drop)
         }
         #[cfg(target_os = "windows")]
-        Err(VmControlError::unsupported(
-            "resume",
-            "resuming a VM is not supported on Windows",
-        ))
+        {
+            let _connection = self.lock_connection()?;
+            Err(VmControlError::unsupported(
+                "resume",
+                "resuming a VM is not supported on Windows",
+            ))
+        }
+    }
+
+    /// Pause the VM and wait until every vCPU has stopped executing.
+    ///
+    /// This blocks the calling thread. To make other requests meanwhile, use
+    /// another handle: a clone in Rust, or one from a second call to
+    /// `krun_vmm_handle()` in C.
+    ///
+    /// Device worker threads keep running, so I/O the guest submitted before
+    /// the pause can still complete afterwards.
+    ///
+    /// If the VM does not start pausing within `timeout_ms`, the request is
+    /// withdrawn and this returns [`VmControlError::TimedOut`]: the VM will not
+    /// pause later. A pause that has started cannot be withdrawn, so this waits
+    /// for its outcome, even past `timeout_ms`. With a `timeout_ms` of 0, the
+    /// request is withdrawn unless the VM starts it at once, so it usually
+    /// times out.
+    ///
+    /// On Linux, this returns [`VmControlError::Internal`] if a vCPU does not
+    /// stop within a second, and leaves the VM running. The vCPUs that had
+    /// stopped may still be about to run again;
+    /// [`VmmHandle::resume_wait`] waits until they do.
+    ///
+    /// Returns [`VmControlError::Unsupported`] where [`VmmHandle::pause`]
+    /// does.
+    pub fn pause_wait(&self, timeout_ms: u32) -> Result<(), VmControlError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let request = self.queue("pause", VmCtl::Pause)?;
+            wait_for("pause", request, timeout_ms)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = timeout_ms;
+            self.pause()
+        }
+    }
+
+    /// Resume a paused VM and wait until every vCPU executes again.
+    ///
+    /// This blocks the calling thread like [`VmmHandle::pause_wait`].
+    /// `timeout_ms`, including a value of 0, works as it does there, and so do
+    /// [`VmControlError::TimedOut`] and [`VmControlError::Unsupported`]. After a
+    /// [`VmControlError::Internal`] some vCPUs may not run yet, and the call can
+    /// be repeated.
+    pub fn resume_wait(&self, timeout_ms: u32) -> Result<(), VmControlError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let request = self.queue("resume", VmCtl::Resume)?;
+            wait_for("resume", request, timeout_ms)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = timeout_ms;
+            self.resume()
+        }
     }
 
     /// Signal the guest to perform an orderly ACPI shutdown.
@@ -429,6 +507,22 @@ impl VmmHandle {
         Ok(connected)
     }
 
+    /// Queue a request for the event loop and return the side that can wait for its outcome.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn queue(
+        &self,
+        operation: &str,
+        ctl: impl FnOnce(WaitedCtl) -> VmCtl,
+    ) -> Result<CtlWaiter, VmControlError> {
+        let _connection = self.lock_connection()?;
+        self.check_pause_supported()?;
+        let (request, waiter) = waited_ctl();
+        self.vm_ctl_tx.send(ctl(request)).map_err(|e| {
+            VmControlError::Internal(format!("cannot queue the {operation} request: {e}").into())
+        })?;
+        Ok(waiter)
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn check_pause_supported(&self) -> Result<(), VmControlError> {
         if self.pause_supported {
@@ -440,6 +534,17 @@ impl VmmHandle {
             ))
         }
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn wait_for(operation: &str, request: CtlWaiter, timeout_ms: u32) -> Result<(), VmControlError> {
+    request
+        .wait(Duration::from_millis(timeout_ms.into()))
+        .map_err(|e| match e {
+            WaitError::TimedOut => VmControlError::TimedOut,
+            WaitError::Disconnected => VmControlError::Disconnected,
+            WaitError::Failed(e) => VmControlError::Internal(format!("{operation}: {e}").into()),
+        })
 }
 
 #[cfg_attr(feature = "ffi", ffier::export(covariant('vmm)))]
@@ -459,7 +564,7 @@ impl<'vmm> Vmm<'vmm> {
                 pause_supported,
                 ..
             } => Ok(VmmHandle {
-                connected: self.connection.0.clone(),
+                connected: self.connection.connected.clone(),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 vm_ctl_tx: vmm.lock().unwrap().vm_ctl_sender(),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -594,7 +699,7 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
     if let PayloadKind::Nitro(nitro_config) = payload.kind {
         let enclave = nitro_config.into_enclave(vcpus_count, ram_mib as usize)?;
         return Ok(Vmm {
-            connection: ControlConnection::new(),
+            connection: ControlConnection::new(None),
             inner: VmmInner::Nitro(enclave),
             _lifetime: PhantomData,
         });
@@ -757,8 +862,13 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
         let _ = receiver;
     }
 
+    let connection = ControlConnection::new(
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some(inner.lock().unwrap().vm_ctl_rx.clone()),
+    );
+
     Ok(Vmm {
-        connection: ControlConnection::new(),
+        connection,
         inner: VmmInner::Vmm {
             vmm: inner,
             event_manager,
@@ -778,6 +888,12 @@ mod tests {
     use super::*;
     #[cfg(all(target_arch = "x86_64", target_os = "linux", not(feature = "tee")))]
     use std::path::Path;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use std::thread;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use std::time::Instant;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use utils::pollable_channel::pollable_channel;
 
     #[cfg(all(target_arch = "x86_64", target_os = "linux", not(feature = "tee")))]
     #[test]
@@ -846,9 +962,12 @@ mod tests {
 
     #[test]
     fn control_requests_fail_after_disconnect() {
-        let connection = ControlConnection::new();
+        let connection = ControlConnection::new(
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            None,
+        );
         let handle = VmmHandle {
-            connected: connection.0.clone(),
+            connected: connection.connected.clone(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             vm_ctl_tx: utils::pollable_channel::pollable_channel().unwrap().0,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -861,9 +980,123 @@ mod tests {
         assert!(matches!(handle.pause(), Err(VmControlError::Disconnected)));
         assert!(matches!(handle.resume(), Err(VmControlError::Disconnected)));
         assert!(matches!(
+            handle.pause_wait(u32::MAX),
+            Err(VmControlError::Disconnected)
+        ));
+        assert!(matches!(
+            handle.resume_wait(u32::MAX),
+            Err(VmControlError::Disconnected)
+        ));
+        assert!(matches!(
             handle.shutdown(),
             Err(VmControlError::Disconnected)
         ));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn waiting_handle(
+        pause_supported: bool,
+    ) -> (ControlConnection, VmmHandle, PollableChannelReciever<VmCtl>) {
+        let (vm_ctl_tx, vm_ctl_rx) = pollable_channel().unwrap();
+        let connection = ControlConnection::new(Some(vm_ctl_rx.clone()));
+        let handle = VmmHandle {
+            connected: connection.connected.clone(),
+            vm_ctl_tx,
+            pause_supported,
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+            shutdown_efd: None,
+        };
+        (connection, handle, vm_ctl_rx)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn waited_requests_time_out_when_the_event_loop_does_not_run() {
+        let (_connection, handle, vm_ctl_rx) = waiting_handle(true);
+
+        assert!(matches!(
+            handle.pause_wait(0),
+            Err(VmControlError::TimedOut)
+        ));
+        assert!(matches!(
+            handle.resume_wait(0),
+            Err(VmControlError::TimedOut)
+        ));
+        assert!(matches!(
+            vm_ctl_rx.try_recv().unwrap(),
+            Some(VmCtl::Pause(_))
+        ));
+        assert!(matches!(
+            vm_ctl_rx.try_recv().unwrap(),
+            Some(VmCtl::Resume(_))
+        ));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn failed_waited_requests_name_the_operation() {
+        let (_connection, handle, vm_ctl_rx) = waiting_handle(true);
+        let event_loop = thread::spawn(move || {
+            for _ in 0..2 {
+                while vm_ctl_rx.is_empty() {
+                    thread::yield_now();
+                }
+                let (VmCtl::Pause(request) | VmCtl::Resume(request)) =
+                    vm_ctl_rx.try_recv().unwrap().unwrap();
+                let _ = request.run(|| Err("no answer".to_string()));
+            }
+        });
+
+        let error = handle.pause_wait(60_000).unwrap_err();
+        assert!(matches!(error, VmControlError::Internal(_)));
+        assert!(error.to_string().ends_with("pause: no answer"), "{error}");
+        let error = handle.resume_wait(60_000).unwrap_err();
+        assert!(matches!(error, VmControlError::Internal(_)));
+        assert!(error.to_string().ends_with("resume: no answer"), "{error}");
+        event_loop.join().unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn unsupported_waited_requests_are_not_queued() {
+        let (_connection, handle, vm_ctl_rx) = waiting_handle(false);
+
+        assert!(matches!(
+            handle.pause_wait(u32::MAX),
+            Err(VmControlError::Unsupported(_))
+        ));
+        assert!(matches!(
+            handle.resume_wait(u32::MAX),
+            Err(VmControlError::Unsupported(_))
+        ));
+        assert!(vm_ctl_rx.is_empty());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn vm_can_be_dropped_while_a_request_is_waited_for() {
+        let (connection, handle, vm_ctl_rx) = waiting_handle(true);
+        let callers = [
+            VmmHandle::pause_wait as fn(&VmmHandle, u32) -> Result<(), VmControlError>,
+            VmmHandle::resume_wait,
+        ]
+        .map(|request| {
+            let handle = handle.clone();
+            thread::spawn(move || request(&handle, 60_000))
+        });
+        while vm_ctl_rx.len() < callers.len() {
+            thread::yield_now();
+        }
+
+        let start = Instant::now();
+        drop(connection);
+        for caller in callers {
+            assert!(matches!(
+                caller.join().unwrap(),
+                Err(VmControlError::Disconnected)
+            ));
+        }
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[cfg(all(feature = "gpu", not(any(feature = "tee", feature = "aws-nitro"))))]

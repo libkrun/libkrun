@@ -30,6 +30,8 @@ mod macos;
 mod terminal;
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
 mod tests;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod waited_ctl;
 pub mod worker;
 
 #[cfg(target_os = "macos")]
@@ -63,6 +65,8 @@ use crate::vmm::vstate::VcpuEvent;
 #[cfg(not(target_os = "windows"))]
 use crate::vmm::vstate::Vm;
 use crate::vmm::vstate::{Vcpu, VcpuHandle, VcpuResponse};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::vmm::waited_ctl::WaitedCtl;
 
 use arch::{ArchMemoryInfo, InitrdConfig};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -222,17 +226,18 @@ const VCPU_RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(PartialEq, Eq)]
 enum VcpuRunState {
     Running,
-    // Either command can retry until every vCPU has acknowledged the transition.
+    // Not every vCPU has acknowledged the last command. Either one can be retried: a failed
+    // pause has asked the vCPUs to resume, and a resume waits until they all run.
     Transitioning,
     Paused,
 }
 
 /// Out-of-band request to the running VM's event loop.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum VmCtl {
-    Pause,
-    Resume,
+    Pause(WaitedCtl),
+    Resume(WaitedCtl),
 }
 
 impl Vmm {
@@ -260,7 +265,7 @@ impl Vmm {
     /// Sends a resume command to the vcpus.
     #[cfg(target_os = "linux")]
     pub fn resume_vcpus(&mut self) -> Result<()> {
-        self.request_vcpus(VcpuEvent::Resume).map(|_| ())
+        request_vcpus(&self.vcpus_handles, VcpuEvent::Resume).map(|_| ())
     }
 
     #[cfg(target_os = "macos")]
@@ -353,26 +358,21 @@ impl Vmm {
         Ok(())
     }
 
+    /// Pause every vCPU. If one does not answer in time, the VM is left running.
     #[cfg(target_os = "linux")]
     pub fn pause(&mut self) -> std::result::Result<(), String> {
         if self.vcpu_run_state == VcpuRunState::Paused {
             return Ok(());
         }
+        // Kept if the pause fails, so that a resume then waits for every vCPU to run.
         self.vcpu_run_state = VcpuRunState::Transitioning;
-        let _latest_counter = self
-            .request_vcpus(VcpuEvent::Pause)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .try_fold(None, |latest, reply| {
-                reply.map(|counter| latest.max(counter))
-            })?;
+        let _latest_counter = pause_vcpus(&self.vcpus_handles)?;
         #[cfg(target_arch = "x86_64")]
         {
-            let mut clock = self
-                .vm
-                .fd()
-                .get_clock()
-                .map_err(|e| format!("get clock: {e}"))?;
+            let mut clock = self.vm.fd().get_clock().map_err(|e| {
+                undo_pause(&self.vcpus_handles);
+                format!("get clock: {e}; the VM was left running")
+            })?;
             // With KVM_CLOCK_REALTIME, KVM_SET_CLOCK would advance the clock by
             // the time spent paused, and it refuses KVM_CLOCK_TSC_STABLE.
             clock.flags = 0;
@@ -416,24 +416,6 @@ impl Vmm {
         self.resume_vcpus().map_err(|e| e.to_string())?;
         self.vcpu_run_state = VcpuRunState::Running;
         Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn request_vcpus<T>(&self, event: impl Fn(Sender<T>) -> VcpuEvent) -> Result<Vec<T>> {
-        let mut responses = Vec::with_capacity(self.vcpus_handles.len());
-        for handle in &self.vcpus_handles {
-            let (reply, response) = bounded(1);
-            handle.send_event(event(reply)).map_err(Error::VcpuEvent)?;
-            responses.push(response);
-        }
-        responses
-            .into_iter()
-            .map(|response| {
-                response
-                    .recv_timeout(VCPU_RESPONSE_TIMEOUT)
-                    .map_err(Error::VcpuReply)
-            })
-            .collect()
     }
 
     /// Configures the system for boot.
@@ -610,6 +592,55 @@ impl Vmm {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn request_vcpus<T>(
+    vcpus: &[VcpuHandle],
+    event: impl Fn(Sender<T>) -> VcpuEvent,
+) -> Result<Vec<T>> {
+    let mut responses = Vec::with_capacity(vcpus.len());
+    for vcpu in vcpus {
+        let (reply, response) = bounded(1);
+        vcpu.send_event(event(reply)).map_err(Error::VcpuEvent)?;
+        responses.push(response);
+    }
+    responses
+        .into_iter()
+        .map(|response| {
+            response
+                .recv_timeout(VCPU_RESPONSE_TIMEOUT)
+                .map_err(Error::VcpuReply)
+        })
+        .collect()
+}
+
+/// Pause every vCPU and return the latest of their counters, or resume them all if one fails.
+#[cfg(target_os = "linux")]
+fn pause_vcpus(vcpus: &[VcpuHandle]) -> std::result::Result<Option<u64>, String> {
+    request_vcpus(vcpus, VcpuEvent::Pause)
+        .map_err(|e| e.to_string())
+        .and_then(|replies| {
+            replies.into_iter().try_fold(None, |latest, reply| {
+                reply.map(|counter| latest.max(counter))
+            })
+        })
+        .map_err(|e| {
+            undo_pause(vcpus);
+            format!("{e}; the VM was left running")
+        })
+}
+
+/// Ask every vCPU to resume, without waiting for it. A vCPU handles its requests in order, so
+/// one that has yet to get to the pause resumes right after it, and a running one ignores this.
+#[cfg(target_os = "linux")]
+fn undo_pause(vcpus: &[VcpuHandle]) {
+    for vcpu in vcpus {
+        let (reply, _) = bounded(1);
+        if let Err(e) = vcpu.send_event(VcpuEvent::Resume(reply)) {
+            error!("cannot resume a vCPU after a failed pause: {e:?}");
+        }
+    }
+}
+
 impl Subscriber for Vmm {
     /// Handle a read event (EPOLLIN).
     fn process(&mut self, event: &EpollEvent, _: &mut EventManager) {
@@ -619,12 +650,12 @@ impl Subscriber for Vmm {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if source == self.vm_ctl_rx.as_raw_fd() && event_set == EventSet::IN {
             while let Ok(Some(req)) = self.vm_ctl_rx.try_recv() {
-                let res = match req {
-                    VmCtl::Pause => self.pause(),
-                    VmCtl::Resume => self.resume(),
+                let (name, res) = match req {
+                    VmCtl::Pause(request) => ("pause", request.run(|| self.pause())),
+                    VmCtl::Resume(request) => ("resume", request.run(|| self.resume())),
                 };
                 if let Err(e) = res {
-                    error!("vm {req:?} failed: {e}");
+                    error!("vm {name} failed: {e}");
                     #[cfg(target_os = "linux")]
                     return;
                 }
@@ -680,5 +711,63 @@ impl Subscriber for Vmm {
             self.vm_ctl_rx.as_raw_fd() as u64,
         ));
         list
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod pause_tests {
+    use std::thread;
+
+    use crossbeam_channel::{Receiver, unbounded};
+
+    use super::*;
+
+    /// Start a thread that answers events like a vCPU, but only while `gate` is unlocked.
+    /// The names of the events it answered are sent to the returned receiver.
+    fn gated_vcpu(gate: Arc<Mutex<()>>) -> (VcpuHandle, Receiver<&'static str>) {
+        let (event_sender, event_receiver) = unbounded();
+        let (_, response_receiver) = unbounded();
+        let (answered_sender, answered_receiver) = unbounded();
+        let vcpu_thread = thread::spawn(move || {
+            for event in event_receiver {
+                drop(gate.lock().unwrap());
+                match event {
+                    VcpuEvent::Pause(reply) => {
+                        let _ = answered_sender.send("pause");
+                        let _ = reply.send(Ok(None));
+                    }
+                    VcpuEvent::Resume(reply) => {
+                        let _ = answered_sender.send("resume");
+                        let _ = reply.send(());
+                    }
+                    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+                    VcpuEvent::RestoreCounter { .. } => unreachable!(),
+                }
+            }
+        });
+        let handle = VcpuHandle::new(event_sender, response_receiver, vcpu_thread);
+        (handle, answered_receiver)
+    }
+
+    #[test]
+    fn test_failed_pause_resumes_every_vcpu() {
+        Vcpu::register_kick_signal_handler();
+        let gate = Arc::new(Mutex::new(()));
+        let (healthy, healthy_events) = gated_vcpu(Arc::new(Mutex::new(())));
+        let (stuck, stuck_events) = gated_vcpu(gate.clone());
+        let vcpus = [healthy, stuck];
+
+        let guard = gate.lock().unwrap();
+        pause_vcpus(&vcpus).unwrap_err();
+        drop(guard);
+
+        // The late answers of the stuck vCPU are not mistaken for those to new requests.
+        pause_vcpus(&vcpus).unwrap();
+        request_vcpus(&vcpus, VcpuEvent::Resume).unwrap();
+
+        for events in [healthy_events, stuck_events] {
+            let events: Vec<_> = events.try_iter().collect();
+            assert_eq!(events, ["pause", "resume", "pause", "resume"]);
+        }
     }
 }

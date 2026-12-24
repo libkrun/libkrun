@@ -15,8 +15,8 @@
 //!     pause lets the guest power off (which `libc::exit`s the whole process,
 //!     killing the pause thread) before the marker is ever written.
 //!
-//! The schedule also exercises repeated pause and resume requests and a pause
-//! immediately followed by a resume.
+//! The schedule also exercises repeated pause and resume requests, a pause
+//! immediately followed by a resume, and requests that wait for their outcome.
 //!
 //! The process exits on guest poweroff, so host timing can't be measured around
 //! a successful `vmm.run_and_exit()` call. The test uses a marker instead.
@@ -40,6 +40,7 @@ mod host {
     const PAUSE_MS: u64 = 5_000;
     const GAP_MS: u64 = 1_500;
     const IDEM_GAP_MS: u64 = 200;
+    const WAIT_TIMEOUT_MS: u32 = 10_000;
 
     use std::os::fd::AsFd;
     use std::time::Duration;
@@ -124,13 +125,22 @@ mod host {
                 handle.resume().expect("tight resume");
 
                 for cycle in 0..CYCLES {
-                    handle.pause().expect("pause");
+                    let waited = cycle == 0;
+                    if waited {
+                        handle.pause_wait(WAIT_TIMEOUT_MS).expect("waited pause");
+                    } else {
+                        handle.pause().expect("pause");
+                    }
                     sleep_ms(IDEM_GAP_MS);
                     handle.pause().expect("redundant pause");
 
                     sleep_ms(PAUSE_MS);
 
-                    handle.resume().expect("resume");
+                    if waited {
+                        handle.resume_wait(WAIT_TIMEOUT_MS).expect("waited resume");
+                    } else {
+                        handle.resume().expect("resume");
+                    }
                     sleep_ms(IDEM_GAP_MS);
                     handle.resume().expect("redundant resume");
 

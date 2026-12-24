@@ -403,6 +403,7 @@ typedef struct {
 
 #define KRUN_ERROR_VM_CONTROL_UNSUPPORTED ((uint64_t)16777251 << 32 | 1)
 #define KRUN_ERROR_VM_CONTROL_DISCONNECTED ((uint64_t)16777251 << 32 | 3)
+#define KRUN_ERROR_VM_CONTROL_TIMED_OUT ((uint64_t)16777251 << 32 | 4)
 #define KRUN_ERROR_VM_CONTROL_INTERNAL ((uint64_t)16777251 << 32 | 2)
 
 /* ========================================================================
@@ -958,6 +959,46 @@ typedef KrunResult (*krun_vmm_handle_pause_fn)(KrunVmmHandle handle, KrunError* 
  */
 KrunResult krun_vmm_handle_resume(KrunVmmHandle handle, KrunError* err_out);
 typedef KrunResult (*krun_vmm_handle_resume_fn)(KrunVmmHandle handle, KrunError* err_out);
+
+/**
+ * Pause the VM and wait until every vCPU has stopped executing.
+ *
+ * This blocks the calling thread. To make other requests meanwhile, use
+ * another handle: a clone in Rust, or one from a second call to
+ * `krun_vmm_handle()` in C.
+ *
+ * Device worker threads keep running, so I/O the guest submitted before
+ * the pause can still complete afterwards.
+ *
+ * If the VM does not start pausing within `timeout_ms`, the request is
+ * withdrawn and this returns [`VmControlError::TimedOut`]: the VM will not
+ * pause later. A pause that has started cannot be withdrawn, so this waits
+ * for its outcome, even past `timeout_ms`. With a `timeout_ms` of 0, the
+ * request is withdrawn unless the VM starts it at once, so it usually
+ * times out.
+ *
+ * On Linux, this returns [`VmControlError::Internal`] if a vCPU does not
+ * stop within a second, and leaves the VM running. The vCPUs that had
+ * stopped may still be about to run again;
+ * [`VmmHandle::resume_wait`] waits until they do.
+ *
+ * Returns [`VmControlError::Unsupported`] where [`VmmHandle::pause`]
+ * does.
+ */
+KrunResult krun_vmm_handle_pause_wait(KrunVmmHandle handle, uint32_t timeout_ms, KrunError* err_out);
+typedef KrunResult (*krun_vmm_handle_pause_wait_fn)(KrunVmmHandle handle, uint32_t timeout_ms, KrunError* err_out);
+
+/**
+ * Resume a paused VM and wait until every vCPU executes again.
+ *
+ * This blocks the calling thread like [`VmmHandle::pause_wait`].
+ * `timeout_ms`, including a value of 0, works as it does there, and so do
+ * [`VmControlError::TimedOut`] and [`VmControlError::Unsupported`]. After a
+ * [`VmControlError::Internal`] some vCPUs may not run yet, and the call can
+ * be repeated.
+ */
+KrunResult krun_vmm_handle_resume_wait(KrunVmmHandle handle, uint32_t timeout_ms, KrunError* err_out);
+typedef KrunResult (*krun_vmm_handle_resume_wait_fn)(KrunVmmHandle handle, uint32_t timeout_ms, KrunError* err_out);
 
 /**
  * Signal the guest to perform an orderly ACPI shutdown.
