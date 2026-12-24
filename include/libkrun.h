@@ -1153,10 +1153,11 @@ typedef KrunNetDevice (*krun_net_device_new_unixgram_path_fn)(KrunStr id, KrunPa
  *
  * Takes ownership of `fd`; the caller must not close it after this call.
  *
- * libkrun doesn't change the socket buffer sizes of `fd`. On macOS the
- * send buffer of a datagram socket limits the largest datagram, so the
- * caller must size both ends for the largest frame: 65550 bytes by default,
- * 65562 bytes with `VNET_HDR`, which keeps the 12-byte header in front.
+ * On macOS the socket buffers limit the largest datagram. libkrun grows
+ * those of `fd` when they are too small, but the caller must size the
+ * peer's end: a send buffer of at least 65562 bytes and a larger receive
+ * buffer, for example 1 MiB. Elsewhere libkrun doesn't change the buffer
+ * sizes.
  */
 KrunNetDevice krun_net_device_new_unixgram_fd(KrunStr id, int fd /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 typedef KrunNetDevice (*krun_net_device_new_unixgram_fd_fn)(KrunStr id, int fd /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
