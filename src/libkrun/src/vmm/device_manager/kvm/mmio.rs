@@ -15,7 +15,7 @@ use devices::fdt::DeviceInfoForFDT;
 use devices::legacy::IrqChip;
 use kernel::cmdline as kernel_cmdline;
 use kvm_ioctls::{IoEventAddress, VmFd};
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use utils::eventfd::EventFd;
 
 use crate::vmm::device_manager::irq::{IrqAllocator, IrqsExhausted};
@@ -121,6 +121,17 @@ impl MMIODeviceManager {
         }
 
         Ok(())
+    }
+
+    /// Make each write to `evt` raise an interrupt line of its own, for the power button to
+    /// use, and return that line.
+    ///
+    /// KVM drops the line when `evt` is closed, so the caller has to keep it open.
+    #[cfg(target_arch = "x86_64")]
+    pub fn register_power_button(&mut self, vm: &VmFd, evt: &EventFd) -> Result<u32> {
+        let irq = self.irqs.alloc()?;
+        vm.register_irqfd(evt, irq).map_err(Error::RegisterIrqFd)?;
+        Ok(irq)
     }
 
     /// Register an already created MMIO device to be used via MMIO transport.

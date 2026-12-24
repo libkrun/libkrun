@@ -31,6 +31,11 @@ mod test_acpi_smp;
 use test_acpi_smp::TestAcpiSmp;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod test_acpi_power_button;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+use test_acpi_power_button::TestAcpiPowerButton;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod test_virtio_blk_irq;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use test_virtio_blk_irq::TestVirtioBlkIrq;
@@ -317,6 +322,8 @@ fn portable_test_cases() -> Vec<TestCase> {
             }),
         ),
         TestCase::new("acpi-smp-4cpu", Box::new(TestAcpiSmp { num_cpus: 4 })),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        TestCase::new("acpi-power-button", Box::new(TestAcpiPowerButton)),
         TestCase::new(
             "tsi-tcp-guest-connect",
             Box::new(TestTsiTcpGuestConnect::new()),

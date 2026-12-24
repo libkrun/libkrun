@@ -5,8 +5,8 @@ use std::result;
 
 use acpi_tables::Aml;
 use acpi_tables::aml::{
-    AddressSpace, AddressSpaceCacheable, Device, EISAName, IO, Interrupt, Memory32Fixed, Name,
-    Package, PackageBuilder, Path, ResourceTemplate, Scope, ZERO,
+    AddressSpace, AddressSpaceCacheable, Device, EISAName, IO, Interrupt, Memory32Fixed, Method,
+    Name, Notify, Package, PackageBuilder, Path, ResourceTemplate, Scope, ZERO,
 };
 use acpi_tables::fadt::{FADTBuilder, Flags};
 use acpi_tables::gas::{AccessSize, AddressSpace as AmlAddressSpace, GAS};
@@ -38,6 +38,8 @@ const PM1A_CNT_BLK: u32 = 0x604;
 const SLEEP_CONTROL_REG: u32 = PM1A_CNT_BLK;
 /// Hardware-reduced ACPI sleep status register.
 const SLEEP_STATUS_REG: u32 = PM1A_CNT_BLK + 1;
+/// Notification value for a pressed power button (ACPI 6.5, section 5.6.6).
+const POWER_BUTTON_PRESSED: u8 = 0x80;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PciFunctionInfo {
@@ -59,7 +61,11 @@ fn build_rsdp(xsdt_addr: u64) -> Vec<u8> {
     Rsdp::new(*b"LIBKRN", xsdt_addr).as_bytes().to_vec()
 }
 
-fn build_dsdt(virtio_mmio_devices: &[(u64, u32)], pci_host: Option<&PciHostInfo>) -> Vec<u8> {
+fn build_dsdt(
+    virtio_mmio_devices: &[(u64, u32)],
+    pci_host: Option<&PciHostInfo>,
+    power_button_gsi: Option<u32>,
+) -> Vec<u8> {
     let mut aml_body = Vec::new();
 
     // (io_base, irq, acpi_device_name) — PC/AT standard COM port assignments
@@ -144,6 +150,23 @@ fn build_dsdt(virtio_mmio_devices: &[(u64, u32)], pci_host: Option<&PciHostInfo>
             vec![&hid, &cid, &seg, &bbn, &uid, &crs, &prt_name],
         )
         .to_aml_bytes(&mut aml_body);
+    }
+
+    if let Some(gsi) = power_button_gsi {
+        let hid = Name::new(Path::new("_HID"), &EISAName::new("PNP0C0C"));
+        let uid = Name::new(Path::new("_UID"), &0u32);
+        Device::new(Path::new("PWRB"), vec![&hid, &uid]).to_aml_bytes(&mut aml_body);
+
+        // Hardware-reduced ACPI has no fixed event for the power button, so a generic
+        // event device has to turn the interrupt into the button's notification.
+        let hid = Name::new(Path::new("_HID"), &"ACPI0013");
+        let uid = Name::new(Path::new("_UID"), &0u32);
+        let irq_res = Interrupt::new(true, true, false, false, gsi);
+        let crs = Name::new(Path::new("_CRS"), &ResourceTemplate::new(vec![&irq_res]));
+        let button = Path::new("\\_SB_.PWRB");
+        let notify = Notify::new(&button, &POWER_BUTTON_PRESSED);
+        let evt = Method::new(Path::new("_EVT"), 1, true, vec![&notify]);
+        Device::new(Path::new("GED0"), vec![&hid, &uid, &crs, &evt]).to_aml_bytes(&mut aml_body);
     }
 
     let scope_bytes = Scope::raw(Path::new("\\_SB_"), aml_body);
@@ -245,18 +268,20 @@ pub enum Error {
 pub type Result<T> = result::Result<T, Error>;
 
 /// Builds and writes RSDP, XSDT, FADT, DSDT, MCFG (if PCI is enabled) and MADT into guest memory
-/// starting at `RSDP_ADDR`.
+/// starting at `RSDP_ADDR`. The guest gets a power button if `power_button_gsi` is set, and treats
+/// each edge on that line as a press.
 pub fn setup_acpi(
     mem: &GuestMemoryMmap,
     num_cpus: u8,
     virtio_mmio_devices: &[(u64, u32)],
     pci_host: Option<&PciHostInfo>,
+    power_button_gsi: Option<u32>,
 ) -> Result<()> {
     if u32::from(num_cpus) > MAX_SUPPORTED_CPUS {
         return Err(Error::TooManyCpus);
     }
 
-    let dsdt = build_dsdt(virtio_mmio_devices, pci_host);
+    let dsdt = build_dsdt(virtio_mmio_devices, pci_host, power_button_gsi);
     let madt = build_madt(num_cpus);
     let mcfg = pci_host.map(build_mcfg);
 
@@ -364,7 +389,7 @@ mod tests {
     #[test]
     fn dsdt_contains_device_nodes() {
         let devices = vec![(0xd000_0000u64, 5u32), (0xd000_1000, 6)];
-        let bytes = build_dsdt(&devices, None);
+        let bytes = build_dsdt(&devices, None, None);
 
         assert_eq!(&bytes[..4], b"DSDT");
 
@@ -380,7 +405,7 @@ mod tests {
 
     #[test]
     fn dsdt_empty_devices() {
-        let bytes = build_dsdt(&[], None);
+        let bytes = build_dsdt(&[], None, None);
 
         assert_eq!(&bytes[..4], b"DSDT");
         let sum: u8 = bytes.iter().fold(0u8, |a, &b| a.wrapping_add(b));
@@ -394,7 +419,7 @@ mod tests {
     #[test]
     fn dsdt_virtio_interrupts_are_edge_triggered() {
         let devices = [(0xd000_0000, 5u32), (0xd000_1000, 6)];
-        let bytes = build_dsdt(&devices, None);
+        let bytes = build_dsdt(&devices, None, None);
 
         for (_, irq) in devices {
             let mut descriptor = vec![0x89, 6, 0, 0x03, 1];
@@ -405,6 +430,35 @@ mod tests {
                     .any(|window| window == descriptor)
             );
         }
+    }
+
+    fn contains(bytes: &[u8], part: &[u8]) -> bool {
+        bytes.windows(part.len()).any(|window| window == part)
+    }
+
+    #[test]
+    fn dsdt_power_button_is_notified_by_event_device() {
+        let bytes = build_dsdt(&[], None, Some(5));
+        assert_eq!(bytes.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0);
+
+        // PNP0C0C as a compressed EISA ID.
+        assert!(contains(&bytes, b"PWRB\x08_HID\x0c\x41\xd0\x0c\x0c"));
+
+        assert!(contains(&bytes, b"GED0\x08_HID\x0dACPI0013\0"));
+        // An edge-triggered, active-high, exclusive interrupt on GSI 5.
+        assert!(contains(&bytes, &[0x89, 6, 0, 0x03, 1, 5, 0, 0, 0]));
+        // Method (_EVT, 1, Serialized) { Notify (\_SB_.PWRB, 0x80) }
+        assert!(contains(
+            &bytes,
+            b"\x14\x13_EVT\x09\x86\\\x2e_SB_PWRB\x0a\x80"
+        ));
+    }
+
+    #[test]
+    fn dsdt_has_no_power_button_by_default() {
+        let bytes = build_dsdt(&[(0xd000_0000, 5)], None, None);
+        assert!(!contains(&bytes, b"PWRB"));
+        assert!(!contains(&bytes, b"GED0"));
     }
 
     #[test]
@@ -419,7 +473,7 @@ mod tests {
                 gsi: 5,
             }],
         };
-        let bytes = build_dsdt(&[], Some(&pci_host));
+        let bytes = build_dsdt(&[], Some(&pci_host), None);
 
         assert!(bytes.windows(4).any(|part| part == b"PCI0"));
         assert!(bytes.windows(4).any(|part| part == b"_PRT"));
@@ -497,7 +551,7 @@ mod tests {
         let window_size = (HIMEM_START - RSDP_ADDR) as usize;
         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(RSDP_ADDR), window_size)]).unwrap();
 
-        setup_acpi(&mem, 4, &[], None).unwrap();
+        setup_acpi(&mem, 4, &[], None, None).unwrap();
 
         let rsdp: [u8; 8] = {
             let mut buf = [0u8; 8];
@@ -518,7 +572,7 @@ mod tests {
             functions: Vec::new(),
         };
 
-        setup_acpi(&mem, 1, &[], Some(&pci_host)).unwrap();
+        setup_acpi(&mem, 1, &[], Some(&pci_host), None).unwrap();
 
         let mut rsdp = [0; 36];
         mem.read_slice(&mut rsdp, GuestAddress(RSDP_ADDR)).unwrap();
@@ -542,7 +596,7 @@ mod tests {
     #[test]
     fn setup_acpi_fails_if_window_too_small() {
         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(RSDP_ADDR), 8)]).unwrap();
-        assert!(setup_acpi(&mem, 4, &[], None).is_err());
+        assert!(setup_acpi(&mem, 4, &[], None, None).is_err());
     }
 
     #[test]
@@ -550,6 +604,9 @@ mod tests {
         let window_size = (HIMEM_START - RSDP_ADDR) as usize;
         let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(RSDP_ADDR), window_size)]).unwrap();
 
-        assert_eq!(setup_acpi(&mem, 255, &[], None), Err(Error::TooManyCpus));
+        assert_eq!(
+            setup_acpi(&mem, 255, &[], None, None),
+            Err(Error::TooManyCpus)
+        );
     }
 }

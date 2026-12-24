@@ -235,6 +235,9 @@ pub enum StartMicrovmError {
     RegisterVhostUserDevice(device_manager::mmio::Error),
     /// Cannot initialize a MMIO Vsock Device or add a device to the MMIO Bus.
     RegisterVsockDevice(device_manager::mmio::Error),
+    /// Cannot register the interrupt of the ACPI power button.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    RegisterPowerButton(device_manager::mmio::Error),
     /// Cannot register the PCI root or a virtio PCI function.
     #[cfg(all(
         target_arch = "x86_64",
@@ -529,6 +532,10 @@ impl Display for StartMicrovmError {
                     f,
                     "Cannot initialize a MMIO Vsock Device or add a device to the MMIO Bus. {err_msg}"
                 )
+            }
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            RegisterPowerButton(ref err) => {
+                write!(f, "Cannot register the ACPI power button: {err}")
             }
             #[cfg(all(
                 target_arch = "x86_64",
@@ -1251,6 +1258,9 @@ pub fn build_microvm(
         Arc::new(VcpuList::new(cpu_count as u64))
     };
 
+    #[allow(unused_mut)]
+    let mut power_button_gsi = None;
+
     let vcpus;
     let intc: IrqChip;
     // For x86_64 we need to create the interrupt controller before calling `KVM_CREATE_VCPUS`
@@ -1274,6 +1284,13 @@ pub fn build_microvm(
             &mut mmio_device_manager,
             Some(intc.clone()),
         )?;
+
+        if let Some(shutdown_efd) = &_shutdown_efd {
+            let gsi = mmio_device_manager
+                .register_power_button(vm.fd(), shutdown_efd)
+                .map_err(StartMicrovmError::RegisterPowerButton)?;
+            power_button_gsi = Some(gsi);
+        }
 
         let kernel_boot = vm_resources.firmware_config.is_none() && !cfg!(feature = "tee");
 
@@ -1606,6 +1623,7 @@ pub fn build_microvm(
         &vm_resources.smbios_oem_strings,
         vm_resources.acpi_enabled,
         &virtio_mmio_devices,
+        power_button_gsi,
         payload_config.pvh,
         #[cfg(target_arch = "riscv64")]
         &riscv_isa_info,

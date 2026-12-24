@@ -15,8 +15,7 @@ use crate::vmm::vmm_config::machine_config::{VmConfig, VmConfigError};
 use crate::vmm::{FC_EXIT_CODE_GENERIC_ERROR, Vmm as InnerVmm};
 use crossbeam_channel::unbounded;
 use polly::event_manager::EventManager;
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-use utils::eventfd::EventFd;
+use utils::eventfd::{EFD_NONBLOCK, EventFd};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use utils::pollable_channel::PollableChannelSender;
 
@@ -39,6 +38,22 @@ mod never {
 }
 
 use never::Never;
+
+/// Whether a guest can have a device to receive [`VmmHandle::shutdown`] requests.
+const SHUTDOWN_SUPPORTED: bool = cfg!(any(
+    all(target_arch = "aarch64", target_os = "macos"),
+    all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        not(feature = "tee")
+    ),
+));
+
+/// Whether a guest gets a device to receive [`VmmHandle::shutdown`] requests.
+fn has_shutdown_device(shutdown_support: bool, acpi: bool) -> bool {
+    // On x86_64, the guest only learns about its power button from the ACPI tables.
+    SHUTDOWN_SUPPORTED && shutdown_support && (acpi || cfg!(not(target_arch = "x86_64")))
+}
 
 /// Builder for a VM.
 ///
@@ -255,9 +270,14 @@ impl<'vmm> VmmBuilder<'vmm> {
 
     /// Enable the optional guest shutdown device.
     ///
-    /// When enabled on aarch64 macOS, [`VmmHandle::shutdown`] signals the
-    /// guest through the PL061 GPIO device. The device is not attached by
-    /// default. On other platforms, shutdown remains unsupported.
+    /// When enabled, [`VmmHandle::shutdown`] signals the guest through the PL061
+    /// GPIO device on aarch64 macOS, and through an ACPI power button on x86_64
+    /// Linux. The power button requires [`VmmBuilder::acpi`]. The device is not
+    /// attached by default. On other platforms, for TEE guests and on x86_64
+    /// without ACPI, shutdown remains unsupported.
+    ///
+    /// The guest only shuts down if something in it handles the button, such as
+    /// `systemd-logind` or `acpid` for the power button.
     #[cfg_attr(feature = "ffi", ffier(returns_self))]
     pub fn shutdown_support(&mut self, enabled: bool) -> &mut Self {
         self.shutdown_support = enabled;
@@ -275,7 +295,6 @@ enum VmmInner {
         event_manager: EventManager,
         #[allow(dead_code)]
         _worker_sender: crossbeam_channel::Sender<utils::worker_message::WorkerMessage>,
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         shutdown_efd: Option<EventFd>,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         pause_supported: bool,
@@ -324,7 +343,6 @@ pub struct VmmHandle {
     vm_ctl_tx: PollableChannelSender<VmCtl>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pause_supported: bool,
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     shutdown_efd: Option<EventFd>,
 }
 
@@ -336,7 +354,6 @@ impl Clone for VmmHandle {
             vm_ctl_tx: self.vm_ctl_tx.clone(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             pause_supported: self.pause_supported,
-            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             shutdown_efd: self
                 .shutdown_efd
                 .as_ref()
@@ -394,29 +411,29 @@ impl VmmHandle {
     /// This requires [`VmmBuilder::shutdown_support`] to have been enabled
     /// before building the VMM. On aarch64 macOS it writes to the GPIO
     /// device's eventfd, which triggers a restart-key press in the guest. On
-    /// other platforms, or when support was not enabled, it returns
-    /// [`VmControlError::Unsupported`].
+    /// x86_64 Linux it presses the guest's ACPI power button. When the guest
+    /// has no such device, this returns [`VmControlError::Unsupported`].
+    ///
+    /// Success means the button was pressed. The guest needs a handler that
+    /// listens for it, such as `systemd-logind` or `acpid`, and misses a press
+    /// that comes before its driver is ready.
     pub fn shutdown(&self) -> Result<(), VmControlError> {
         let _connection = self.lock_connection()?;
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        {
-            let Some(shutdown_efd) = &self.shutdown_efd else {
-                return Err(VmControlError::unsupported(
-                    "shutdown",
-                    "shutdown support was not enabled with VmmBuilder::shutdown_support",
-                ));
-            };
-            shutdown_efd.write(1).map_err(|e| {
-                VmControlError::Internal(
-                    format!("cannot signal the guest to shut down: {e}").into(),
-                )
-            })
-        }
-        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-        Err(VmControlError::unsupported(
-            "shutdown",
-            "orderly shutdown is only supported on aarch64 macOS",
-        ))
+        let Some(shutdown_efd) = &self.shutdown_efd else {
+            return Err(VmControlError::unsupported(
+                "shutdown",
+                if SHUTDOWN_SUPPORTED {
+                    "shutdown support was not enabled with VmmBuilder::shutdown_support, \
+                     which also requires VmmBuilder::acpi on x86_64"
+                } else {
+                    "orderly shutdown is only supported on aarch64 macOS, and on x86_64 \
+                     Linux except for TEE guests"
+                },
+            ));
+        };
+        shutdown_efd.write(1).map_err(|e| {
+            VmControlError::Internal(format!("cannot signal the guest to shut down: {e}").into())
+        })
     }
 }
 
@@ -453,7 +470,6 @@ impl<'vmm> Vmm<'vmm> {
             VmmInner::Vmm {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 vmm,
-                #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
                 shutdown_efd,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 pause_supported,
@@ -464,7 +480,6 @@ impl<'vmm> Vmm<'vmm> {
                 vm_ctl_tx: vmm.lock().unwrap().vm_ctl_sender(),
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 pause_supported: *pause_supported,
-                #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
                 shutdown_efd: shutdown_efd
                     .as_ref()
                     .map(|efd| efd.try_clone().expect("dup shutdown_efd")),
@@ -705,26 +720,20 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
 
     let (sender, receiver) = unbounded();
 
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-    let shutdown_efd = if builder_cfg.shutdown_support {
-        Some(EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(|e| {
+    let shutdown_efd = if has_shutdown_device(builder_cfg.shutdown_support, builder_cfg.acpi) {
+        Some(EventFd::new(EFD_NONBLOCK).map_err(|e| {
             ConfigurationError::Internal(format!("cannot create the shutdown eventfd: {e}").into())
         })?)
     } else {
         None
     };
-    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-    let _ = builder_cfg.shutdown_support;
 
     let inner = crate::vmm::builder::build_microvm(
         &vm_resources,
         &mut event_manager,
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         shutdown_efd
             .as_ref()
             .map(|efd| EventFd::try_clone(efd).expect("dup shutdown_efd")),
-        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-        None,
         sender.clone(),
         device_manager,
     )
@@ -763,7 +772,6 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
             vmm: inner,
             event_manager,
             _worker_sender: sender,
-            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             shutdown_efd,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             pause_supported: !cfg!(any(feature = "amd-sev", feature = "tdx"))
@@ -853,7 +861,6 @@ mod tests {
             vm_ctl_tx: utils::pollable_channel::pollable_channel().unwrap().0,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             pause_supported: true,
-            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             shutdown_efd: None,
         };
         drop(connection);
@@ -864,6 +871,38 @@ mod tests {
             handle.shutdown(),
             Err(VmControlError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn shutdown_needs_support_and_on_x86_64_acpi() {
+        for (shutdown_support, acpi, supported) in [
+            (true, true, SHUTDOWN_SUPPORTED),
+            (
+                true,
+                false,
+                SHUTDOWN_SUPPORTED && cfg!(not(target_arch = "x86_64")),
+            ),
+            (false, true, false),
+        ] {
+            let connection = ControlConnection::new();
+            let handle = VmmHandle {
+                connected: connection.0.clone(),
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                vm_ctl_tx: utils::pollable_channel::pollable_channel().unwrap().0,
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                pause_supported: true,
+                shutdown_efd: has_shutdown_device(shutdown_support, acpi)
+                    .then(|| EventFd::new(EFD_NONBLOCK).unwrap()),
+            };
+
+            let result = handle.shutdown();
+            if supported {
+                assert!(result.is_ok());
+                assert_eq!(handle.shutdown_efd.unwrap().read().unwrap(), 1);
+            } else {
+                assert!(matches!(result, Err(VmControlError::Unsupported(_))));
+            }
+        }
     }
 
     #[cfg(all(feature = "gpu", not(any(feature = "tee", feature = "aws-nitro"))))]

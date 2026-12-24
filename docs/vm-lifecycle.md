@@ -137,4 +137,4 @@ Building the `VmmBuilder` produces a `Vmm` instance:
   A successful call queues the request for asynchronous processing, and the VMM logs any execution failures.
   Requests return `VmControlError::Disconnected` after the VMM is dropped or its event loop fails.
   The guest's clock is held while paused. On x86_64 Linux this applies to kvmclock, so a guest timing with the TSC sees the pause.
-  Shutdown is supported on aarch64 macOS when `VmmBuilder::shutdown_support(true)` was enabled, and returns `VmControlError::Unsupported` elsewhere.
+  Shutdown requires `VmmBuilder::shutdown_support(true)`. It is supported on aarch64 macOS, and on x86_64 Linux with ACPI enabled, except for TEE guests. It returns `VmControlError::Unsupported` elsewhere. The guest only shuts down if something in it handles the button, such as `systemd-logind` or `acpid`.
