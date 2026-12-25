@@ -1058,7 +1058,7 @@ impl PassthroughFs {
 
         let opts = match self.cfg.cache_policy {
             CachePolicy::Never if !directory => OpenOptions::DIRECT_IO,
-            CachePolicy::Always if directory => OpenOptions::CACHE_DIR,
+            CachePolicy::Always if directory => OpenOptions::CACHE_DIR | OpenOptions::KEEP_CACHE,
             CachePolicy::Always => OpenOptions::KEEP_CACHE,
             _ => OpenOptions::empty(),
         };
@@ -3302,7 +3302,7 @@ mod tests {
                 "cached",
                 CachePolicy::Always,
                 OpenOptions::KEEP_CACHE,
-                OpenOptions::CACHE_DIR,
+                OpenOptions::CACHE_DIR | OpenOptions::KEEP_CACHE,
             ),
         ] {
             let share = Share::with_file_and_policy(name, policy);
