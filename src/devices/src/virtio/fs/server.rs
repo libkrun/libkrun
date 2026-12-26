@@ -1001,7 +1001,7 @@ impl<F: FileSystem + Sync> Server<F> {
         }
 
         let available_bytes = w.available_bytes();
-        if available_bytes < size as usize {
+        if available_bytes < size as usize + size_of::<OutHeader>() {
             return reply_error(
                 linux_error(io::Error::from_raw_os_error(libc::ENOMEM)),
                 in_header.unique,
@@ -1674,4 +1674,196 @@ fn get_extensions(options: FsOptions, skip: usize, request_bytes: &[u8]) -> Resu
     }
 
     Ok(extensions)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
+
+    use super::*;
+    use crate::virtio::queue::{
+        Descriptor, DescriptorChain, VIRTQ_DESC_F_NEXT, VIRTQ_DESC_F_WRITE,
+    };
+
+    const DESC_TABLE: u64 = 0x1000;
+    const READ_BUF: u64 = 0x2000;
+    const WRITE_BUF: u64 = 0x200000;
+    const MEM_SIZE: u64 = 0x300000;
+
+    struct MockFs {
+        entries: Vec<Vec<u8>>,
+        readdir_calls: AtomicU64,
+    }
+
+    impl MockFs {
+        fn new(entries: &[&[u8]]) -> Self {
+            Self {
+                entries: entries.iter().map(|entry| entry.to_vec()).collect(),
+                readdir_calls: AtomicU64::new(0),
+            }
+        }
+    }
+
+    impl FileSystem for MockFs {
+        type Inode = u64;
+        type Handle = u64;
+
+        fn readdir<F>(
+            &self,
+            _ctx: Context,
+            _inode: Self::Inode,
+            _handle: Self::Handle,
+            _size: u32,
+            _offset: u64,
+            mut add_entry: F,
+        ) -> io::Result<()>
+        where
+            F: FnMut(DirEntry) -> io::Result<usize>,
+        {
+            self.readdir_calls.fetch_add(1, Ordering::Relaxed);
+            for (index, name) in self.entries.iter().enumerate() {
+                let added = add_entry(DirEntry {
+                    ino: index as u64 + 2,
+                    offset: index as u64 + 1,
+                    type_: libc::DT_REG as u32,
+                    name,
+                })?;
+                if added == 0 {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn request_chain<'a>(
+        memory: &'a GuestMemoryMmap,
+        request: &[u8],
+        reply_capacity: u32,
+    ) -> (Reader<'a>, Writer<'a>) {
+        memory.write_slice(request, GuestAddress(READ_BUF)).unwrap();
+        let read = Descriptor {
+            addr: READ_BUF,
+            len: request.len() as u32,
+            flags: VIRTQ_DESC_F_NEXT,
+            next: 1,
+        };
+        let write = Descriptor {
+            addr: WRITE_BUF,
+            len: reply_capacity,
+            flags: VIRTQ_DESC_F_WRITE,
+            next: 0,
+        };
+        memory.write_obj(read, GuestAddress(DESC_TABLE)).unwrap();
+        memory
+            .write_obj(
+                write,
+                GuestAddress(DESC_TABLE + size_of::<Descriptor>() as u64),
+            )
+            .unwrap();
+        let chain = DescriptorChain::checked_new(memory, GuestAddress(DESC_TABLE), 2, 0).unwrap();
+        (
+            Reader::new(memory, chain.clone()).unwrap(),
+            Writer::new(memory, chain).unwrap(),
+        )
+    }
+
+    fn make_request(opcode: Opcode, body: &[u8], declared_len: u32) -> Vec<u8> {
+        let header = InHeader {
+            len: declared_len,
+            opcode: opcode as u32,
+            unique: 1,
+            nodeid: 1,
+            ..Default::default()
+        };
+        let mut request = header.as_slice().to_vec();
+        request.extend_from_slice(body);
+        request
+    }
+
+    fn send<F: FileSystem + Sync>(
+        server: &Server<F>,
+        memory: &GuestMemoryMmap,
+        request: &[u8],
+        reply_capacity: u32,
+    ) -> (Result<usize>, Option<OutHeader>) {
+        let (reader, writer) = request_chain(memory, request, reply_capacity);
+        let result = server.handle_message(
+            reader,
+            writer,
+            false,
+            None,
+            #[cfg(target_os = "macos")]
+            &None,
+        );
+        let header = if reply_capacity as usize >= size_of::<OutHeader>() {
+            memory.read_obj(GuestAddress(WRITE_BUF)).ok()
+        } else {
+            None
+        };
+        (result, header)
+    }
+
+    fn readdir_request(size: u32) -> Vec<u8> {
+        let body = ReadIn {
+            fh: 1,
+            offset: 0,
+            size,
+            ..Default::default()
+        };
+        let len = (size_of::<InHeader>() + body.as_slice().len()) as u32;
+        make_request(Opcode::Readdir, body.as_slice(), len)
+    }
+
+    #[test]
+    fn readdir_requires_space_for_reply_header() {
+        let server = Server::new(MockFs::new(&[b"a"]));
+        let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE as usize)]).unwrap();
+        let size = 64;
+        let request = readdir_request(size);
+
+        let (result, header) = send(&server, &memory, &request, size);
+
+        assert_eq!(result.unwrap(), size_of::<OutHeader>());
+        let header = header.unwrap();
+        assert_eq!(header.error, -libc::ENOMEM);
+        assert_eq!(header.len as usize, size_of::<OutHeader>());
+        assert_eq!(server.fs.readdir_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn readdir_without_reply_space_does_not_panic() {
+        let server = Server::new(MockFs::new(&[b"a"]));
+        let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE as usize)]).unwrap();
+        let request = readdir_request(0);
+
+        let (result, _) = send(&server, &memory, &request, 0);
+
+        assert!(result.is_err());
+        assert_eq!(server.fs.readdir_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn readdir_fills_reply_after_the_header() {
+        let server = Server::new(MockFs::new(&[b"a"]));
+        let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE as usize)]).unwrap();
+        let size = 64;
+        let request = readdir_request(size);
+
+        let (result, header) = send(
+            &server,
+            &memory,
+            &request,
+            size + size_of::<OutHeader>() as u32,
+        );
+
+        let expected_len = size_of::<OutHeader>() + 32;
+        assert_eq!(result.unwrap(), expected_len);
+        let header = header.unwrap();
+        assert_eq!(header.error, 0);
+        assert_eq!(header.len as usize, expected_len);
+        assert_eq!(server.fs.readdir_calls.load(Ordering::Relaxed), 1);
+    }
 }
