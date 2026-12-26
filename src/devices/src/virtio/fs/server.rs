@@ -33,6 +33,7 @@ use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
 const MAX_BUFFER_SIZE: u32 = 1 << 20;
 const BUFFER_HEADER_SIZE: u32 = 0x1000;
+const MAX_MESSAGE_SIZE: u32 = MAX_BUFFER_SIZE + BUFFER_HEADER_SIZE;
 const DIRENT_PADDING: [u8; 8] = [0; 8];
 
 struct ZCReader<'a>(Reader<'a>);
@@ -96,7 +97,7 @@ impl<F: FileSystem + Sync> Server<F> {
     ) -> Result<usize> {
         let in_header: InHeader = r.read_obj().map_err(Error::DecodeMessage)?;
 
-        if in_header.len > (MAX_BUFFER_SIZE + BUFFER_HEADER_SIZE) {
+        if in_header.len > MAX_MESSAGE_SIZE {
             return reply_error(
                 linux_error(io::Error::from_raw_os_error(libc::ENOMEM)),
                 in_header.unique,
@@ -1256,17 +1257,20 @@ impl<F: FileSystem + Sync> Server<F> {
     fn batch_forget(&self, in_header: InHeader, mut r: Reader, w: Writer) -> Result<usize> {
         let BatchForgetIn { count, .. } = r.read_obj().map_err(Error::DecodeMessage)?;
 
-        if let Some(size) = (count as usize).checked_mul(size_of::<ForgetOne>()) {
-            if size > MAX_BUFFER_SIZE as usize {
-                return reply_error(
-                    linux_error(io::Error::from_raw_os_error(libc::ENOMEM)),
-                    in_header.unique,
-                    w,
-                );
-            }
-        } else {
+        let Some(size) = (count as usize)
+            .checked_mul(size_of::<ForgetOne>())
+            .and_then(|size| size.checked_add(size_of::<InHeader>() + size_of::<BatchForgetIn>()))
+        else {
             return reply_error(
                 linux_error(io::Error::from_raw_os_error(libc::EOVERFLOW)),
+                in_header.unique,
+                w,
+            );
+        };
+
+        if size > MAX_MESSAGE_SIZE as usize {
+            return reply_error(
+                linux_error(io::Error::from_raw_os_error(libc::ENOMEM)),
                 in_header.unique,
                 w,
             );
@@ -1687,6 +1691,7 @@ mod tests {
         Descriptor, DescriptorChain, VIRTQ_DESC_F_NEXT, VIRTQ_DESC_F_WRITE,
     };
 
+    const MESSAGE_SIZE: u32 = MAX_BUFFER_SIZE + BUFFER_HEADER_SIZE;
     const DESC_TABLE: u64 = 0x1000;
     const READ_BUF: u64 = 0x2000;
     const WRITE_BUF: u64 = 0x200000;
@@ -1695,6 +1700,7 @@ mod tests {
     struct MockFs {
         entries: Vec<Vec<u8>>,
         readdir_calls: AtomicU64,
+        forgotten: AtomicU64,
     }
 
     impl MockFs {
@@ -1702,6 +1708,7 @@ mod tests {
             Self {
                 entries: entries.iter().map(|entry| entry.to_vec()).collect(),
                 readdir_calls: AtomicU64::new(0),
+                forgotten: AtomicU64::new(0),
             }
         }
     }
@@ -1735,6 +1742,13 @@ mod tests {
                 }
             }
             Ok(())
+        }
+
+        fn batch_forget(&self, _ctx: Context, requests: Vec<(Self::Inode, u64)>) {
+            self.forgotten.fetch_add(
+                requests.iter().map(|&(_, count)| count).sum(),
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -1865,5 +1879,62 @@ mod tests {
         assert_eq!(header.error, 0);
         assert_eq!(header.len as usize, expected_len);
         assert_eq!(server.fs.readdir_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn batch_forget_accepts_messages_up_to_the_message_cap() {
+        let count = ((MESSAGE_SIZE as usize - size_of::<InHeader>() - size_of::<BatchForgetIn>())
+            / size_of::<ForgetOne>()) as u32;
+        let body = batch_forget_body(count);
+        let len = (size_of::<InHeader>() + body.len()) as u32;
+        assert!(len <= MESSAGE_SIZE);
+        assert!(
+            body.len() - size_of::<BatchForgetIn>() > MAX_BUFFER_SIZE as usize,
+            "the batch must exceed the old payload-only cap"
+        );
+        let request = make_request(Opcode::BatchForget, &body, len);
+
+        let server = Server::new(MockFs::new(&[]));
+        let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE as usize)]).unwrap();
+        let (result, _) = send(&server, &memory, &request, 0);
+
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(
+            server.fs.forgotten.load(Ordering::Relaxed),
+            u64::from(count)
+        );
+    }
+
+    #[test]
+    fn batch_forget_rejects_messages_above_the_message_cap() {
+        let count = ((MESSAGE_SIZE as usize - size_of::<InHeader>() - size_of::<BatchForgetIn>())
+            / size_of::<ForgetOne>()) as u32
+            + 1;
+        let body = batch_forget_body(count);
+        let declared_len = (size_of::<InHeader>() + size_of::<BatchForgetIn>()) as u32;
+        let request = make_request(Opcode::BatchForget, &body, declared_len);
+
+        let server = Server::new(MockFs::new(&[]));
+        let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), MEM_SIZE as usize)]).unwrap();
+        let (result, header) = send(&server, &memory, &request, size_of::<OutHeader>() as u32);
+
+        assert_eq!(result.unwrap(), size_of::<OutHeader>());
+        assert_eq!(header.unwrap().error, -libc::ENOMEM);
+        assert_eq!(server.fs.forgotten.load(Ordering::Relaxed), 0);
+    }
+
+    fn batch_forget_body(count: u32) -> Vec<u8> {
+        let header = BatchForgetIn { count, dummy: 0 };
+        let mut body =
+            Vec::with_capacity(header.as_slice().len() + count as usize * size_of::<ForgetOne>());
+        body.extend_from_slice(header.as_slice());
+        for index in 0..count {
+            let entry = ForgetOne {
+                nodeid: u64::from(index) + 2,
+                nlookup: 1,
+            };
+            body.extend_from_slice(entry.as_slice());
+        }
+        body
     }
 }
