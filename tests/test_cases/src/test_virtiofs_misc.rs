@@ -942,6 +942,42 @@ mod guest {
         fs::remove_file(path).expect("remove file");
     }
 
+    /// Removing or overwriting one hard link must leave the remaining links
+    /// writable for subsequent opens, appends, and truncations.
+    fn test_hardlink_unlink_write() {
+        let staging = "/test_hardlink_staging";
+        let published = "/test_hardlink_published";
+        let extra = "/test_hardlink_extra";
+        let replacement = "/test_hardlink_replacement";
+
+        fs::write(staging, b"hello").expect("write staging");
+        fs::hard_link(staging, published).expect("link published");
+        fs::hard_link(staging, extra).expect("link extra");
+        fs::remove_file(staging).expect("unlink staging");
+
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(published)
+            .expect("open published for append");
+        f.write_all(b" world").expect("append to published");
+        drop(f);
+        assert_eq!(fs::read(published).expect("read published"), b"hello world");
+
+        fs::write(replacement, b"other").expect("write replacement");
+        fs::rename(replacement, extra).expect("rename over extra hard link");
+
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(published)
+            .expect("open published after rename over sibling link");
+        f.set_len(5).expect("ftruncate published");
+        drop(f);
+        assert_eq!(fs::read(published).expect("read truncated"), b"hello");
+
+        fs::remove_file(published).expect("remove published");
+        fs::remove_file(extra).expect("remove extra");
+    }
+
     impl Test for TestVirtioFsMisc {
         fn in_guest(self: Box<Self>) {
             run_subtests(&[
@@ -989,6 +1025,7 @@ mod guest {
                     "read_only_handles_of_one_file",
                     test_read_only_handles_of_one_file,
                 ),
+                ("hardlink_unlink_write", test_hardlink_unlink_write),
             ]);
         }
     }
