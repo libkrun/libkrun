@@ -978,6 +978,38 @@ mod guest {
         fs::remove_file(extra).expect("remove extra");
     }
 
+    /// Reopening an unlinked regular file through `/proc/self/fd` must still
+    /// allow writes, appends, and truncations while an open descriptor keeps
+    /// the inode alive.
+    fn test_unlinked_file_reopen_write() {
+        let path = "/test_unlinked_reopen";
+        fs::write(path, b"base").expect("write initial");
+
+        let mut holder = open_read_only(path);
+        fs::remove_file(path).expect("unlink last link");
+
+        let proc_fd = format!("/proc/self/fd/{}", holder.as_raw_fd());
+        let mut appender = fs::OpenOptions::new()
+            .append(true)
+            .open(&proc_fd)
+            .expect("reopen unlinked file for append");
+        appender
+            .write_all(b"-tail")
+            .expect("append to unlinked file");
+        drop(appender);
+        assert_eq!(read_at(&mut holder, 0, 9), b"base-tail");
+
+        let mut truncator = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&proc_fd)
+            .expect("reopen unlinked file with O_TRUNC");
+        truncator.write_all(b"fresh").expect("write after O_TRUNC");
+        drop(truncator);
+        assert_eq!(holder.metadata().expect("fstat").len(), 5);
+        assert_eq!(read_at(&mut holder, 0, 5), b"fresh");
+    }
+
     impl Test for TestVirtioFsMisc {
         fn in_guest(self: Box<Self>) {
             run_subtests(&[
@@ -1026,6 +1058,10 @@ mod guest {
                     test_read_only_handles_of_one_file,
                 ),
                 ("hardlink_unlink_write", test_hardlink_unlink_write),
+                (
+                    "unlinked_file_reopen_write",
+                    test_unlinked_file_reopen_write,
+                ),
             ]);
         }
     }
