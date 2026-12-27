@@ -942,6 +942,74 @@ mod guest {
         fs::remove_file(path).expect("remove file");
     }
 
+    /// Removing or overwriting one hard link must leave the remaining links
+    /// writable for subsequent opens, appends, and truncations.
+    fn test_hardlink_unlink_write() {
+        let staging = "/test_hardlink_staging";
+        let published = "/test_hardlink_published";
+        let extra = "/test_hardlink_extra";
+        let replacement = "/test_hardlink_replacement";
+
+        fs::write(staging, b"hello").expect("write staging");
+        fs::hard_link(staging, published).expect("link published");
+        fs::hard_link(staging, extra).expect("link extra");
+        fs::remove_file(staging).expect("unlink staging");
+
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(published)
+            .expect("open published for append");
+        f.write_all(b" world").expect("append to published");
+        drop(f);
+        assert_eq!(fs::read(published).expect("read published"), b"hello world");
+
+        fs::write(replacement, b"other").expect("write replacement");
+        fs::rename(replacement, extra).expect("rename over extra hard link");
+
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(published)
+            .expect("open published after rename over sibling link");
+        f.set_len(5).expect("ftruncate published");
+        drop(f);
+        assert_eq!(fs::read(published).expect("read truncated"), b"hello");
+
+        fs::remove_file(published).expect("remove published");
+        fs::remove_file(extra).expect("remove extra");
+    }
+
+    /// Reopening an unlinked regular file through `/proc/self/fd` must still
+    /// allow writes, appends, and truncations while an open descriptor keeps
+    /// the inode alive.
+    fn test_unlinked_file_reopen_write() {
+        let path = "/test_unlinked_reopen";
+        fs::write(path, b"base").expect("write initial");
+
+        let mut holder = open_read_only(path);
+        fs::remove_file(path).expect("unlink last link");
+
+        let proc_fd = format!("/proc/self/fd/{}", holder.as_raw_fd());
+        let mut appender = fs::OpenOptions::new()
+            .append(true)
+            .open(&proc_fd)
+            .expect("reopen unlinked file for append");
+        appender
+            .write_all(b"-tail")
+            .expect("append to unlinked file");
+        drop(appender);
+        assert_eq!(read_at(&mut holder, 0, 9), b"base-tail");
+
+        let mut truncator = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&proc_fd)
+            .expect("reopen unlinked file with O_TRUNC");
+        truncator.write_all(b"fresh").expect("write after O_TRUNC");
+        drop(truncator);
+        assert_eq!(holder.metadata().expect("fstat").len(), 5);
+        assert_eq!(read_at(&mut holder, 0, 5), b"fresh");
+    }
+
     impl Test for TestVirtioFsMisc {
         fn in_guest(self: Box<Self>) {
             run_subtests(&[
@@ -988,6 +1056,11 @@ mod guest {
                 (
                     "read_only_handles_of_one_file",
                     test_read_only_handles_of_one_file,
+                ),
+                ("hardlink_unlink_write", test_hardlink_unlink_write),
+                (
+                    "unlinked_file_reopen_write",
+                    test_unlinked_file_reopen_write,
                 ),
             ]);
         }

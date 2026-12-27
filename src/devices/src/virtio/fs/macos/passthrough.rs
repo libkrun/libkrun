@@ -918,22 +918,50 @@ impl PassthroughFs {
         }
 
         let ihandle = self.inode_to_handle(inode, true)?;
-        let fd = match ihandle {
-            InodeHandle::Path(c_path) => unsafe {
-                libc::open(
-                    c_path.as_ptr(),
-                    (flags | libc::O_CLOEXEC) & (!libc::O_NOFOLLOW) & (!libc::O_EXLOCK),
-                )
-            },
-            // Check if we have recently unlinked the inode and kept open a file descriptor to it.
-            InodeHandle::Fd(fd) => unsafe { libc::dup(fd) },
-        };
-        if fd < 0 {
-            return Err(linux_error(io::Error::last_os_error()));
-        }
+        match ihandle {
+            InodeHandle::Path(c_path) => {
+                let fd = unsafe {
+                    libc::open(
+                        c_path.as_ptr(),
+                        (flags | libc::O_CLOEXEC) & (!libc::O_NOFOLLOW) & (!libc::O_EXLOCK),
+                    )
+                };
+                if fd < 0 {
+                    return Err(linux_error(io::Error::last_os_error()));
+                }
 
-        // Safe because we just opened this fd.
-        Ok(unsafe { File::from_raw_fd(fd) })
+                // Safe because we just opened this fd.
+                Ok(unsafe { File::from_raw_fd(fd) })
+            }
+            // Check if we have recently unlinked the inode and kept open a file descriptor to it.
+            InodeHandle::Fd(fd) => {
+                let want_write =
+                    flags & libc::O_ACCMODE != libc::O_RDONLY || flags & libc::O_TRUNC != 0;
+                if want_write {
+                    let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+                    if fd_flags < 0 {
+                        return Err(linux_error(io::Error::last_os_error()));
+                    }
+                    if fd_flags & libc::O_ACCMODE == libc::O_RDONLY {
+                        return Err(linux_error(io::Error::from_raw_os_error(libc::EACCES)));
+                    }
+                }
+
+                let dup_fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+                if dup_fd < 0 {
+                    return Err(linux_error(io::Error::last_os_error()));
+                }
+
+                // Safe because we just duplicated this fd.
+                let file = unsafe { File::from_raw_fd(dup_fd) };
+                if flags & libc::O_TRUNC != 0 && unsafe { libc::ftruncate(file.as_raw_fd(), 0) } < 0
+                {
+                    return Err(linux_error(io::Error::last_os_error()));
+                }
+
+                Ok(file)
+            }
+        }
     }
 
     fn do_readdir<F>(
@@ -1121,13 +1149,40 @@ impl PassthroughFs {
     }
 
     fn grab_unlinked_fd(&self, parent_fd: RawFd, name: &CStr) -> io::Result<RawFd> {
-        let fd = unsafe {
-            libc::openat(
+        let mut st = MaybeUninit::<bindings::stat64>::zeroed();
+        let res = unsafe {
+            libc::fstatat(
                 parent_fd,
                 name.as_ptr(),
-                libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
             )
         };
+        if res < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let st = unsafe { st.assume_init() };
+
+        let base_flags = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        // Open regular files read-write so writable opens, truncates, and
+        // shared mappings still work after the last link is removed. Keep
+        // directories and special files (such as FIFOs) read-only so we do not
+        // fail with EISDIR or hold a pipe write end open until FUSE_FORGET.
+        if (st.st_mode & libc::S_IFMT) == libc::S_IFREG {
+            let fd = unsafe { libc::openat(parent_fd, name.as_ptr(), base_flags | libc::O_RDWR) };
+            if fd >= 0 {
+                return Ok(fd);
+            }
+            let err = io::Error::last_os_error();
+            if !matches!(
+                err.raw_os_error(),
+                Some(libc::EACCES | libc::EPERM | libc::EROFS | libc::ETXTBSY)
+            ) {
+                return Err(err);
+            }
+        }
+
+        let fd = unsafe { libc::openat(parent_fd, name.as_ptr(), base_flags | libc::O_RDONLY) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -1136,6 +1191,21 @@ impl PassthroughFs {
 
     fn store_unlinked_fd(&self, ctx: &Context, unlinked_fd: RawFd) -> io::Result<bool> {
         let st = fstat(ctx, self.cfg.ownership(), unlinked_fd, true)?;
+        // Keep using volfs while the inode remains linked on the host. APFS
+        // leaves st_nlink >= 2 on removed directories, so check volfs directly
+        // for directories (e.g. a case-only rename on case-insensitive APFS).
+        let still_linked = if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+            let vol_path =
+                CString::new(format!("/.vol/{}/{}", st.st_dev, st.st_ino)).map_err(|_| einval())?;
+            let mut vst = MaybeUninit::<bindings::stat64>::zeroed();
+            unsafe { libc::lstat(vol_path.as_ptr(), vst.as_mut_ptr()) == 0 }
+        } else {
+            st.st_nlink > 0
+        };
+        if still_linked {
+            return Ok(false);
+        }
+
         let altkey = InodeAltKey {
             ino: st.st_ino,
             dev: st.st_dev,
@@ -1145,9 +1215,9 @@ impl PassthroughFs {
         // `unlinked_fd`) between our lookup and swap, leaking the fd we store.
         let inodes = self.inodes.read().unwrap();
         if let Some(data) = inodes.get_alt(&altkey) {
-            // Swap rather than store so that if this inode already had a
-            // preserved fd (e.g. another hard link was unlinked/overwritten
-            // earlier), we recover and close it instead of leaking it.
+            // Swap rather than store so that if concurrent removals of the
+            // final links both observe st_nlink == 0, the earlier fd is closed
+            // instead of leaked.
             let old_fd = data.unlinked_fd.swap(unlinked_fd as i64, Ordering::AcqRel);
             if old_fd >= 0 {
                 unsafe { libc::close(old_fd as RawFd) };
@@ -1210,7 +1280,7 @@ impl PassthroughFs {
                 match self.store_unlinked_fd(&ctx, unlinked_fd) {
                     // The tracked inode took ownership of the fd.
                     Ok(true) => {}
-                    // No tracked inode: we still own the fd and must close it.
+                    // Untracked or still linked on the host: close our temporary fd.
                     Ok(false) => unsafe {
                         libc::close(unlinked_fd);
                     },
@@ -2139,7 +2209,16 @@ impl FileSystem for PassthroughFs {
                 InodeHandle::Fd(fd) => {
                     let res = unsafe { libc::ftruncate(fd, attr.st_size) };
                     if res < 0 {
-                        return Err(linux_error(io::Error::last_os_error()));
+                        let err = io::Error::last_os_error();
+                        if handle.is_none() {
+                            let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+                            if fd_flags >= 0 && fd_flags & libc::O_ACCMODE == libc::O_RDONLY {
+                                return Err(linux_error(io::Error::from_raw_os_error(
+                                    libc::EACCES,
+                                )));
+                            }
+                        }
+                        return Err(linux_error(err));
                     }
 
                     // Clear security.capability on truncate unconditionally
@@ -2296,10 +2375,10 @@ impl FileSystem for PassthroughFs {
 
         let res = unsafe { libc::renamex_np(old_cpath.as_ptr(), new_cpath.as_ptr(), mflags) };
         if res == 0 {
-            // If the rename overwrote a tracked inode, hand its preserved fd to
+            // If the rename unlinked a tracked inode, hand its preserved fd to
             // the inode store so later ops resolve by fd, not the vanished path.
-            // `store_unlinked_fd` takes ownership only when that inode is
-            // tracked; close the fd ourselves otherwise so it is never leaked.
+            // `store_unlinked_fd` takes ownership only when a tracked inode
+            // lost its last link; close the fd ourselves otherwise.
             if let Some(fd) = doomed_fd {
                 match self.store_unlinked_fd(&ctx, fd) {
                     Ok(true) => {}
@@ -3397,5 +3476,306 @@ mod tests {
         )));
         // A list that fails or doesn't fit sends the caller to ask directly.
         assert!(has_override_xattr(|_, _| -1));
+    }
+
+    struct Payload<'a>(&'a [u8]);
+
+    impl io::Read for Payload<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl ZeroCopyReader for Payload<'_> {
+        fn read_to(&mut self, f: &File, count: usize, off: u64) -> io::Result<usize> {
+            use std::os::unix::fs::FileExt;
+            let n = f.write_at(&self.0[..count.min(self.0.len())], off)?;
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+
+        fn append_to(&mut self, f: &File, count: usize) -> io::Result<usize> {
+            let fd = f.as_raw_fd();
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if flags & libc::O_APPEND == 0
+                && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_APPEND) } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let slice = &self.0[..count.min(self.0.len())];
+            let ret = unsafe { libc::write(fd, slice.as_ptr().cast(), slice.len()) };
+            if ret < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let n = ret as usize;
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn remaining_hard_links_stay_writable_after_unlink_or_rename() {
+        let share = Share::with_file("staging");
+        let inode = share.inode("staging");
+
+        share
+            .fs
+            .link(CTX, inode, fuse::ROOT_ID, c"published")
+            .unwrap();
+        share.fs.link(CTX, inode, fuse::ROOT_ID, c"extra").unwrap();
+        share.fs.unlink(CTX, fuse::ROOT_ID, c"staging").unwrap();
+
+        let unlinked_fd = share
+            .fs
+            .inodes
+            .read()
+            .unwrap()
+            .get(&inode)
+            .unwrap()
+            .unlinked_fd
+            .load(Ordering::Acquire);
+        assert_eq!(unlinked_fd, -1);
+
+        let handle = share.open(inode, libc::O_WRONLY | bindings::LINUX_O_APPEND);
+        share
+            .fs
+            .write(
+                CTX,
+                inode,
+                handle,
+                Payload(b"-more"),
+                5,
+                0,
+                None,
+                false,
+                false,
+                bindings::LINUX_O_APPEND as u32,
+            )
+            .unwrap();
+        share.fs.do_release(inode, handle).unwrap();
+        assert_eq!(
+            fs::read(share.dir.join("published")).unwrap(),
+            b"contents-more"
+        );
+
+        fs::write(share.dir.join("replacement"), b"other").unwrap();
+        let _ = share.inode("replacement");
+        share
+            .fs
+            .rename(
+                CTX,
+                fuse::ROOT_ID,
+                c"replacement",
+                fuse::ROOT_ID,
+                c"extra",
+                0,
+            )
+            .unwrap();
+
+        let unlinked_fd = share
+            .fs
+            .inodes
+            .read()
+            .unwrap()
+            .get(&inode)
+            .unwrap()
+            .unlinked_fd
+            .load(Ordering::Acquire);
+        assert_eq!(unlinked_fd, -1);
+
+        let mut trunc = unsafe { MaybeUninit::<bindings::stat64>::zeroed().assume_init() };
+        trunc.st_size = 8;
+        share
+            .fs
+            .setattr(CTX, inode, trunc, None, SetattrValid::SIZE)
+            .unwrap();
+        assert_eq!(fs::read(share.dir.join("published")).unwrap(), b"contents");
+    }
+
+    #[test]
+    fn removed_directory_retains_unlinked_fd() {
+        let share = Share::with_file("seed");
+        let entry = share
+            .fs
+            .mkdir(
+                CTX,
+                fuse::ROOT_ID,
+                c"subdir",
+                0o755,
+                0,
+                Extensions::default(),
+            )
+            .unwrap();
+        share.fs.rmdir(CTX, fuse::ROOT_ID, c"subdir").unwrap();
+
+        let unlinked_fd = share
+            .fs
+            .inodes
+            .read()
+            .unwrap()
+            .get(&entry.inode)
+            .unwrap()
+            .unlinked_fd
+            .load(Ordering::Acquire);
+        assert!(unlinked_fd >= 0);
+        share.fs.getattr(CTX, entry.inode, None).unwrap();
+    }
+
+    #[test]
+    fn unlinked_regular_file_supports_write_append_and_truncate() {
+        use std::os::unix::fs::FileExt;
+
+        let share = Share::with_file("doomed");
+        let inode = share.inode("doomed");
+        share.fs.unlink(CTX, fuse::ROOT_ID, c"doomed").unwrap();
+
+        let rw = share.open(inode, libc::O_RDWR);
+        let fd_flags = unsafe { libc::fcntl(share.fd(rw), libc::F_GETFD) };
+        assert_ne!(fd_flags & libc::FD_CLOEXEC, 0);
+        share
+            .fs
+            .write(
+                CTX,
+                inode,
+                rw,
+                Payload(b"head"),
+                4,
+                0,
+                None,
+                false,
+                false,
+                0,
+            )
+            .unwrap();
+
+        let app = share.open(inode, libc::O_WRONLY | bindings::LINUX_O_APPEND);
+        share
+            .fs
+            .write(
+                CTX,
+                inode,
+                app,
+                Payload(b"-tail"),
+                5,
+                0,
+                None,
+                false,
+                false,
+                bindings::LINUX_O_APPEND as u32,
+            )
+            .unwrap();
+
+        let ro = share.open(inode, libc::O_RDONLY);
+        let mut buf = vec![0u8; 13];
+        share.fs.handles.read().unwrap()[&ro]
+            .file
+            .read()
+            .unwrap()
+            .read_exact_at(&mut buf, 0)
+            .unwrap();
+        assert_eq!(&buf, b"headents-tail");
+
+        let tr = share.open(inode, libc::O_WRONLY | bindings::LINUX_O_TRUNC);
+        assert_eq!(share.fs.getattr(CTX, inode, None).unwrap().0.st_size, 0);
+
+        let mut resize = unsafe { MaybeUninit::<bindings::stat64>::zeroed().assume_init() };
+        resize.st_size = 4;
+        assert_eq!(
+            share
+                .fs
+                .setattr(CTX, inode, resize, None, SetattrValid::SIZE)
+                .unwrap()
+                .0
+                .st_size,
+            4
+        );
+
+        for h in [rw, app, ro, tr] {
+            share.fs.do_release(inode, h).unwrap();
+        }
+    }
+
+    #[test]
+    fn unlinked_read_only_host_file_rejects_writable_open() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::io::IntoRawFd;
+
+        let mut share = Share::with_file("readonly");
+        share.fs.cfg.semantics = PermissionSemantics::LinuxSimplified;
+
+        // Inject a read-only preserved descriptor directly so this check stays
+        // deterministic even when the test suite runs as root (where mode 0444
+        // does not deny O_RDWR).
+        let inode = share.inode("readonly");
+        let ro_fd = File::open(share.dir.join("readonly"))
+            .unwrap()
+            .into_raw_fd();
+        fs::remove_file(share.dir.join("readonly")).unwrap();
+        assert!(share.fs.store_unlinked_fd(&CTX, ro_fd).unwrap());
+
+        drop(share.fs.open_inode(inode, libc::O_RDONLY).unwrap());
+
+        for flags in [libc::O_RDWR, libc::O_RDONLY | libc::O_TRUNC] {
+            let err = share.fs.open_inode(inode, flags).unwrap_err();
+            assert!(
+                not_writable(&err),
+                "expected not_writable error for flags {flags:#x}, got {err:?}"
+            );
+        }
+
+        let mut trunc = unsafe { MaybeUninit::<bindings::stat64>::zeroed().assume_init() };
+        trunc.st_size = 0;
+        let err = share
+            .fs
+            .setattr(CTX, inode, trunc, None, SetattrValid::SIZE)
+            .unwrap_err();
+        assert!(
+            not_writable(&err),
+            "expected not_writable error, got {err:?}"
+        );
+        share.fs.forget(CTX, inode, 1);
+
+        // On unprivileged runs, also verify grab_unlinked_fd's O_RDWR -> O_RDONLY
+        // fallback when host file permissions deny write access.
+        if unsafe { libc::geteuid() } != 0 {
+            let path = share.dir.join("mode0444");
+            fs::write(&path, b"ro").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+
+            let ro_inode = share.inode("mode0444");
+            share.fs.unlink(CTX, fuse::ROOT_ID, c"mode0444").unwrap();
+            let err = share.fs.open_inode(ro_inode, libc::O_RDWR).unwrap_err();
+            assert!(
+                not_writable(&err),
+                "expected not_writable error, got {err:?}"
+            );
+            share.fs.forget(CTX, ro_inode, 1);
+        }
+    }
+
+    #[test]
+    fn unlinked_host_fifo_uses_read_only_descriptor() {
+        let share = Share::with_file("seed_fifo");
+        let fifo_path = CString::new(share.dir.join("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) }, 0);
+
+        let inode = share.inode("pipe");
+        share.fs.unlink(CTX, fuse::ROOT_ID, c"pipe").unwrap();
+
+        let unlinked_fd = share
+            .fs
+            .inodes
+            .read()
+            .unwrap()
+            .get(&inode)
+            .unwrap()
+            .unlinked_fd
+            .load(Ordering::Acquire) as RawFd;
+        assert!(unlinked_fd >= 0);
+        let fl = unsafe { libc::fcntl(unlinked_fd, libc::F_GETFL) };
+        assert_eq!(fl & libc::O_ACCMODE, libc::O_RDONLY);
     }
 }
