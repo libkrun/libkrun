@@ -51,6 +51,7 @@ use never::Never;
 pub struct VmmBuilder<'vmm> {
     vcpus: Option<u8>,
     ram_mib: Option<u32>,
+    locked_memory_mib: u32,
     payload: Option<Payload>,
     device_manager: Option<Box<dyn DeviceManager<'vmm> + 'vmm>>,
     serial_consoles: Vec<SerialConsoleConfig>,
@@ -92,6 +93,40 @@ impl<'vmm> VmmBuilder<'vmm> {
             ));
         }
         self.ram_mib = Some(mib);
+        Ok(self)
+    }
+
+    /// Give the VM `mib` MiB of locked guest memory, on top of [`VmmBuilder::ram_mib`]: memory
+    /// that libkrun locks into host memory with mlock(), so that the host never pages it out or
+    /// compresses it, and that the guest sees as a NUMA node of its own (node 1) without CPUs.
+    /// The guest decides what to keep there, for example by binding a process to the node. The
+    /// balloon device never gives this memory back to the host, so it's taken from the host for
+    /// as long as the VM runs.
+    ///
+    /// `mib` must be a multiple of 2, or this fails with [`ConfigurationError::InvalidArg`].
+    /// 0, the default, means none. If the memory can't be locked, for example because of
+    /// RLIMIT_MEMLOCK or, on macOS, the sysctl vm.user_wire_limit, [`VmmBuilder::build`] fails
+    /// instead of starting the VM without it.
+    ///
+    /// Only aarch64 supports locked guest memory. Elsewhere, a size other than 0 fails with
+    /// [`ConfigurationError::InvalidArg`].
+    #[cfg_attr(feature = "ffi", ffier(returns_self))]
+    pub fn locked_memory_mib(&mut self, mib: u32) -> Result<&mut Self, ConfigurationError> {
+        if mib != 0 && !cfg!(target_arch = "aarch64") {
+            return Err(ConfigurationError::invalid_arg(
+                "mib",
+                "locked guest memory is only available on aarch64",
+            ));
+        }
+        // 2 MiB is a multiple of the page size of every host (4, 16 or 64 KiB), so the locked
+        // region is page aligned.
+        if !mib.is_multiple_of(2) {
+            return Err(ConfigurationError::invalid_arg(
+                "mib",
+                "the locked memory size must be a multiple of 2 MiB",
+            ));
+        }
+        self.locked_memory_mib = mib;
         Ok(self)
     }
 
@@ -678,6 +713,10 @@ fn build_vm(builder_cfg: VmmBuilder<'_>) -> Result<Vmm<'_>, ConfigurationError> 
 
     vm_resources.kernel_cmdline.prolog = Some(payload.cmdline);
 
+    #[cfg(target_arch = "aarch64")]
+    {
+        vm_resources.locked_mem_mib = builder_cfg.locked_memory_mib;
+    }
     vm_resources.nested_enabled = builder_cfg.nested_virt;
     vm_resources.reset_exit_code = builder_cfg.reset_exit_code;
     vm_resources.invariant_tsc = builder_cfg.invariant_tsc;
@@ -895,5 +934,37 @@ mod tests {
             err.to_string().contains("DuplicatedGpuRegion"),
             "unexpected error: {err}"
         );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn test_locked_memory_mib() {
+        let mut builder = VmmBuilder::new();
+        builder.locked_memory_mib(256).unwrap();
+        assert_eq!(builder.locked_memory_mib, 256);
+        builder.locked_memory_mib(2).unwrap();
+        assert_eq!(builder.locked_memory_mib, 2);
+        builder.locked_memory_mib(0).unwrap();
+        assert_eq!(builder.locked_memory_mib, 0);
+
+        // Not a multiple of 2 MiB, which isn't rounded either way.
+        for mib in [1, 3, 255, u32::MAX] {
+            assert!(matches!(
+                VmmBuilder::new().locked_memory_mib(mib),
+                Err(ConfigurationError::InvalidArg(_))
+            ));
+        }
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    #[test]
+    fn test_locked_memory_mib_is_not_supported() {
+        assert!(matches!(
+            VmmBuilder::new().locked_memory_mib(256),
+            Err(ConfigurationError::InvalidArg(_))
+        ));
+        let mut builder = VmmBuilder::new();
+        builder.locked_memory_mib(0).unwrap();
+        assert_eq!(builder.locked_memory_mib, 0);
     }
 }
