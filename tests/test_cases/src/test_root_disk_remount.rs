@@ -1,4 +1,4 @@
-// Test that krun_set_root_disk_remount works with NullFs.
+// Verify supervised workload exit codes with block and virtiofs roots.
 //
 // Creates a tiny ext4 disk image containing only the guest-agent binary,
 // boots from it via krun_set_root_disk_remount (which uses NullFs for the
@@ -7,7 +7,12 @@
 
 use macros::{guest, host};
 
-pub struct TestRootDiskRemount;
+pub struct TestRootDiskRemount {
+    pub block: bool,
+    pub code: i32,
+    #[cfg(feature = "host")]
+    pub reset_exit_code: Option<u8>,
+}
 
 #[host]
 mod host {
@@ -48,9 +53,13 @@ mod host {
     }
 
     impl Test for TestRootDiskRemount {
+        fn expected_exit_code(&self) -> i32 {
+            self.code
+        }
+
         fn should_run(&self) -> ShouldRun {
             #[cfg(feature = "dynamic-linking")]
-            if !Symbol::KrunBlockDeviceNew.is_available() {
+            if self.block && !Symbol::KrunBlockDeviceNew.is_available() {
                 return ShouldRun::No("feature not enabled in this libkrun build");
             }
             ShouldRun::Yes
@@ -61,17 +70,30 @@ mod host {
                 .expect("KRUN_TEST_GUEST_AGENT_PATH not set");
 
             let disk_path = format!("{}/rootfs.ext4", test_setup.tmp_dir.display());
-            create_disk_image(&guest_agent_path, &disk_path);
+            if self.block {
+                create_disk_image(&guest_agent_path, &disk_path);
+            } else {
+                std::fs::copy(
+                    &guest_agent_path,
+                    test_setup.tmp_dir.join("rootfs/guest-agent"),
+                )?;
+            }
 
             let mut init_builder = krun_init::Config::builder();
             init_builder
                 .args(&["/guest-agent", &test_setup.test_case])
-                .workdir(b"/")
-                .root_disk_remount(b"/dev/vda", Some("ext4"), None);
+                .workdir(b"/");
+            if self.block {
+                init_builder.root_disk_remount(b"/dev/vda", Some("ext4"), None);
+            }
             let init_config = init_builder.build();
 
-            let mut rootfs = krun::FsDevice::new_null("/dev/root")
-                .map_err(|e| anyhow::anyhow!("FsDevice::new_null: {e}"))?;
+            let mut rootfs = if self.block {
+                krun::FsDevice::new_null("/dev/root")
+            } else {
+                krun::FsDevice::new("/dev/root", &test_setup.tmp_dir.join("rootfs"))
+            }
+            .map_err(|e| anyhow::anyhow!("FsDevice: {e}"))?;
             let mut payload =
                 krun::Payload::load_krunfw().map_err(|e| anyhow::anyhow!("load_krunfw: {e}"))?;
             let mut overlay = krun::FsOverlay::new();
@@ -84,9 +106,6 @@ mod host {
                 .apply(&mut overlay, &mut payload)
                 .map_err(|e| anyhow::anyhow!("Config::apply: {e}"))?;
             rootfs.set_overlay(overlay);
-
-            let block = krun::BlockDevice::new("vda", disk_path.as_ref(), krun::DiskFormat::Raw)
-                .map_err(|e| anyhow::anyhow!("BlockDevice: {e}"))?;
 
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
@@ -110,7 +129,12 @@ mod host {
                 krun::BalloonDevice::new().map_err(|e| anyhow::anyhow!("BalloonDevice: {e}"))?,
             );
             devices.add(krun::RngDevice::new().map_err(|e| anyhow::anyhow!("RngDevice: {e}"))?);
-            devices.add(block);
+            if self.block {
+                devices.add(
+                    krun::BlockDevice::new("vda", disk_path.as_ref(), krun::DiskFormat::Raw)
+                        .map_err(|e| anyhow::anyhow!("BlockDevice: {e}"))?,
+                );
+            }
 
             let mut builder = krun::VmmBuilder::new();
             builder
@@ -120,6 +144,9 @@ mod host {
                 .map_err(|e| anyhow::anyhow!("ram_mib: {e}"))?
                 .payload(payload)
                 .devices(devices);
+            if let Some(code) = self.reset_exit_code {
+                builder.reset_exit_code(code);
+            }
             let vmm = builder.build().map_err(|e| anyhow::anyhow!("build: {e}"))?;
 
             let error = vmm.run_and_exit().unwrap_err();
@@ -137,20 +164,49 @@ mod guest {
 
     impl Test for TestRootDiskRemount {
         fn in_guest(self: Box<Self>) {
-            // Verify we're running from the block device root.
-            let marker = fs::read_to_string("/block-marker")
-                .expect("Failed to read /block-marker — not on block device root?");
-            assert_eq!(marker, "booted-from-block-device");
+            if self.block {
+                // Verify we're running from the block device root.
+                let marker = fs::read_to_string("/block-marker")
+                    .expect("Failed to read /block-marker — not on block device root?");
+                assert_eq!(marker, "booted-from-block-device");
 
-            // The init.krun virtual file should be gone (one-shot, and we
-            // pivoted away from the NullFs root anyway).
-            assert!(!Path::new("/init.krun").exists());
+                // The init.krun virtual file should be gone (one-shot, and we
+                // pivoted away from the NullFs root anyway).
+                assert!(!Path::new("/init.krun").exists());
 
-            // /proc and /dev should be mounted (init re-mounts after pivot).
-            assert!(Path::new("/proc/self").exists(), "/proc/self missing");
-            assert!(Path::new("/dev/null").exists(), "/dev/null missing");
-
+                // /proc and /dev should be mounted (init re-mounts after pivot).
+                assert!(Path::new("/proc/self").exists(), "/proc/self missing");
+                assert!(Path::new("/dev/null").exists(), "/dev/null missing");
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let fs = nix::sys::statfs::statfs("/").expect("statfs root");
+                assert_eq!(
+                    fs.filesystem_type().0,
+                    if self.block { 0xef53 } else { 0x65735546 }
+                );
+                assert_ne!(std::process::id(), 1, "requires supervised workload");
+                for entry in std::fs::read_dir("/proc/self/fd").unwrap() {
+                    let entry = entry.unwrap();
+                    let metadata = fs::metadata(entry.path()).expect("stat workload descriptor");
+                    if metadata.is_dir() {
+                        let fs = nix::sys::statfs::statfs(&entry.path()).unwrap();
+                        assert_ne!(
+                            fs.filesystem_type().0,
+                            0x65735546,
+                            "virtiofs directory descriptor leaked"
+                        );
+                    }
+                }
+            }
+            eprintln!(
+                "ROOT_EXIT_MARKER block={} code={} pid={} fd_check=passed",
+                self.block,
+                self.code,
+                std::process::id()
+            );
             println!("OK");
+            std::process::exit(self.code);
         }
     }
 }

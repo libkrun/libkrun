@@ -82,6 +82,7 @@ fn start() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         fs::mount_filesystems()?;
+        exec::preserve_exit_code_channel();
     }
 
     #[cfg(target_os = "freebsd")]
@@ -96,7 +97,6 @@ fn start() -> Result<()> {
     #[cfg(not(target_os = "freebsd"))]
     let cfg = config::load(None)?;
 
-    // The virtio-fs exit-code ioctl is unavailable after a block root pivot.
     if cfg.process.args.first().is_none_or(String::is_empty) {
         eprintln!("no workload command in the init configuration");
         exec::shutdown(127);
