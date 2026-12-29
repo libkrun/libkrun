@@ -741,7 +741,96 @@ fn unix_test_cases() -> Vec<TestCase> {
         TestCase::new("net-vmnet-helper", Box::new(TestNet::new_vmnet_helper())),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtio-input", Box::new(TestVirtioInput)),
-        TestCase::new("root-disk-remount", Box::new(TestRootDiskRemount)),
+        TestCase::new(
+            "root-disk-remount",
+            Box::new(TestRootDiskRemount {
+                block: true,
+                code: 0,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-ext4-reset-priority",
+            Box::new(TestRootDiskRemount {
+                block: true,
+                code: 7,
+                #[cfg(feature = "host")]
+                reset_exit_code: Some(32),
+            }),
+        ),
+        TestCase::new(
+            "root-exit-ext4-0",
+            Box::new(TestRootDiskRemount {
+                block: true,
+                code: 0,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-ext4-7",
+            Box::new(TestRootDiskRemount {
+                block: true,
+                code: 7,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-ext4-42",
+            Box::new(TestRootDiskRemount {
+                block: true,
+                code: 42,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-ext4-255",
+            Box::new(TestRootDiskRemount {
+                block: true,
+                code: 255,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-virtiofs-0",
+            Box::new(TestRootDiskRemount {
+                block: false,
+                code: 0,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-virtiofs-7",
+            Box::new(TestRootDiskRemount {
+                block: false,
+                code: 7,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-virtiofs-42",
+            Box::new(TestRootDiskRemount {
+                block: false,
+                code: 42,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
+        TestCase::new(
+            "root-exit-virtiofs-255",
+            Box::new(TestRootDiskRemount {
+                block: false,
+                code: 255,
+                #[cfg(feature = "host")]
+                reset_exit_code: None,
+            }),
+        ),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-misc", Box::new(TestVirtioFsMisc)),
         #[cfg(target_os = "linux")]

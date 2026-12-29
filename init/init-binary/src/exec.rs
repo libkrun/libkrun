@@ -5,10 +5,12 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::mem;
 #[cfg(target_os = "linux")]
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process;
+#[cfg(target_os = "linux")]
+use std::sync::OnceLock;
 
 use crate::rlimit::ResourceLimit;
 use krun_init_common::init_schema::User;
@@ -65,14 +67,36 @@ fn setup_redirects() -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+static EXIT_CODE_FD: OnceLock<Option<OwnedFd>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn exit_code_fd() -> Option<&'static OwnedFd> {
+    EXIT_CODE_FD
+        .get_or_init(|| {
+            let fs = statfs::statfs(Path::new("/")).ok()?;
+            if fs.filesystem_type() != FsType(VIRTIOFS_MAGIC as _) {
+                return None;
+            }
+            // Keep the original mount root across a block-root switch. The
+            // workload must not inherit a handle outside its new root.
+            fcntl::open(
+                Path::new("/"),
+                OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .ok()
+        })
+        .as_ref()
+}
+
+#[cfg(target_os = "linux")]
+pub fn preserve_exit_code_channel() {
+    let _ = exit_code_fd();
+}
+
+#[cfg(target_os = "linux")]
 fn set_exit_code(code: i32) {
-    let Ok(fs) = statfs::statfs(Path::new("/")) else {
-        return;
-    };
-    if fs.filesystem_type() != FsType(VIRTIOFS_MAGIC as _) {
-        return;
-    }
-    if let Ok(fd) = fcntl::open(Path::new("/"), OFlag::O_RDONLY, Mode::empty()) {
+    if let Some(fd) = exit_code_fd() {
         unsafe { libc::ioctl(fd.as_raw_fd(), KRUN_EXIT_CODE_IOCTL as _, code) };
     }
 }
