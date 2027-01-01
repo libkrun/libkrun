@@ -1181,6 +1181,11 @@ typedef KrunNetDevice (*krun_net_device_new_unixstream_path_fn)(KrunStr id, Krun
 KrunNetDevice krun_net_device_new_unixstream_fd(KrunStr id, int fd /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 typedef KrunNetDevice (*krun_net_device_new_unixstream_fd_fn)(KrunStr id, int fd /* ownership moves to the callee, also on failure */, const uint8_t mac[6], uint32_t features, uint32_t flags, KrunError* err_out);
 
+/**
+ * Create a net device backed by a Linux TAP interface.
+ *
+ * Fails with `ConfigurationError::InvalidArg` if `tap_name` is longer than 15 bytes.
+ */
 KrunNetDevice krun_net_device_new_tap(KrunStr id, KrunStr tap_name, const uint8_t mac[6], uint32_t features, KrunError* err_out);
 typedef KrunNetDevice (*krun_net_device_new_tap_fn)(KrunStr id, KrunStr tap_name, const uint8_t mac[6], uint32_t features, KrunError* err_out);
 #endif

@@ -3106,6 +3106,11 @@
         },
         {
           "name": "new_tap",
+          "doc": [
+            " Create a net device backed by a Linux TAP interface.",
+            "",
+            " Fails with `ConfigurationError::InvalidArg` if `tap_name` is longer than 15 bytes."
+          ],
           "receiver": "none",
           "params": [
             {
