@@ -27,6 +27,8 @@ pub enum ConnectError {
     SendingMagic(nix::Error),
     // Tap backend errors.
     #[cfg(not(target_os = "windows"))]
+    TapNameTooLong,
+    #[cfg(not(target_os = "windows"))]
     OpenNetTun(nix::Error),
     #[cfg(not(target_os = "windows"))]
     TunSetIff(io::Error),

@@ -1,13 +1,13 @@
 use libc::{
-    IFF_NO_PI, IFF_TAP, IFF_VNET_HDR, TUN_F_CSUM, TUN_F_TSO4, TUN_F_TSO6, TUN_F_UFO, c_char, c_int,
-    ifreq,
+    IFF_NO_PI, IFF_TAP, IFF_VNET_HDR, IFNAMSIZ, TUN_F_CSUM, TUN_F_TSO4, TUN_F_TSO6, TUN_F_UFO,
+    c_char, c_int, ifreq,
 };
 use nix::fcntl::{FcntlArg, OFlag, fcntl, open};
 use nix::sys::stat::Mode;
 use nix::unistd::{read, write};
 use nix::{ioctl_write_int, ioctl_write_ptr};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::{io, mem, ptr};
+use std::{io, mem};
 use virtio_bindings::virtio_net::{
     VIRTIO_NET_F_GUEST_CSUM, VIRTIO_NET_F_GUEST_TSO4, VIRTIO_NET_F_GUEST_TSO6,
     VIRTIO_NET_F_GUEST_UFO,
@@ -23,23 +23,29 @@ pub struct Tap {
     fd: OwnedFd,
 }
 
+/// Create an interface request for the given tap name
+fn tap_ifreq(tap_name: &str) -> Result<ifreq, ConnectError> {
+    // ifr_name also has to hold the terminating NUL byte.
+    if tap_name.len() >= IFNAMSIZ {
+        return Err(ConnectError::TapNameTooLong);
+    }
+
+    let mut req: ifreq = unsafe { mem::zeroed() };
+    for (dst, src) in req.ifr_name.iter_mut().zip(tap_name.bytes()) {
+        *dst = src as c_char;
+    }
+    Ok(req)
+}
+
 impl Tap {
     /// Create an endpoint using the file descriptor of a tap device
     pub fn new(tap_name: String, vnet_features: u64) -> Result<Self, ConnectError> {
+        let mut req = tap_ifreq(&tap_name)?;
+
         let fd = match open("/dev/net/tun", OFlag::O_RDWR, Mode::empty()) {
             Ok(fd) => fd,
             Err(err) => return Err(ConnectError::OpenNetTun(err)),
         };
-
-        let mut req: ifreq = unsafe { mem::zeroed() };
-
-        unsafe {
-            ptr::copy_nonoverlapping(
-                tap_name.as_ptr() as *const c_char,
-                req.ifr_name.as_mut_ptr(),
-                tap_name.len(),
-            );
-        }
 
         req.ifr_ifru.ifru_flags = IFF_TAP as i16 | IFF_NO_PI as i16 | IFF_VNET_HDR as i16;
 
@@ -124,5 +130,29 @@ impl NetBackend for Tap {
 
     fn raw_socket_fd(&self) -> RawFd {
         self.fd.as_raw_fd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tap_name_must_fit_with_nul() {
+        let longest = "a".repeat(IFNAMSIZ - 1);
+        let req = tap_ifreq(&longest).unwrap();
+        assert!(
+            req.ifr_name[..IFNAMSIZ - 1]
+                .iter()
+                .all(|&c| c == b'a' as c_char)
+        );
+        assert_eq!(req.ifr_name[IFNAMSIZ - 1], 0);
+
+        for len in [IFNAMSIZ, 41, 4000] {
+            assert!(matches!(
+                Tap::new("a".repeat(len), 0),
+                Err(ConnectError::TapNameTooLong)
+            ));
+        }
     }
 }

@@ -1985,6 +1985,9 @@ impl NetDevice {
         Self::new_inner(id, VirtioNetBackend::UnixstreamFd(fd), mac, features)
     }
 
+    /// Create a net device backed by a Linux TAP interface.
+    ///
+    /// Fails with `ConfigurationError::InvalidArg` if `tap_name` is longer than 15 bytes.
     // FIXME: use #[cfg(target_os = "linux")] on the method once the TAP test
     // backend is Linux-gated too; it still calls this on macOS and relies on
     // the runtime stub below.
@@ -1998,6 +2001,15 @@ impl NetDevice {
         #[cfg(target_os = "linux")]
         {
             use devices::virtio::net::device::VirtioNetBackend;
+            if tap_name.len() >= libc::IFNAMSIZ {
+                return Err(ConfigurationError::invalid_arg(
+                    "tap_name",
+                    format!(
+                        "TAP interface names are limited to {} bytes",
+                        libc::IFNAMSIZ - 1
+                    ),
+                ));
+            }
             Self::new_inner(
                 id,
                 VirtioNetBackend::Tap(tap_name.to_string()),
