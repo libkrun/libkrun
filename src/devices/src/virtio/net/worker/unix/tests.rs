@@ -121,6 +121,7 @@ impl<'a> TestWorker<'a> {
             tx_frame_buf: [0; MAX_BUFFER_SIZE],
             tx_frame_len: 0,
             tx_has_deferred_frame: false,
+            tx_write_failing: false,
         };
         Self {
             worker,
@@ -231,14 +232,48 @@ fn write_error_without_pending_frame_keeps_processing_queued_entries() {
         t.worker.process_tx_loop();
 
         assert!(!t.worker.tx_has_deferred_frame);
+        assert!(!t.worker.tx_write_failing);
         assert_eq!(t.worker.tx_q.queue.next_avail.0, 2);
-        assert_eq!(t.tx.used.idx.get(), 1);
-        assert_eq!(t.tx.used.ring[0].get().id, 1);
+        assert_eq!(t.tx.used.idx.get(), 2);
+        assert_eq!(t.tx.used.ring[0].get().id, 0);
+        assert_eq!(t.tx.used.ring[1].get().id, 1);
         assert_eq!(t.interrupts.0.load(Ordering::SeqCst), 1);
         assert_eq!(
             t.backend.lock().unwrap().completed,
             vec![t.frames[1].clone()]
         );
+    }
+}
+
+#[test]
+fn failed_writes_return_every_descriptor_to_the_guest() {
+    for event_idx in [false, true] {
+        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x30000)]).unwrap();
+        let mut t = TestWorker::new(&mem, event_idx);
+        t.backend.lock().unwrap().writes.extend([
+            Err(WriteError::Internal(nix::Error::EIO)),
+            Err(WriteError::ProcessNotRunning),
+        ]);
+
+        t.worker.process_tx_loop();
+
+        assert!(t.worker.tx_write_failing);
+        assert_eq!(t.worker.tx_q.queue.next_avail.0, 2);
+        assert_eq!(t.tx.used.idx.get(), 2);
+        assert_eq!(t.interrupts.0.load(Ordering::SeqCst), 1);
+        assert!(t.backend.lock().unwrap().completed.is_empty());
+
+        // The guest can reuse the descriptors once the backend works again.
+        t.tx.avail.ring[2].set(0);
+        t.tx.avail.ring[3].set(1);
+        t.tx.avail.idx.set(4);
+        t.backend.lock().unwrap().writes.extend([Ok(()), Ok(())]);
+
+        t.worker.process_tx_loop();
+
+        assert!(!t.worker.tx_write_failing);
+        assert_eq!(t.tx.used.idx.get(), 4);
+        assert_eq!(t.backend.lock().unwrap().completed, t.frames);
     }
 }
 
