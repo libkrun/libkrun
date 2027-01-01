@@ -35,6 +35,7 @@ pub struct NetWorker {
     tx_frame_buf: [u8; MAX_BUFFER_SIZE],
     tx_frame_len: usize,
     tx_has_deferred_frame: bool,
+    tx_write_failing: bool,
 }
 
 impl NetWorker {
@@ -80,6 +81,7 @@ impl NetWorker {
             tx_frame_len: 0,
             tx_iovec: Vec::with_capacity(QUEUE_SIZE as usize),
             tx_has_deferred_frame: false,
+            tx_write_failing: false,
         })
     }
 
@@ -380,6 +382,7 @@ impl NetWorker {
                 .write_frame(VNET_HDR_LEN, &mut self.tx_frame_buf[..read_count])
             {
                 Ok(()) => {
+                    self.tx_write_failing = false;
                     self.tx_frame_len = 0;
                     tx_queue
                         .add_used(&self.mem, head_index, 0)
@@ -412,7 +415,18 @@ impl NetWorker {
                     break;
                 }
                 Err(e @ WriteError::Internal(_) | e @ WriteError::ProcessNotRunning) => {
-                    return Err(TxError::Backend(e));
+                    // Drop the frame, but give the descriptor back. Otherwise every failed write
+                    // would shrink the ring until the guest can't transmit anymore.
+                    // The guest can trigger this for every frame, so only log the first failure.
+                    if !self.tx_write_failing {
+                        log::error!("Failed to write frame to backend, dropping frames: {e:?}");
+                        self.tx_write_failing = true;
+                    }
+                    self.tx_frame_len = 0;
+                    tx_queue
+                        .add_used(&self.mem, head_index, 0)
+                        .map_err(TxError::QueueError)?;
+                    raise_irq = true;
                 }
             }
         }
