@@ -99,6 +99,11 @@ mod test_init_oci_user;
 #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
 use test_init_oci_user::TestInitOciUser;
 
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+mod test_virtiofs_dax;
+#[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+use test_virtiofs_dax::TestVirtiofsDax;
+
 #[cfg(all(
     any(unix, all(windows, feature = "static-linking")),
     any(feature = "host", target_os = "linux")
@@ -329,6 +334,8 @@ fn portable_test_cases() -> Vec<TestCase> {
         TestCase::new("augmentfs", Box::new(TestAugmentFs)),
         TestCase::new("multiport-console", Box::new(TestMultiportConsole)),
         TestCase::new("console-term-size", Box::new(TestConsoleTermSize)),
+        #[cfg(all(unix, any(feature = "host", target_os = "linux")))]
+        TestCase::new("virtiofs-dax", Box::new(TestVirtiofsDax)),
         #[cfg(any(feature = "host", target_os = "linux"))]
         TestCase::new("virtiofs-host-changes", Box::new(TestVirtiofsHostChanges)),
         #[cfg(any(feature = "host", target_os = "linux"))]

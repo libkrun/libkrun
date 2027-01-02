@@ -935,6 +935,11 @@ impl<'vmm> AttachDevice<'vmm> for FsDevice<'vmm> {
             if let Some(region) = ctx.shm_mapping() {
                 fs.set_shm_mapping(Arc::clone(region));
             }
+            // DAX windows are mapped into the guest by the VMM worker.
+            #[cfg(target_os = "macos")]
+            if let Some(sender) = ctx.map_sender() {
+                fs.set_map_sender(sender);
+            }
         }
 
         ctx.register(self.inner)
